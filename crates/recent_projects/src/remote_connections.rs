@@ -19,10 +19,7 @@ use settings::{DevContainerConnection, ExtendingVec, RegisterSetting, Settings, 
 use util::paths::{PathStyle, PathWithPosition, url_path_to_path};
 use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace, find_existing_workspace};
 
-pub use remote_connection::{
-    RemoteClientDelegate, RemoteConnectionModal, RemoteConnectionPrompt, SshConnectionHeader,
-    connect,
-};
+pub use remote_connection::{RemoteClientDelegate, RemoteConnectionModal};
 
 #[derive(RegisterSetting)]
 pub struct RemoteSettings {

@@ -4357,40 +4357,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dev_container"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-tar",
- "async-trait",
- "env_logger 0.11.8",
- "fs",
- "futures",
- "gpui",
- "gpui_http_client",
- "http",
- "indoc",
- "log",
- "menu",
- "parking_lot",
- "picker",
- "project",
- "regex",
- "serde",
- "serde_json",
- "serde_json_lenient",
- "serde_yaml_ng",
- "settings",
- "shlex 2.0.1",
- "ui",
- "util",
- "walkdir",
- "workspace",
- "worktree",
- "yaml-rust2",
-]
-
-[[package]]
 name = "diagnostics"
 version = "0.1.0"
 dependencies = [
@@ -14329,7 +14295,6 @@ dependencies = [
  "askpass",
  "chrono",
  "db",
- "dev_container",
  "editor",
  "extension",
  "extension_host",
@@ -21205,7 +21170,6 @@ dependencies = [
  "copilot_ui",
  "crashes",
  "db",
- "dev_container",
  "diagnostics",
  "edit_prediction",
  "edit_prediction_ui",

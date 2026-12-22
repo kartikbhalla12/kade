@@ -698,7 +698,6 @@ fn main() {
         zed::watch_user_agents_md(app_state.fs.clone(), cx);
 
         recent_projects::init(cx);
-        dev_container::init(cx);
 
         load_embedded_fonts(cx);
         #[cfg(target_os = "linux")]
@@ -878,7 +877,6 @@ fn main() {
                 diff_paths,
                 wsl,
                 diff_all: diff_all_mode,
-                dev_container: args.dev_container,
                 ..Default::default()
             })
         }
@@ -1117,7 +1115,6 @@ impl RequestedPaths {
             paths: request.open_paths.clone(),
             reuses_windows: !request.open_paths.is_empty()
                 && request.diff_paths.is_empty()
-                && !request.dev_container
                 && matches!(
                     request.open_behavior,
                     None | Some(cli::OpenBehavior::Default | cli::OpenBehavior::ExistingWindow)
@@ -1134,7 +1131,6 @@ impl RequestedPaths {
             wait,
             wsl,
             open_behavior,
-            dev_container,
             env,
             cwd,
             ..
@@ -1151,7 +1147,6 @@ impl RequestedPaths {
                     urls: urls.clone(),
                     diff_paths: diff_paths.clone(),
                     diff_all: *diff_all,
-                    dev_container: *dev_container,
                     wsl: wsl.clone(),
                     open_behavior: Some(*open_behavior),
                 },
@@ -1177,7 +1172,6 @@ impl RequestedPaths {
             paths: requested,
             reuses_windows: !paths.is_empty()
                 && diff_paths.is_empty()
-                && !dev_container
                 && env.is_none()
                 && matches!(
                     open_behavior,
@@ -1721,7 +1715,6 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
     }
 
     let mut task = None;
-    let dev_container = request.dev_container;
     if !request.open_paths.is_empty() || !request.diff_paths.is_empty() {
         let app_state = app_state.clone();
         let base_open_options = zed::open_options_for_request(
@@ -1738,7 +1731,6 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                 request.diff_all,
                 app_state,
                 workspace::OpenOptions {
-                    open_in_dev_container: dev_container,
                     ..base_open_options
                 },
                 cx,
@@ -2092,7 +2084,6 @@ struct Args {
     /// Automatically triggers "Reopen in Dev Container" if a `.devcontainer/`
     /// configuration is found in the project directory.
     #[arg(long)]
-    dev_container: bool,
 
     /// Instructs zed to run as a dev server on this machine. (not implemented)
     #[arg(long)]
