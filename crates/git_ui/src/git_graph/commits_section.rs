@@ -2,7 +2,9 @@ use super::graph_section::{MAX_WINDOW_FRACTION, MIN_HEIGHT};
 use super::*;
 use crate::{
     branch_diff::BranchDiff,
-    git_panel::{commit_history_log_source, git_remote_for_repository, status_letter},
+    git_panel::{
+        commit_history_log_source, file_name_with_folder, git_remote_for_repository, status_letter,
+    },
     issue_links::linked_subject,
 };
 use collections::HashSet;
@@ -73,8 +75,7 @@ enum Row {
         sha: Oid,
         file: ChangedFileEntry,
         depth: usize,
-        /// Shown in the list view when another file in the commit has the same
-        /// name.
+        /// Shown in the list view, as the tree already shows folders.
         folder: Option<SharedString>,
     },
 }
@@ -265,18 +266,10 @@ impl CommitsSection {
                     text: "No changed files",
                 }),
                 Some(CommitFiles::Loaded(files)) if !self.state.files_view.is_tree() => {
-                    let mut name_counts = HashMap::<SharedString, usize>::default();
-                    for file in files {
-                        *name_counts.entry(file.file_name.clone()).or_default() += 1;
-                    }
                     let mut files = files.clone();
                     files.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
                     rows.extend(files.into_iter().map(|file| {
-                        let is_ambiguous = name_counts
-                            .get(&file.file_name)
-                            .is_some_and(|count| *count > 1);
-                        let folder = (is_ambiguous && !file.dir_path.is_empty())
-                            .then(|| file.dir_path.clone());
+                        let folder = (!file.dir_path.is_empty()).then(|| file.dir_path.clone());
                         Row::File {
                             sha,
                             file,
@@ -979,27 +972,14 @@ impl CommitsSection {
             .pl(FILES_LEFT_PADDING + INDENT * depth as f32)
             .child(icon.size(IconSize::Small).color(Color::Muted))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1p5()
-                    .overflow_hidden()
-                    .child(
-                        Label::new(file.file_name.clone())
-                            .size(LabelSize::Small)
-                            .when(file.status.is_deleted(), |label| {
-                                label.strikethrough().color(Color::Disabled)
-                            })
-                            .truncate(),
-                    )
-                    .when_some(folder, |this, folder| {
-                        this.child(
-                            Label::new(folder)
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted)
-                                .truncate_start(),
-                        )
-                    }),
+                div().flex_1().min_w_0().child(file_name_with_folder(
+                    Label::new(file.file_name.clone())
+                        .size(LabelSize::Small)
+                        .when(file.status.is_deleted(), |label| {
+                            label.strikethrough().color(Color::Disabled)
+                        }),
+                    folder,
+                )),
             )
             .child(Label::new(letter).size(LabelSize::Small).color(color))
             .tooltip(Tooltip::text(path.as_unix_str().to_string()))
@@ -1295,14 +1275,13 @@ mod tests {
             );
             assert!(!describe(section).contains(&"1 changed.rs M".to_string()));
 
-            // The list names the folder only for files that share a name.
             section.toggle_files_view(cx);
             assert!(
                 describe(section).ends_with(&[
                     "commit 1".into(),
                     "0 added.rs A".into(),
                     "0 removed.rs D".into(),
-                    "0 changed.rs M".into(),
+                    "0 changed.rs M in src".into(),
                     "0 removed.rs D in src".into(),
                 ]),
                 "{:?}",

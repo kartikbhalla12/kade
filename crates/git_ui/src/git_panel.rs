@@ -831,6 +831,26 @@ const STATUS_LETTER_WIDTH: Rems = rems(1.);
 /// The letter, description and color for a file's status, as shown in
 /// `section`. A partially staged file can differ between its two rows, such as
 /// a new file that was modified again after being staged.
+/// A file name followed by its folder, which gives way first when there is not
+/// enough room for both.
+pub(crate) fn file_name_with_folder(name: Label, folder: Option<SharedString>) -> Div {
+    h_flex()
+        .min_w_0()
+        .gap_1p5()
+        .overflow_hidden()
+        .child(div().min_w_0().child(name.truncate()))
+        .when_some(folder, |this, folder| {
+            this.child(
+                div().min_w_0().flex_shrink(1000.).child(
+                    Label::new(folder)
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted)
+                        .truncate_start(),
+                ),
+            )
+        })
+}
+
 pub(crate) fn status_letter(
     status: FileStatus,
     section: Option<Section>,
@@ -9875,6 +9895,12 @@ impl GitPanel {
         let dragged_filename: SharedString = display_name.clone().into();
 
         let folder_indicator = settings.folder_indicator;
+        // The tree already shows folders.
+        let folder = (!tree_view)
+            .then(|| entry.repo_path.parent())
+            .flatten()
+            .filter(|folder| !folder.is_empty())
+            .map(|folder| SharedString::from(folder.display(path_style).into_owned()));
         let name_row = h_flex()
             .min_w_0()
             .flex_1()
@@ -9908,12 +9934,11 @@ impl GitPanel {
                 el.child(git_status_icon(status))
             })
             .when(tree_view, |this| this.pl(px(depth as f32 * TREE_INDENT)))
-            .child(
+            .child(file_name_with_folder(
                 self.entry_label(display_name, label_color)
-                    .when(is_deleted, Label::strikethrough)
-                    .truncate(),
-            );
-        // Files in different folders can share a name, so keep the path reachable.
+                    .when(is_deleted, Label::strikethrough),
+                folder,
+            ));
         let full_path: SharedString = entry.repo_path.display(path_style).into_owned().into();
 
         let id_for_diff_stat = id.clone();
