@@ -30,6 +30,7 @@ use std::process::{ExitStatus, Output};
 use std::str::FromStr;
 use std::time::SystemTime;
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -769,6 +770,30 @@ pub enum LogSource {
     Path(RepoPath),
     /// Every commit reachable from any of these refs. Missing refs are skipped.
     Refs(Vec<SharedString>),
+    /// The commits that changed some lines of a file.
+    Lines(LineRange),
+}
+
+/// Lines of a file as they are in one commit. The commit is part of it because
+/// line numbers mean something else in every other commit.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LineRange {
+    pub path: RepoPath,
+    /// Zero-based.
+    pub rows: Range<u32>,
+    pub commit: Oid,
+}
+
+impl LineRange {
+    fn as_arg(&self) -> String {
+        // Git counts lines from one and includes the last one.
+        format!(
+            "-L{},{}:{}",
+            self.rows.start + 1,
+            self.rows.end.max(self.rows.start + 1),
+            self.path.as_unix_str()
+        )
+    }
 }
 
 impl LogSource {
@@ -786,6 +811,12 @@ impl LogSource {
                 vec![Cow::Borrowed(branch.as_str())]
             }
             LogSource::Sha(oid) => vec![Cow::Owned(oid.to_string())],
+            LogSource::Lines(lines) => vec![
+                // Following lines prints a patch unless told not to.
+                Cow::Borrowed("--no-patch"),
+                Cow::Owned(lines.as_arg()),
+                Cow::Owned(lines.commit.to_string()),
+            ],
             LogSource::Refs(refs) => {
                 let mut args = vec![Cow::Borrowed("--ignore-missing")];
                 for name in refs {
@@ -1191,6 +1222,12 @@ pub trait GitRepository: Send + Sync {
         async { Ok(Vec::new()) }.boxed()
     }
 
+    /// The commits that changed the given lines, newest first, with where the
+    /// lines were in each of them.
+    fn line_revisions(&self, _lines: LineRange) -> BoxFuture<'_, Result<Vec<FileRevision>>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
+
     fn commit_data_reader(&self) -> Result<CommitDataReader>;
 
     fn create_ref(&self, ref_name: String, commit: String) -> BoxFuture<'_, Result<()>>;
@@ -1214,6 +1251,9 @@ pub struct FileRevision {
     pub sha: Oid,
     /// Where the file was in this commit, which differs before a rename.
     pub path: RepoPath,
+    /// Where the followed lines are in this commit, zero-based, when only some
+    /// lines are followed.
+    pub rows: Option<Range<u32>>,
 }
 
 pub enum DiffType {
@@ -3647,6 +3687,39 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    fn line_revisions(&self, lines: LineRange) -> BoxFuture<'_, Result<Vec<FileRevision>>> {
+        let git = self.git_binary();
+        self.executor
+            .spawn(async move {
+                let output = git
+                    .build_command(&[
+                        "-c",
+                        "core.quotePath=false",
+                        "log",
+                        "--no-color",
+                        "--no-ext-diff",
+                        "--src-prefix=a/",
+                        "--dst-prefix=b/",
+                        "--format=%x1e%H",
+                        &lines.as_arg(),
+                        &lines.commit.to_string(),
+                        "--",
+                    ])
+                    .output()
+                    .await?;
+                anyhow::ensure!(
+                    output.status.success(),
+                    "git log failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(parse_line_revisions(
+                    &String::from_utf8_lossy(&output.stdout),
+                    lines.path,
+                ))
+            })
+            .boxed()
+    }
+
     fn file_history_changed_files(
         &self,
         paths: Vec<RepoPath>,
@@ -3819,6 +3892,48 @@ async fn read_single_commit_response<R: smol::io::AsyncBufRead + Unpin>(
         .ok_or_else(|| anyhow!("failed to parse commit {}", sha))
 }
 
+fn parse_line_revisions(output: &str, path: RepoPath) -> Vec<FileRevision> {
+    let mut current_path = path;
+    output
+        .split('\x1e')
+        .filter_map(|record| {
+            let (sha, patch) = record.split_once('\n')?;
+            // A file can contain the separator too, but not followed by a hash.
+            let sha = sha.parse().ok()?;
+            let mut rows: Option<Range<u32>> = None;
+            for line in patch.lines() {
+                if rows.is_none()
+                    && let Some(name) = line.strip_prefix("+++ b/")
+                {
+                    // Git ends names that contain spaces with a tab.
+                    if let Ok(name) = RepoPath::new(name.trim_end_matches('\t')) {
+                        current_path = name;
+                    }
+                } else if let Some(hunk_rows) = parse_new_hunk_rows(line) {
+                    rows = Some(match rows {
+                        Some(rows) => rows.start.min(hunk_rows.start)..rows.end.max(hunk_rows.end),
+                        None => hunk_rows,
+                    });
+                }
+            }
+            Some(FileRevision {
+                sha,
+                path: current_path.clone(),
+                rows,
+            })
+        })
+        .collect()
+}
+
+/// Reads the new side of a header like `@@ -1,2 +3,4 @@` as zero-based rows.
+fn parse_new_hunk_rows(line: &str) -> Option<Range<u32>> {
+    let (_, new_side) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let (new_side, _) = new_side.split_once(" @@")?;
+    let (start, count) = new_side.split_once(',').unwrap_or((new_side, "1"));
+    let start = start.parse::<u32>().ok()?.saturating_sub(1);
+    Some(start..start + count.parse::<u32>().ok()?)
+}
+
 fn parse_file_revisions(output: &str, path: RepoPath) -> Result<Vec<FileRevision>> {
     let mut current_path = path;
     output
@@ -3840,6 +3955,7 @@ fn parse_file_revisions(output: &str, path: RepoPath) -> Result<Vec<FileRevision
             Ok(FileRevision {
                 sha: sha.parse()?,
                 path: current_path.clone(),
+                rows: None,
             })
         })
         .collect()
@@ -6267,6 +6383,63 @@ mod tests {
                 repo_path("old name.txt"),
             ]
         );
+    }
+
+    #[gpui::test]
+    async fn test_line_history(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let repo_dir = tempfile::tempdir().expect("failed to create a directory");
+        let path = repo_dir.path();
+        git_init_repo(path);
+        let commit = |name: &str, text: &str| {
+            fs::write(path.join(name), text).expect("failed to write a file");
+            git_command(path, ["add", "."]);
+            git_command(path, ["commit", "-m", "Change"]);
+            git_command_output(path, ["rev-parse", "HEAD"])
+        };
+        let added = commit("old é.txt", "a\nb\nc\nd\ne\nf\n");
+        let changed = commit("old é.txt", "a\nb\nC\nd\ne\nf\n");
+        commit("old é.txt", "above\na\nb\nC\nd\ne\nf\n");
+        git_command(path, ["mv", "old é.txt", "new.txt"]);
+        git_command(path, ["commit", "-m", "Rename"]);
+        let last = commit("new.txt", "above\na\nb\n+++ b/x\nd\ne\nf\n");
+        commit("new.txt", "more\nabove\na\nb\n+++ b/x\nd\ne\nf\n");
+
+        let repo =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .expect("failed to open repository");
+        // Line numbers are those of this commit, although `HEAD` has moved on.
+        let lines = LineRange {
+            path: repo_path("new.txt"),
+            rows: 3..4,
+            commit: last.parse().expect("commit should have a valid sha"),
+        };
+        let revisions = repo
+            .line_revisions(lines.clone())
+            .await
+            .expect("lookup should succeed")
+            .into_iter()
+            .map(|revision| (revision.sha.to_string(), revision.path, revision.rows))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            revisions,
+            [
+                (last.clone(), repo_path("new.txt"), Some(3..4)),
+                (changed.clone(), repo_path("old é.txt"), Some(2..3)),
+                (added.clone(), repo_path("old é.txt"), Some(2..3)),
+            ]
+        );
+
+        let (tx, rx) = async_channel::unbounded();
+        repo.initial_graph_data(LogSource::Lines(lines), LogOrder::DateOrder, tx)
+            .await
+            .expect("graph should load");
+        let mut listed = Vec::new();
+        while let Ok(commits) = rx.try_recv() {
+            listed.extend(commits.iter().map(|commit| commit.sha.to_string()));
+        }
+        assert_eq!(listed, [last, changed, added]);
     }
 
     #[gpui::test]

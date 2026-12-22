@@ -10,13 +10,16 @@ use crate::{
     git_timestamp::format_git_timestamp,
     issue_links::link_issues_in_markdown,
 };
+use buffer_diff::base_rows_for_rows;
 use collections::{BTreeMap, HashMap, IndexSet};
 use editor::Editor;
 use file_icons::FileIcons;
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, ParsedGitRemote,
     parse_git_remote_url,
-    repository::{InitialGraphCommitData, LogOrder, LogSource, RepoPath, SearchCommitArgs},
+    repository::{
+        InitialGraphCommitData, LineRange, LogOrder, LogSource, RepoPath, SearchCommitArgs,
+    },
     status::{FileStatus, StatusCode, TrackedStatus},
 };
 use gpui::{
@@ -1144,6 +1147,9 @@ pub fn init(cx: &mut App) {
     workspace::register_serializable_item::<GitGraph>(cx);
 
     cx.observe_new(|workspace: &mut workspace::Workspace, _, _| {
+        workspace.register_action(|workspace, _: &git::LineHistory, window, cx| {
+            open_line_history(workspace, window, cx);
+        });
         workspace.register_action_renderer(|div, workspace, window, cx| {
             div.when_some(
                 resolve_file_history_target(workspace, window, cx),
@@ -1229,6 +1235,99 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The file or folder that a history is about.
+fn history_path(log_source: &LogSource) -> Option<&RepoPath> {
+    match log_source {
+        LogSource::Path(path) => Some(path),
+        LogSource::Lines(lines) => Some(&lines.path),
+        LogSource::All | LogSource::Branch(_) | LogSource::Sha(_) | LogSource::Refs(_) => None,
+    }
+}
+
+fn line_range_label(log_source: &LogSource) -> String {
+    match log_source {
+        LogSource::Lines(lines) if lines.rows.len() > 1 => {
+            format!(":{}-{}", lines.rows.start + 1, lines.rows.end)
+        }
+        LogSource::Lines(lines) => format!(":{}", lines.rows.start + 1),
+        _ => String::new(),
+    }
+}
+
+/// Opens the history of the selected lines of the active editor.
+fn open_line_history(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return;
+    };
+    let project = workspace.project().clone();
+    let selected = editor.update(cx, |editor, cx| {
+        let multibuffer = editor.buffer().read(cx);
+        let snapshot = multibuffer.snapshot(cx);
+        let selection = editor.selections.newest_anchor();
+        let (start, buffer_snapshot) = snapshot.anchor_to_buffer_anchor(selection.start)?;
+        let (end, end_snapshot) = snapshot.anchor_to_buffer_anchor(selection.end)?;
+        if buffer_snapshot.remote_id() != end_snapshot.remote_id() {
+            return None;
+        }
+        let start = language::ToPoint::to_point(&start, buffer_snapshot);
+        let end = language::ToPoint::to_point(&end, buffer_snapshot);
+        let ends_before_line = end.column == 0 && end.row > start.row;
+        let rows = start.row..end.row + u32::from(!ends_before_line);
+        Some((multibuffer.buffer(buffer_snapshot.remote_id())?, rows))
+    });
+    // Older versions of a file, such as in a commit, are not project buffers.
+    let selected = selected.filter(|(buffer, _)| {
+        project
+            .read(cx)
+            .buffer_for_id(buffer.read(cx).remote_id(), cx)
+            .is_some()
+    });
+    let Some((buffer, rows)) = selected else {
+        workspace.show_error("Select lines in one file of the project".to_string(), cx);
+        return;
+    };
+    let git_store = project.read(cx).git_store().clone();
+    let Some((repository, path)) = git_store
+        .read(cx)
+        .repository_and_path_for_buffer_id(buffer.read(cx).remote_id(), cx)
+    else {
+        return;
+    };
+
+    let diff = project.update(cx, |project, cx| {
+        project.open_uncommitted_diff(buffer.clone(), cx)
+    });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let diff = diff.await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            // The history starts at the last commit, where edits made since then
+            // may have moved the lines.
+            let committed_rows = diff.read(cx).base_text_string(cx).and_then(|base_text| {
+                base_rows_for_rows(&base_text, &buffer.read(cx).text(), rows)
+            });
+            let head = repository
+                .read(cx)
+                .head_commit
+                .as_ref()
+                .and_then(|commit| commit.sha.parse().ok());
+            let Some((rows, commit)) = committed_rows.zip(head) else {
+                workspace.show_error("These lines have not been committed yet".to_string(), cx);
+                return;
+            };
+            open_or_reuse_graph(
+                workspace,
+                repository.read(cx).id,
+                git_store,
+                LogSource::Lines(LineRange { path, rows, commit }),
+                None,
+                window,
+                cx,
+            );
+        })
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Resolves a `git::FileHistory` target from a known project path (used by
@@ -1797,7 +1896,7 @@ impl GitGraph {
     }
 
     fn is_path_history(&self) -> bool {
-        matches!(self.log_source, LogSource::Path(_))
+        history_path(&self.log_source).is_some()
     }
 
     fn is_column_visible(&self, col_idx: usize) -> bool {
@@ -1920,7 +2019,7 @@ impl GitGraph {
             state
         });
 
-        let column_widths = if matches!(log_source, LogSource::Path(_)) {
+        let column_widths = if history_path(&log_source).is_some() {
             cx.new(|_cx| {
                 RedistributableColumnsState::new(
                     4,
@@ -1954,7 +2053,7 @@ impl GitGraph {
         };
         let column_visibility = TableRow::from_element(
             false,
-            if matches!(log_source, LogSource::Path(_)) {
+            if history_path(&log_source).is_some() {
                 TABLE_COLUMN_COUNT
             } else {
                 GRAPH_LAYOUT_TABLE_OFFSET + TABLE_COLUMN_COUNT
@@ -2967,7 +3066,7 @@ impl GitGraph {
         };
 
         let sha = commit_entry.data.sha;
-        let LogSource::Path(path) = self.log_source.clone() else {
+        let Some(path) = history_path(&self.log_source).cloned() else {
             CommitView::open(
                 sha.to_string(),
                 repository.downgrade(),
@@ -2979,8 +3078,10 @@ impl GitGraph {
             return;
         };
 
-        let revisions =
-            repository.update(cx, |repository, _| repository.file_revisions(path.clone()));
+        let revisions = repository.update(cx, |repository, _| match &self.log_source {
+            LogSource::Lines(lines) => repository.line_revisions(lines.clone()),
+            _ => repository.file_revisions(path.clone()),
+        });
         let repository = repository.downgrade();
         let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |_, cx| {
@@ -2990,16 +3091,15 @@ impl GitGraph {
                 .and_then(ResultExt::log_err)
                 .unwrap_or_default();
             // A folder's history has files inside it, which are shown together.
-            let path_in_commit = revisions
+            let shown_revision = revisions
                 .iter()
                 .find(|revision| revision.sha == sha)
-                .map(|revision| revision.path.clone())
-                .filter(|revision_path| {
-                    *revision_path == path || !revision_path.starts_with(&path)
-                });
-            let options = match path_in_commit {
-                Some(path_in_commit) => CommitViewOptions {
-                    file_filter: Some(path_in_commit),
+                .filter(|revision| revision.path == path || !revision.path.starts_with(&path))
+                .cloned();
+            let options = match shown_revision {
+                Some(revision) => CommitViewOptions {
+                    file_filter: Some(revision.path),
+                    reveal_rows: revision.rows,
                     revisions: Some(revisions.into()),
                     ..Default::default()
                 },
@@ -3255,7 +3355,7 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_path_history = matches!(self.log_source, LogSource::Path(_));
+        let is_path_history = self.is_path_history();
         let columns: &[&str] = if is_path_history {
             &["Description", "Date", "Author", "Commit"]
         } else {
@@ -5031,10 +5131,13 @@ impl Item for GitGraph {
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
         });
-        let path_history_path = match &self.log_source {
-            LogSource::Path(path) => Some(path.as_unix_str().to_string()),
-            _ => None,
-        };
+        let path_history_path = history_path(&self.log_source).map(|path| {
+            format!(
+                "{}{}",
+                path.as_unix_str(),
+                line_range_label(&self.log_source)
+            )
+        });
 
         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
             move |_, _| {
@@ -5056,12 +5159,12 @@ impl Item for GitGraph {
     }
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
-        if let LogSource::Path(path) = &self.log_source {
-            return path
+        if let Some(path) = history_path(&self.log_source) {
+            let name = path
                 .as_ref()
                 .file_name()
-                .map(|name| SharedString::from(name.to_string()))
-                .unwrap_or_else(|| SharedString::from(path.as_unix_str().to_string()));
+                .unwrap_or_else(|| path.as_unix_str());
+            return format!("{name}{}", line_range_label(&self.log_source)).into();
         }
 
         self.get_repository(cx)
@@ -5351,7 +5454,9 @@ mod persistence {
             LogSource::All => LOG_SOURCE_ALL,
             LogSource::Branch(_) => LOG_SOURCE_BRANCH,
             LogSource::Sha(_) => LOG_SOURCE_SHA,
-            LogSource::Path(_) => LOG_SOURCE_PATH,
+            // Line numbers would be out of date by the next session, so the tab
+            // comes back as the history of the whole file.
+            LogSource::Path(_) | LogSource::Lines(_) => LOG_SOURCE_PATH,
             // Only the git panel shows these, and it does not save graph tabs.
             LogSource::Refs(_) => LOG_SOURCE_ALL,
         }
@@ -5363,6 +5468,7 @@ mod persistence {
             LogSource::Branch(branch) => Some(branch.to_string()),
             LogSource::Sha(oid) => Some(oid.to_string()),
             LogSource::Path(path) => Some(path.as_unix_str().to_string()),
+            LogSource::Lines(lines) => Some(lines.path.as_unix_str().to_string()),
         }
     }
 
@@ -5413,7 +5519,7 @@ mod persistence {
     /// The refs column uses bit 5 for backward compatibility with previously saved masks.
     pub fn hidden_column_bits(log_source: &LogSource) -> &'static [usize] {
         match log_source {
-            LogSource::Path(_) => &[0, 1, 2, 3],
+            LogSource::Path(_) | LogSource::Lines(_) => &[0, 1, 2, 3],
             _ => &[5, 0, 1, 2, 3, 4],
         }
     }
@@ -7369,6 +7475,77 @@ mod tests {
                 LogSource::Path(tracked2_repo_path)
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_line_history_uses_committed_line_numbers(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new("/project"),
+            serde_json::json!({ ".git": {}, "a.txt": "new 1\nnew 2\none\ntwo\nTHREE\nfour\n" }),
+        )
+        .await;
+        let sha = "1".repeat(40);
+        fs.set_head_and_index_for_repo(
+            Path::new("/project/.git"),
+            &[("a.txt", "one\ntwo\nthree\nfour\n".into())],
+        );
+        fs.set_head_for_repo(
+            Path::new("/project/.git"),
+            &[("a.txt", "one\ntwo\nthree\nfour\n".into())],
+            sha.clone(),
+        );
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        cx.run_until_parked();
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().clone());
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    std::path::PathBuf::from("/project/a.txt"),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("file should open")
+            .downcast::<Editor>()
+            .expect("file should open in an editor");
+        cx.run_until_parked();
+
+        let mut open_history = |start: u32, end: u32| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.activate_item(&editor, true, true, window, cx);
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |selections| {
+                        selections.select_ranges([
+                            language::Point::new(start, 0)..language::Point::new(end, 0)
+                        ]);
+                    });
+                });
+                open_line_history(workspace, window, cx);
+            });
+            cx.run_until_parked();
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.active_item_as::<GitGraph>(cx).map(|graph| {
+                    let graph = graph.read(cx);
+                    let LogSource::Lines(lines) = graph.log_source.clone() else {
+                        panic!("a line history should be open");
+                    };
+                    assert_eq!(lines.commit.to_string(), sha);
+                    (lines.rows, graph.tab_content_text(0, cx).to_string())
+                })
+            })
+        };
+
+        // The selection ends at the start of a line, which is not part of it.
+        assert_eq!(open_history(3, 5), Some((1..3, "a.txt:2-3".into())));
+        assert_eq!(open_history(2, 2), Some((0..1, "a.txt:1".into())));
+        assert_eq!(open_history(0, 2), None, "these lines are not committed");
     }
 
     #[gpui::test]

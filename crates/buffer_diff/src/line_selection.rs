@@ -98,6 +98,23 @@ pub fn map_unchanged_rows(from: &str, to: &str, selected: &BTreeSet<u32>) -> BTr
     mapped
 }
 
+/// The rows of `base` that the given rows of `text` came from, or `None` when
+/// they are all new. Changed lines count as coming from what they replaced.
+pub fn base_rows_for_rows(base: &str, text: &str, rows: Range<u32>) -> Option<Range<u32>> {
+    let unchanged = map_unchanged_rows(text, base, &rows.clone().collect());
+    let changed = line_diff(base, text)
+        .into_iter()
+        .filter(|(base_rows, text_rows)| {
+            !base_rows.is_empty() && text_rows.start < rows.end && rows.start < text_rows.end
+        })
+        .map(|(base_rows, _)| base_rows);
+    unchanged
+        .into_iter()
+        .map(|row| row..row + 1)
+        .chain(changed)
+        .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+}
+
 /// The edits that turn `old` into `new`, as whole lines, in order.
 pub fn line_edits(old: &str, new: &str) -> Vec<(Range<usize>, Arc<str>)> {
     let old_offsets = line_offsets(old);
@@ -213,6 +230,18 @@ mod tests {
             map_unchanged_rows("a\nb\nc\nd\n", "x\na\nc\nd\n", &selected),
             [1, 2, 3].into_iter().collect()
         );
+    }
+
+    #[test]
+    fn test_base_rows_for_rows() {
+        let base = "a\nb\nc\nd\n";
+        let text = "new\na\nB\nc\nd\nnew\n";
+        assert_eq!(base_rows_for_rows(base, text, 0..1), None);
+        assert_eq!(base_rows_for_rows(base, text, 0..2), Some(0..1));
+        assert_eq!(base_rows_for_rows(base, text, 2..3), Some(1..2));
+        assert_eq!(base_rows_for_rows(base, text, 2..5), Some(1..4));
+        assert_eq!(base_rows_for_rows(base, text, 5..6), None);
+        assert_eq!(base_rows_for_rows("", text, 0..6), None);
     }
 
     #[gpui::test(iterations = 200)]

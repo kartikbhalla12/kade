@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result};
 use buffer_diff::BufferDiff;
 use collections::HashMap;
+use editor::scroll::Autoscroll;
 use editor::{
     Addon, Editor, EditorEvent, EditorSettings, HiddenDiffHunkRenderer, MultiBuffer, RowExt,
     SelectionEffects, SplittableEditor,
@@ -34,6 +35,7 @@ use project::{
 use settings::{DiffViewStyle, Settings};
 use std::{
     any::{Any, TypeId},
+    ops::Range,
     path::PathBuf,
     sync::Arc,
 };
@@ -204,6 +206,8 @@ pub struct CommitViewOptions {
     /// Every revision of the file in `file_filter`, newest first. Loaded when
     /// absent, but then revisions after a later rename are not known.
     pub revisions: Option<Arc<[FileRevision]>>,
+    /// Selects these rows of the file in `file_filter` and scrolls to them.
+    pub reveal_rows: Option<Range<u32>>,
     /// Takes over the tab of this item instead of opening another one.
     pub replace: Option<EntityId>,
     /// Loads this repository-relative file first, places the cursor at its
@@ -400,6 +404,7 @@ impl CommitView {
             reveal_file,
             preview: _,
             revisions,
+            reveal_rows,
             replace: _,
         } = options;
         let load_revisions_task = file_filter
@@ -507,7 +512,10 @@ impl CommitView {
                 file_statuses.insert(buffer_id, file_status);
             }
 
-            this.update_in(cx, |this, _window, cx| {
+            this.update_in(cx, |this, window, cx| {
+                if let Some(rows) = reveal_rows {
+                    this.select_rows(rows, window, cx);
+                }
                 let commit_view = cx.weak_entity();
 
                 this.editor.update(cx, |editor, cx| {
@@ -834,6 +842,7 @@ impl CommitView {
                                                         reveal_file,
                                                         preview: false,
                                                         revisions: None,
+                                                        reveal_rows: None,
                                                         replace: None,
                                                     },
                                                     false,
@@ -873,6 +882,7 @@ impl CommitView {
                                         reveal_file: reveal_file.clone(),
                                         preview: false,
                                         revisions: None,
+                                        reveal_rows: None,
                                         replace: None,
                                     },
                                     true,
@@ -883,6 +893,33 @@ impl CommitView {
                             }),
                     ),
             )
+    }
+
+    /// Selects rows of the only file in the view.
+    fn select_rows(&mut self, rows: Range<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let multibuffer = self.multibuffer.read(cx);
+        let snapshot = multibuffer.snapshot(cx);
+        let Some(buffer) = multibuffer.all_buffers().into_iter().next() else {
+            return;
+        };
+        let buffer = buffer.read(cx).snapshot();
+        let position = |row| {
+            let point = buffer.clip_point(language::Point::new(row, 0), language::Bias::Left);
+            snapshot.anchor_in_buffer(buffer.anchor_before(point))
+        };
+        let Some((start, end)) = position(rows.start).zip(position(rows.end)) else {
+            return;
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.rhs_editor().update(cx, |editor, cx| {
+                editor.change_selections(
+                    SelectionEffects::scroll(Autoscroll::center()).nav_history(false),
+                    window,
+                    cx,
+                    |selections| selections.select_ranges([start..end]),
+                );
+            });
+        });
     }
 
     fn load_revisions(
@@ -954,6 +991,7 @@ impl CommitView {
             self.workspace.clone(),
             CommitViewOptions {
                 file_filter: Some(revision.path),
+                reveal_rows: revision.rows,
                 revisions: self.revisions.clone(),
                 replace: Some(cx.entity_id()),
                 ..Default::default()
@@ -2069,6 +2107,29 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_select_rows(cx: &mut TestAppContext) {
+        init_test(cx);
+        let path = RepoPath::new("a.txt").expect("valid repository path");
+        let (commit_view, cx) = open_test_commit_view(Some(path), cx).await;
+        let mut selected_text = |rows: Range<u32>| {
+            commit_view.update_in(cx, |view, window, cx| {
+                view.select_rows(rows, window, cx);
+                view.editor.update(cx, |editor, cx| {
+                    editor.rhs_editor().update(cx, |editor, cx| {
+                        let snapshot = editor.buffer().read(cx).snapshot(cx);
+                        let selection = editor.selections.newest_anchor().range();
+                        snapshot.text_for_range(selection).collect::<String>()
+                    })
+                })
+            })
+        };
+        assert_eq!(selected_text(0..1), "a.txt new\n");
+        assert_eq!(selected_text(0..0), "");
+        // Rows past the end of the file are clipped.
+        assert_eq!(selected_text(0..9), "a.txt new\n");
+    }
+
+    #[gpui::test]
     async fn test_stepping_through_file_revisions_reuses_the_tab(cx: &mut TestAppContext) {
         init_test(cx);
         let path = |path: &str| RepoPath::new(path).expect("valid repository path");
@@ -2088,6 +2149,7 @@ mod tests {
                     .map(|(sha, name)| FileRevision {
                         sha: sha.parse().expect("valid sha"),
                         path: path(name),
+                        rows: None,
                     })
                     .collect(),
             );

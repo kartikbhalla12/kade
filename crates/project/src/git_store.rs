@@ -43,9 +43,9 @@ use git::{
         Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
         CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions, FileHistoryChangedFileSets,
         FileRevision, GitAccess, GitCommitTemplate, GitRepository, InitialGraphCommitData,
-        LogOrder, LogSource, PushOptions, Remote, RemoteCommandOutput, RepoPath, ResetMode,
-        SearchCommitArgs, UpstreamTrackingStatus, Worktree as GitWorktree, delete_branch_flag,
-        is_binary_content,
+        LineRange, LogOrder, LogSource, PushOptions, Remote, RemoteCommandOutput, RepoPath,
+        ResetMode, SearchCommitArgs, UpstreamTrackingStatus, Worktree as GitWorktree,
+        delete_branch_flag, is_binary_content,
     },
     stash::{GitStash, StashEntry},
     status::{
@@ -7636,6 +7636,22 @@ impl Repository {
         })
     }
 
+    pub fn line_revisions(
+        &mut self,
+        lines: LineRange,
+    ) -> oneshot::Receiver<Result<Vec<FileRevision>>> {
+        self.send_job("line_revisions", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.line_revisions(lines).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("line revisions are only supported locally")
+                }
+            }
+        })
+    }
+
     pub fn file_history_changed_files(
         &mut self,
         paths: Vec<RepoPath>,
@@ -11787,6 +11803,9 @@ fn log_source_to_proto(log_source: &LogSource) -> proto::GitLogSource {
             LogSource::All => proto::git_log_source::Source::All(proto::GitLogSourceAll {}),
             LogSource::Branch(branch) => proto::git_log_source::Source::Branch(branch.to_string()),
             LogSource::Sha(sha) => proto::git_log_source::Source::Sha(sha.to_string()),
+            LogSource::Lines(lines) => {
+                proto::git_log_source::Source::Path(lines.path.as_unix_str().to_owned())
+            }
             // The protocol has no equivalent. This fork cannot open remote
             // projects, so showing only the first ref there is enough.
             LogSource::Refs(refs) => proto::git_log_source::Source::Branch(

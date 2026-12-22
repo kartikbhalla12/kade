@@ -39,13 +39,13 @@ flow much better than Zed's, and relies on two views: Source Control's **Graph**
 | 4. Commit & Push, and Sync | Done, confirmed by the user |
 | 5. File history that opens only that file, with previous and next revision | Done, confirmed by the user |
 | 6. Stage only the selected lines | Done, confirmed by the user |
-| 7. History of a line or selection | In progress |
-| 8. Commit actions: checkout, branch from here, cherry-pick, revert, reset | To do |
+| 7. History of a line or selection | Done, confirmed by the user |
+| 8. Commit actions: checkout, branch from here, cherry-pick, revert, reset | In progress |
 
 Slice 1: "Staged Changes" and "Changes" groups by default, hover buttons (open, discard, stage or
 unstage) instead of checkboxes, and one click opens that file's diff in a reused preview tab. Rows
-show a file type icon on the left and a coloured status letter (U, M, A, D, R) on the right. The
-user asked for plain file names, with no folder path (it is in the tooltip) or status colour. The
+show a file type icon on the left and a coloured status letter (U, M, A, D, R) on the right. File
+names have no status colour, and are followed by their folder, small and grey. The
 old behaviour is still there through `git_panel.status_style`, `git_panel.group_by` and `git_panel.entry_primary_click_action`.
 A file with nothing in the diff base, such as a new file, opens in a single pane at any width, and
 split diffs no longer flash the wrong layout while the pane is being measured (`split.rs`).
@@ -80,6 +80,11 @@ the whole commit. The list comes from `Repository::file_revisions`.
 Slice 6: Stage, Unstage and Discard Selected Lines, in the editor's context menu and on `cmd-k
 cmd-alt-s`, `cmd-k cmd-n` and `cmd-k cmd-r`, as in VS Code. The text logic is in
 `buffer_diff/src/line_selection.rs`. Selecting one side of a changed line takes the other with it.
+
+Slice 7: View History of Selected Lines, in the editor's context menu. It opens the file history view
+with only the commits that changed those lines (`LogSource::Lines`, `git log -L`). Opening one shows
+the file with those lines selected, and previous and next step through the lines' own history. The
+line numbers are tied to the commit the history was opened at.
 
 Much of this exists already, so compare before building. In `crates/git_ui/src`:
 
