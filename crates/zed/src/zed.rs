@@ -6036,8 +6036,6 @@ mod tests {
                 "collab",
                 "command_palette",
                 "context_server",
-                "copilot",
-                "copilot_edit_predictions",
                 "dev",
                 "debugger",
                 "diagnostics",
@@ -6288,13 +6286,6 @@ mod tests {
             project_panel::init(cx);
             outline_panel::init(cx);
             terminal_view::init(cx);
-            let credentials_provider = zed_credentials_provider::global(cx);
-            copilot_chat::init(
-                app_state.client.http_client(),
-                credentials_provider,
-                copilot_chat::CopilotChatConfiguration::default(),
-                cx,
-            );
             image_viewer::init(cx);
             language_model::init(cx);
             client::RefreshLlmTokenListener::register(

@@ -83,13 +83,9 @@ cli.workspace = true
 client.workspace = true
 clock = { workspace = true, optional = true }
 claude_completion.workspace = true
-codestral.workspace = true
 collections.workspace = true
 command_palette.workspace = true
 component_preview.workspace = true
-copilot.workspace = true
-copilot_chat.workspace = true
-copilot_ui.workspace = true
 crashes.workspace = true
 db.workspace = true
 diagnostics.workspace = true
@@ -125,7 +121,6 @@ system_specs.workspace = true
 tabular_data_preview.workspace = true
 tempfile = { workspace = true, optional = true }
 
-edit_prediction.workspace = true
 edit_prediction_ui.workspace = true
 http_client.workspace = true
 image_viewer.workspace = true
