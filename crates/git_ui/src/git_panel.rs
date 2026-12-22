@@ -46,8 +46,8 @@ use git::repository::{
 use git::stash::GitStash;
 use git::status::{DiffStat, StageStatus, StatusCode};
 use git::{
-    Amend, Commit, RestoreFile, Signoff, SkipHooks, ToggleStaged, repository::RepoPath,
-    status::FileStatus,
+    Amend, Commit, CommitAndPush, CommitAndSync, RestoreFile, Signoff, SkipHooks, ToggleStaged,
+    repository::RepoPath, status::FileStatus,
 };
 use git::{
     ExpandCommitEditor, GitHostingProviderRegistry, GitRemote, RestoreTrackedFiles, StageAll,
@@ -551,6 +551,14 @@ pub(crate) enum RemoteOperationKind {
     Fetch,
     Pull,
     Push,
+}
+
+/// What to do once a commit has succeeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterCommit {
+    Nothing,
+    Push,
+    Sync,
 }
 
 pub fn register(workspace: &mut Workspace) {
@@ -4536,6 +4544,34 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.commit_changes_then(options, AfterCommit::Nothing, window, cx);
+    }
+
+    fn commit_and_push(&mut self, _: &CommitAndPush, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_then(AfterCommit::Push, window, cx);
+    }
+
+    fn commit_and_sync(&mut self, _: &CommitAndSync, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_then(AfterCommit::Sync, window, cx);
+    }
+
+    fn commit_then(&mut self, step: AfterCommit, window: &mut Window, cx: &mut Context<Self>) {
+        let (can_commit, _) = self.configure_commit_button(cx);
+        // Amending can rewrite a pushed commit. Pushing that needs force, and
+        // syncing would merge the old commit back in.
+        if can_commit && !self.amend_pending {
+            let options = self.commit_options();
+            self.commit_changes_then(options, step, window, cx);
+        }
+    }
+
+    fn commit_changes_then(
+        &mut self,
+        options: CommitOptions,
+        after_commit: AfterCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(active_repository) = self.active_repository.clone() else {
             return;
         };
@@ -4571,6 +4607,7 @@ impl GitPanel {
             self.fill_co_authors(&mut message, cx);
         }
 
+        let committed_repository = active_repository.clone();
         let task = if self.has_staged_changes() {
             // Repository serializes all git operations, so we can just send a commit immediately
             let commit_task = active_repository.update(cx, |repo, cx| {
@@ -4616,6 +4653,12 @@ impl GitPanel {
                             this.original_commit_message = None;
                             this.serialize(cx);
                         }
+                        this.continue_with_remote(
+                            Some(committed_repository),
+                            after_commit,
+                            window,
+                            cx,
+                        );
                     }
                     Err(e) => this.show_error_toast("commit", e, cx),
                 }
@@ -5309,22 +5352,32 @@ impl GitPanel {
     }
 
     pub(crate) fn pull(&mut self, rebase: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.pull_task(rebase, window, cx).detach();
+    }
+
+    /// Resolves to whether the pull succeeded.
+    fn pull_task(
+        &mut self,
+        rebase: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         if !self.can_push_and_pull(cx) {
-            return;
+            return Task::ready(false);
         }
         let Some(repo) = self.active_repository.clone() else {
-            return;
+            return Task::ready(false);
         };
         let Some(branch) = repo.read(cx).branch.clone() else {
-            return;
+            return Task::ready(false);
         };
         if !self.start_remote_operation(RemoteOperationKind::Pull, cx) {
-            return;
+            return Task::ready(false);
         }
 
         telemetry::event!("Git Pulled");
         let remote = self.get_remote(false, false, window, cx);
-        cx.spawn_in(window, async move |this, cx| {
+        let operation = cx.spawn_in(window, async move |this, cx| {
             let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
                 this.clear_remote_operation(cx);
             });
@@ -5332,13 +5385,13 @@ impl GitPanel {
             let remote = match remote.await {
                 Ok(Some(remote)) => remote,
                 Ok(None) => {
-                    return Ok(());
+                    return anyhow::Ok(false);
                 }
                 Err(e) => {
                     log::error!("Failed to get current remote: {}", e);
                     this.update(cx, |this, cx| this.show_error_toast("pull", e, cx))
                         .ok();
-                    return Ok(());
+                    return Ok(false);
                 }
             };
 
@@ -5356,6 +5409,7 @@ impl GitPanel {
             });
 
             let remote_message = pull.await?;
+            let succeeded = remote_message.is_ok();
 
             let action = RemoteAction::Pull(remote);
             this.update(cx, |this, cx| match remote_message {
@@ -5367,9 +5421,9 @@ impl GitPanel {
             })
             .ok();
 
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+            anyhow::Ok(succeeded)
+        });
+        cx.background_spawn(async move { operation.await.log_err().unwrap_or(false) })
     }
 
     pub(crate) fn push(
@@ -5379,17 +5433,29 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.push_task(force_push, select_remote, window, cx)
+            .detach();
+    }
+
+    /// Resolves to whether the push succeeded.
+    fn push_task(
+        &mut self,
+        force_push: bool,
+        select_remote: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         if !self.can_push_and_pull(cx) {
-            return;
+            return Task::ready(false);
         }
         let Some(repo) = self.active_repository.clone() else {
-            return;
+            return Task::ready(false);
         };
         let Some(branch) = repo.read(cx).branch.clone() else {
-            return;
+            return Task::ready(false);
         };
         if !self.start_remote_operation(RemoteOperationKind::Push, cx) {
-            return;
+            return Task::ready(false);
         }
 
         telemetry::event!("Git Pushed");
@@ -5408,7 +5474,7 @@ impl GitPanel {
         };
         let remote = self.get_remote(select_remote, true, window, cx);
 
-        cx.spawn_in(window, async move |this, cx| {
+        let operation = cx.spawn_in(window, async move |this, cx| {
             let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
                 this.clear_remote_operation(cx);
             });
@@ -5424,13 +5490,13 @@ impl GitPanel {
                         )
                     })
                     .ok();
-                    return Ok(());
+                    return anyhow::Ok(false);
                 }
                 Err(e) => {
                     log::error!("Failed to get current remote: {}", e);
                     this.update(cx, |this, cx| this.show_error_toast("push", e, cx))
                         .ok();
-                    return Ok(());
+                    return Ok(false);
                 }
             };
 
@@ -5457,6 +5523,7 @@ impl GitPanel {
             });
 
             let remote_output = push.await?;
+            let succeeded = remote_output.is_ok();
 
             let action = RemoteAction::Push(branch.name().to_owned().into(), remote);
             this.update(cx, |this, cx| match remote_output {
@@ -5467,9 +5534,67 @@ impl GitPanel {
                 }
             })?;
 
-            anyhow::Ok(())
+            anyhow::Ok(succeeded)
+        });
+        cx.background_spawn(async move { operation.await.log_err().unwrap_or(false) })
+    }
+
+    pub(crate) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_upstream = self
+            .active_repository
+            .as_ref()
+            .and_then(|repository| repository.read(cx).branch.as_ref()?.upstream.as_ref())
+            .is_some_and(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)));
+        if !has_upstream {
+            // There is nothing to pull from yet, so this publishes the branch.
+            self.push(false, false, window, cx);
+            return;
+        }
+
+        let repository = self.active_repository.clone();
+        let pull = self.pull_task(false, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            // A failed pull, such as one with conflicts, already showed why.
+            if pull.await {
+                this.update_in(cx, |this, window, cx| {
+                    this.continue_with_remote(repository, AfterCommit::Push, window, cx);
+                })
+                .ok();
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
+    }
+
+    /// Runs the step that follows a commit or pull, unless the panel has moved
+    /// on in the meantime, because that would push something else.
+    fn continue_with_remote(
+        &mut self,
+        repository: Option<Entity<Repository>>,
+        step: AfterCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if step == AfterCommit::Nothing {
+            return;
+        }
+        let problem = if self.active_repository != repository {
+            Some("Not pushed, because another repository is now active")
+        } else if self.pending_remote_operation.is_some() {
+            Some("Not pushed, because another remote operation is still running")
+        } else if repository.is_none_or(|repository| repository.read(cx).branch.is_none()) {
+            Some("Not pushed, because no branch is checked out")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            self.show_error_toast("push", anyhow::anyhow!(problem), cx);
+            return;
+        }
+        match step {
+            AfterCommit::Nothing => {}
+            AfterCommit::Push => self.push(false, false, window, cx),
+            AfterCommit::Sync => self.sync(window, cx),
+        }
     }
 
     /// Updates git's configuration, adding the directory of the current
@@ -7176,6 +7301,7 @@ impl GitPanel {
                 let amend = self.amend_pending();
                 let signoff = self.signoff_enabled;
                 let skip_hooks = self.skip_hooks_enabled;
+                let (can_commit, _) = self.configure_commit_button(cx);
 
                 move |window, cx| {
                     Some(ContextMenu::build(window, cx, |context_menu, _, cx| {
@@ -7183,6 +7309,19 @@ impl GitPanel {
                             .parent_key_context(Self::list_key_context(GitPanelTab::Changes, cx))
                             // Resolve labels from the list context the menu dispatches in.
                             .context(list_focus_handle.clone())
+                            .when(!amend, |this| {
+                                this.action_disabled_when(
+                                    !can_commit,
+                                    "Commit & Push",
+                                    CommitAndPush.boxed_clone(),
+                                )
+                                .action_disabled_when(
+                                    !can_commit,
+                                    "Commit & Sync",
+                                    CommitAndSync.boxed_clone(),
+                                )
+                                .separator()
+                            })
                             .when(has_previous_commit, |this| {
                                 this.toggleable_entry(
                                     "Amend",
@@ -10450,6 +10589,8 @@ impl Render for GitPanel {
             })
             .on_action(cx.listener(Self::set_sort_by_path))
             .on_action(cx.listener(Self::set_sort_by_name))
+            .on_action(cx.listener(Self::commit_and_push))
+            .on_action(cx.listener(Self::commit_and_sync))
             .on_action(cx.listener(Self::set_group_by_none))
             .on_action(cx.listener(Self::set_group_by_status))
             .on_action(cx.listener(Self::set_group_by_staging))
@@ -16396,7 +16537,7 @@ mod tests {
             .borrow()
             .clone()
             .expect("remote menu should be created");
-        assert_menu_keyboard_navigation(&panel, &menu, 0, 1, cx);
+        assert_menu_keyboard_navigation(&panel, &menu, 0, 2, cx);
         cx.dispatch_action(menu::Cancel);
         draw_panel_frames(cx);
         panel.update_in(cx, |panel, window, _| {
@@ -18421,6 +18562,117 @@ mod tests {
         assert_eq!(letter(modified_then_deleted, Some(Section::Staged)), "M");
         assert_eq!(letter(modified_then_deleted, Some(Section::Unstaged)), "D");
         assert_eq!(letter(modified_then_deleted, Some(Section::Tracked)), "D");
+    }
+
+    async fn setup_committable_panel(
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<GitPanel>, VisualTestContext) {
+        init_test(cx);
+        let (fs, panel, mut cx) = setup_git_panel_with_index_contents(
+            cx,
+            &[("a.txt", "head\n")],
+            &[("a.txt", "staged\n")],
+            json!({ ".git": {}, "a.txt": "staged\n" }),
+        )
+        .await;
+        fs.with_git_state(Path::new(path!("/project/.git")), true, |state| {
+            state.branches.insert("main".into());
+            state.current_branch_name = Some("main".into());
+            state
+                .remotes
+                .insert("origin".into(), "https://example.com/a/b".into());
+            state.branch_upstreams.insert(
+                "main".into(),
+                Upstream {
+                    ref_name: "refs/remotes/origin/main".into(),
+                    tracking: git::repository::UpstreamTrackingStatus {
+                        ahead: 0,
+                        behind: 0,
+                    }
+                    .into(),
+                },
+            );
+        })
+        .expect("repository should exist");
+        cx.run_until_parked();
+        await_git_panel_entries(&panel, &mut cx).await;
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel
+                .commit_editor
+                .update(cx, |editor, cx| editor.set_text("Message", window, cx));
+        });
+        (fs, panel, cx)
+    }
+
+    fn pulls_and_pushes(fs: &FakeFs) -> Vec<&'static str> {
+        fs.with_git_state(Path::new(path!("/project/.git")), false, |state| {
+            state.pulls_and_pushes.clone()
+        })
+        .expect("repository should exist")
+    }
+
+    #[gpui::test]
+    async fn test_commit_and_push(cx: &mut TestAppContext) {
+        let (fs, panel, mut cx) = setup_committable_panel(cx).await;
+
+        // Amending is left out, because it can rewrite a pushed commit.
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.amend_pending = true;
+            panel.commit_and_push(&CommitAndPush, window, cx);
+            panel.amend_pending = false;
+        });
+        cx.run_until_parked();
+        assert!(pulls_and_pushes(&fs).is_empty());
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.commit_and_push(&CommitAndPush, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(pulls_and_pushes(&fs), ["push"]);
+        await_git_panel_entries(&panel, &mut cx).await;
+
+        // With nothing left to commit, nothing is pushed either.
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.commit_and_push(&CommitAndPush, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(pulls_and_pushes(&fs), ["push"]);
+    }
+
+    #[gpui::test]
+    async fn test_commit_and_sync(cx: &mut TestAppContext) {
+        let (fs, panel, mut cx) = setup_committable_panel(cx).await;
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.commit_and_sync(&CommitAndSync, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(pulls_and_pushes(&fs), ["pull", "push"]);
+    }
+
+    #[gpui::test]
+    async fn test_sync_does_not_push_after_a_failed_pull(cx: &mut TestAppContext) {
+        let (fs, panel, mut cx) = setup_committable_panel(cx).await;
+        fs.with_git_state(Path::new(path!("/project/.git")), false, |state| {
+            state.simulated_pull_error = Some("conflict".into());
+        })
+        .expect("repository should exist");
+        panel.update_in(&mut cx, |panel, window, cx| panel.sync(window, cx));
+        cx.run_until_parked();
+        assert_eq!(pulls_and_pushes(&fs), ["pull"]);
+        panel.read_with(&cx, |panel, _| {
+            assert!(panel.pending_remote_operation.is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_does_not_push_when_the_repository_changed(cx: &mut TestAppContext) {
+        let (fs, panel, mut cx) = setup_committable_panel(cx).await;
+        panel.update_in(&mut cx, |panel, window, cx| {
+            assert!(panel.active_repository.is_some());
+            panel.continue_with_remote(None, AfterCommit::Push, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(pulls_and_pushes(&fs).is_empty());
     }
 
     #[gpui::test]

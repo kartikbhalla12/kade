@@ -36,8 +36,8 @@ flow much better than Zed's, and relies on two views: Source Control's **Graph**
 | 1. Staging like VS Code | Done, confirmed by the user |
 | 2. Graph section inside the git panel | Done, confirmed by the user |
 | 3. GitLens Commits view: commits that expand to their files | Done, confirmed by the user |
-| 4. Commit & Push, and Sync | In progress |
-| 5. File history that opens only that file, with previous and next revision | To do |
+| 4. Commit & Push, and Sync | Done, confirmed by the user |
+| 5. File history that opens only that file, with previous and next revision | In progress |
 | 6. Stage only the selected lines | To do |
 | 7. History of a line or selection | To do |
 | 8. Commit actions: checkout, branch from here, cherry-pick, revert, reset | To do |
@@ -66,6 +66,11 @@ Slice 3, from the user's screenshot: a "Commits" section below the graph, collap
 branch's commits, each of which expands to a tree of its changed files. A file opens its diff in that
 commit. Hover buttons: open changes, compare with the working tree, copy SHA, open on the remote.
 Not done: expanding the comparison in place, and renamed files (they show as deleted plus added).
+
+Slice 4: the commit button's menu has Commit & Push and Commit & Sync, and the button that was Push or
+Pull is now Sync, which pulls and then pushes. Each step runs only if the one before it worked. They
+are left out while amending, because syncing would merge the old version of the commit back in. Pull
+follows each repository's own merge or rebase setting.
 
 Much of this exists already, so compare before building. In `crates/git_ui/src`:
 

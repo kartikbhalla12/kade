@@ -107,12 +107,18 @@ actions!(
         Pull,
         /// Pulls changes from the remote repository with rebase.
         PullRebase,
+        /// Pulls changes from the remote repository, then pushes local commits.
+        Sync,
         /// Fetches changes from the remote repository.
         Fetch,
         /// Fetches changes from a specific remote.
         FetchFrom,
         /// Creates a new commit with staged changes.
         Commit,
+        /// Creates a new commit, then pushes it.
+        CommitAndPush,
+        /// Creates a new commit, then pulls and pushes.
+        CommitAndSync,
         /// Runs the next commit with `git commit --no-verify`.
         SkipHooks,
         /// Amends the last commit with staged changes.

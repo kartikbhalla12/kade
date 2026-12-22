@@ -634,7 +634,7 @@ impl CommitsSection {
                             IconName::ArrowDown,
                             Color::Accent,
                             format!("{behind} to pull, {ahead} to push, {name}"),
-                            Some(("Pull", git::Pull.boxed_clone())),
+                            Some(("Sync", git::Sync.boxed_clone())),
                         ),
                     },
                 }

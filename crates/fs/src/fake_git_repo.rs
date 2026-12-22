@@ -88,6 +88,9 @@ pub struct FakeGitRepositoryState {
     pub commit_data: HashMap<Oid, FakeCommitDataEntry>,
     pub stash_entries: GitStash,
     pub fetches: Arc<Mutex<Vec<FetchOptions>>>,
+    /// The pulls and pushes that were run, in order.
+    pub pulls_and_pushes: Vec<&'static str>,
+    pub simulated_pull_error: Option<String>,
     pub commit_template: Option<GitCommitTemplate>,
     pub blob_read_gate: Option<FakeBlobReadGate>,
 }
@@ -122,6 +125,8 @@ impl FakeGitRepositoryState {
             commit_history: Vec::new(),
             stash_entries: Default::default(),
             fetches: Arc::default(),
+            pulls_and_pushes: Vec::new(),
+            simulated_pull_error: None,
             commit_template: None,
         }
     }
@@ -1355,7 +1360,13 @@ impl GitRepository for FakeGitRepository {
         _env: Arc<HashMap<String, String>>,
         _cx: AsyncApp,
     ) -> BoxFuture<'_, Result<git::repository::RemoteCommandOutput>> {
-        unimplemented!()
+        self.with_state_async(true, move |state| {
+            state.pulls_and_pushes.push("push");
+            Ok(git::repository::RemoteCommandOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        })
     }
 
     fn pull(
@@ -1367,7 +1378,16 @@ impl GitRepository for FakeGitRepository {
         _env: Arc<HashMap<String, String>>,
         _cx: AsyncApp,
     ) -> BoxFuture<'_, Result<git::repository::RemoteCommandOutput>> {
-        unimplemented!()
+        self.with_state_async(true, move |state| {
+            state.pulls_and_pushes.push("pull");
+            if let Some(error) = &state.simulated_pull_error {
+                anyhow::bail!("{error}");
+            }
+            Ok(git::repository::RemoteCommandOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        })
     }
 
     fn fetch(
@@ -1400,11 +1420,19 @@ impl GitRepository for FakeGitRepository {
     }
 
     fn get_push_remote(&self, _branch: String) -> BoxFuture<'_, Result<Option<Remote>>> {
-        unimplemented!()
+        self.with_state_async(false, move |state| {
+            Ok(state.remotes.keys().next().map(|name| Remote {
+                name: name.clone().into(),
+            }))
+        })
     }
 
     fn get_branch_remote(&self, _branch: String) -> BoxFuture<'_, Result<Option<Remote>>> {
-        unimplemented!()
+        self.with_state_async(false, move |state| {
+            Ok(state.remotes.keys().next().map(|name| Remote {
+                name: name.clone().into(),
+            }))
+        })
     }
 
     fn check_for_pushed_commit(&self) -> BoxFuture<'_, Result<Vec<gpui::SharedString>>> {
