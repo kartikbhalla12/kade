@@ -63,6 +63,11 @@ How to work on it:
 - Completions use Sonnet, not Haiku. If that is too slow, discuss it.
 - Usage numbers come from Claude Code's `get_usage` control request. It was found by testing, so a
   Claude Code update may break it.
+- The editor is called **Kade**, with a K whose arms curve like git branches (source files in
+  `../kade-logo`). Only the Dev channel is renamed, because the other channel names refer to the real
+  Zed apps. The data folder, bundle identifier, crate names and `zed` command keep their names, so
+  existing data still loads and upstream still merges. "Zed Agent", "Zed Pro" and the Zed keymap also
+  keep theirs.
 - Removed: Zed sign-in, collaboration, Vim mode, the debugger UI, notebooks, SSH/WSL/dev container
   projects, every other completion provider, and the Cursor agent.
 - To stay mergeable, unplug a feature first, and delete only code that separates cleanly. The

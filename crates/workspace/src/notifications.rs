@@ -388,7 +388,7 @@ impl Render for ResourceApprovalNotification {
                                         NpmCommandKind::Version => "bundled npm version checks (npm --version)",
                                         NpmCommandKind::Run => "other npm subcommands",
                                     };
-                                    format!("{label} all {operations} through Zed, from any requester. Not limited to these packages or arguments, or to a specific Node/npm executable.")
+                                    format!("{label} all {operations} through Kade, from any requester. Not limited to these packages or arguments, or to a specific Node/npm executable.")
                                 }
                             };
                             button.tooltip(Tooltip::text(tooltip))
@@ -1847,7 +1847,7 @@ pub mod simple_message_notification {
                     "Linux desktop portal initialization failed.".into()
                 }
                 fn secondary_message(&self) -> Option<SharedString> {
-                    Some("Zed needs an xdg-desktop-portal implementation to open files.".into())
+                    Some("Kade needs an xdg-desktop-portal implementation to open files.".into())
                 }
                 fn severity(&self) -> ErrorSeverity {
                     ErrorSeverity::Critical
