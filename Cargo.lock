@@ -4553,6 +4553,7 @@ name = "edit_prediction_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "claude_completion",
  "edit_prediction_types",
  "editor",

@@ -21,7 +21,8 @@ use language::{
     language_settings::{ClaudeCompletionTrigger, EditPredictionProvider, all_language_settings},
 };
 use project::{DisableAiSettings, Project, agent_server_store::AllAgentServersSettings};
-use session::{Purpose, RateLimits, Reply, Request};
+pub use session::{ActivityPeriod, PlanLimit, PlanUsage, WeeklyShare};
+use session::{Purpose, Reply, Request};
 use settings::{Settings as _, SettingsStore};
 use ui::{Button, ButtonStyle, prelude::*};
 use util::ResultExt as _;
@@ -212,7 +213,9 @@ impl EventEmitter<AccountChosen> for ClaudeCompletionStore {}
 struct AccountUsage {
     day: String,
     requests: u32,
-    limits: Option<RateLimits>,
+    plan: Option<PlanUsage>,
+    plan_error: Option<SharedString>,
+    plan_requested_at: Option<DateTime<Local>>,
     pause: Option<Pause>,
 }
 
@@ -232,9 +235,8 @@ struct Session {
 
 pub struct UsageSummary {
     pub requests_today: u32,
-    /// Used share of the account's limits, in percent.
-    pub five_hour_percent: Option<u32>,
-    pub weekly_percent: Option<u32>,
+    pub plan: Option<PlanUsage>,
+    pub plan_error: Option<SharedString>,
     pub paused: Option<SharedString>,
 }
 
@@ -315,18 +317,14 @@ impl ClaudeCompletionStore {
 
     pub fn usage_summary(&self, account: &ClaudeAccount) -> UsageSummary {
         let usage = self.usage.get(&account.name).cloned().unwrap_or_default();
-        let windows = usage.limits.unwrap_or_default().unified_windows;
-        let percent = |window: Option<session::RateLimitWindow>| {
-            window.map(|window| (window.utilization * 100.).round() as u32)
-        };
         UsageSummary {
             requests_today: if usage.day == today() {
                 usage.requests
             } else {
                 0
             },
-            five_hour_percent: percent(windows.five_hour),
-            weekly_percent: percent(windows.seven_day),
+            plan: usage.plan,
+            plan_error: usage.plan_error,
             paused: self.active_pause(&account.name).map(|pause| {
                 format!(
                     "Paused until {}: {}",
@@ -336,6 +334,54 @@ impl ClaudeCompletionStore {
                 .into()
             }),
         }
+    }
+
+    /// Asks Claude for the account's usage, unless that was already done within `max_age`.
+    pub fn refresh_usage(
+        &mut self,
+        account: &ClaudeAccount,
+        max_age: TimeDelta,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Local::now();
+        let usage = self.usage.entry(account.name.clone()).or_default();
+        if usage
+            .plan_requested_at
+            .is_some_and(|requested_at| now - requested_at < max_age)
+        {
+            return;
+        }
+        usage.plan_requested_at = Some(now);
+
+        let model = all_language_settings(None, cx)
+            .edit_predictions
+            .claude
+            .model
+            .clone();
+        let request = cx.background_spawn(session::fetch_usage(
+            account.config_dir.clone(),
+            model,
+            cx.background_executor().clone(),
+        ));
+        let account_name = account.name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                let usage = this.usage.entry(account_name).or_default();
+                match result {
+                    Ok(plan) => {
+                        usage.plan = Some(plan);
+                        usage.plan_error = None;
+                    }
+                    Err(error) => {
+                        log::warn!("failed to load Claude usage: {error:#}");
+                        usage.plan_error = Some(format!("{error:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     fn active_pause(&self, account_name: &SharedString) -> Option<&Pause> {
@@ -512,7 +558,6 @@ impl ClaudeCompletionStore {
                 self.sessions
                     .retain(|(config_dir, _), _| *config_dir != account.config_dir);
             }
-            usage.limits = Some(limits.clone());
         }
         cx.notify();
     }
@@ -870,7 +915,7 @@ mod tests {
         let request = requests.next().await.unwrap();
         let sent = request.reply.send(Reply {
             text: Err(anyhow!("limit")),
-            limits: Some(RateLimits {
+            limits: Some(session::RateLimits {
                 status: "rejected".into(),
                 ..Default::default()
             }),

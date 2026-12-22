@@ -1,5 +1,6 @@
 use anyhow::Result;
-use claude_completion::{ClaudeAccount, ClaudeCompletionStore};
+use chrono::{DateTime, Local, TimeDelta, Utc};
+use claude_completion::{ClaudeAccount, ClaudeCompletionStore, PlanLimit, UsageSummary};
 use edit_prediction_types::EditPredictionDelegateHandle;
 use editor::{
     Editor, MultiBufferOffset, SelectionEffects, actions::ShowEditPrediction, scroll::Autoscroll,
@@ -22,10 +23,10 @@ use settings::{
     Settings, SettingsContent, SettingsStore, SplicingVec, find_value_range_in_json_text,
     update_settings_file,
 };
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc, time::Duration};
 use ui::{
-    ContextMenu, ContextMenuEntry, DocumentationSide, IconButton, IconButtonShape, Indicator,
-    PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
+    ButtonLike, ContextMenu, ContextMenuEntry, DocumentationSide, IconWithIndicator, Indicator,
+    PopoverMenu, PopoverMenuHandle, ProgressBar, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -40,6 +41,10 @@ actions!(
         ToggleMenu
     ]
 );
+
+const USAGE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+const USAGE_MAX_AGE: TimeDelta = TimeDelta::minutes(5);
+const USAGE_MAX_AGE_IN_MENU: TimeDelta = TimeDelta::seconds(30);
 
 pub struct EditPredictionButton {
     editor_subscription: Option<(Subscription, usize)>,
@@ -70,14 +75,32 @@ impl Render for EditPredictionButton {
         match language_settings.edit_predictions.provider {
             EditPredictionProvider::Claude => {
                 let enabled = self.editor_enabled.unwrap_or(true);
-                let (problem, tooltip_meta) = match self.claude_account(cx) {
+                let (problem, tooltip_meta, session_limit) = match self.claude_account(cx) {
                     Some((store, account)) => {
                         let summary = store.read(cx).usage_summary(&account);
+                        let mut status = vec![account.name.to_string()];
+                        if let Some(plan) = &summary.plan {
+                            status.extend(plan.limits().iter().map(|limit| {
+                                let mut line =
+                                    format!("{}: {:.0}% used", limit.title(), limit.percent);
+                                if let Some(resets_at) = limit.resets_at {
+                                    line.push_str(" · ");
+                                    line.push_str(&reset_text(resets_at, Utc::now()));
+                                }
+                                line
+                            }));
+                        }
                         let is_paused = summary.paused.is_some();
-                        let status = summary.paused.unwrap_or_else(|| account.name.clone());
-                        (is_paused, status)
+                        status.extend(summary.paused.map(String::from));
+                        let session_limit =
+                            summary.plan.and_then(|plan| plan.session_limit().cloned());
+                        (is_paused, status.join("\n"), session_limit)
                     }
-                    None => (true, "Choose a Claude account for this project".into()),
+                    None => (
+                        true,
+                        "Choose a Claude account for this project".to_string(),
+                        None,
+                    ),
                 };
                 let this = cx.weak_entity();
                 let indicator = if problem {
@@ -96,19 +119,45 @@ impl Render for EditPredictionButton {
                         })
                         .anchor(Anchor::BottomRight)
                         .trigger_with_tooltip(
-                            IconButton::new("claude-icon", IconName::AiClaude)
-                                .shape(IconButtonShape::Square)
+                            ButtonLike::new("claude-icon")
                                 .tab_index(0isize)
-                                .aria_label("Edit Prediction")
-                                .when_some(indicator, |this, color| {
-                                    this.indicator(Indicator::dot().color(color))
-                                        .indicator_border_color(Some(
-                                            cx.theme().colors().status_bar_background,
-                                        ))
-                                }),
+                                .aria_label("Claude")
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .child(
+                                            IconWithIndicator::new(
+                                                Icon::new(IconName::AiClaude).size(IconSize::Small),
+                                                indicator
+                                                    .map(|color| Indicator::dot().color(color)),
+                                            )
+                                            .indicator_border_color(Some(
+                                                cx.theme().colors().status_bar_background,
+                                            )),
+                                        )
+                                        .when_some(session_limit, |this, limit| {
+                                            this.child(div().w_12().child(usage_bar(
+                                                "claude-session",
+                                                &limit,
+                                                cx,
+                                            )))
+                                            .child(
+                                                Label::new(match limit.resets_at {
+                                                    Some(resets_at) => format!(
+                                                        "{:.0}% · {}",
+                                                        limit.percent,
+                                                        time_left(resets_at, Utc::now())
+                                                    ),
+                                                    None => format!("{:.0}%", limit.percent),
+                                                })
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                            )
+                                        }),
+                                ),
                             move |_window, cx| {
                                 Tooltip::with_meta(
-                                    "Edit Prediction",
+                                    "Claude",
                                     Some(&ToggleMenu),
                                     tooltip_meta.clone(),
                                     cx,
@@ -134,7 +183,24 @@ impl EditPredictionButton {
             .detach();
 
         if let Some(store) = ClaudeCompletionStore::try_global(cx) {
-            cx.observe(&store, |_, _, cx| cx.notify()).detach();
+            cx.observe(&store, |this, _, cx| {
+                this.refresh_claude_usage(USAGE_MAX_AGE, cx);
+                cx.notify();
+            })
+            .detach();
+            cx.spawn(async move |this, cx| {
+                while this
+                    .update(cx, |this, cx| {
+                        this.refresh_claude_usage(USAGE_MAX_AGE, cx);
+                        // The time left until the reset is shown in the button.
+                        cx.notify();
+                    })
+                    .is_ok()
+                {
+                    cx.background_executor().timer(USAGE_CHECK_INTERVAL).await;
+                }
+            })
+            .detach();
         }
 
         Self {
@@ -354,11 +420,25 @@ impl EditPredictionButton {
         Some((store, account))
     }
 
+    fn refresh_claude_usage(&self, max_age: TimeDelta, cx: &mut Context<Self>) {
+        let settings = &all_language_settings(None, cx).edit_predictions;
+        if DisableAiSettings::get_global(cx).disable_ai
+            || !settings.button
+            || settings.provider != EditPredictionProvider::Claude
+        {
+            return;
+        }
+        if let Some((store, account)) = self.claude_account(cx) {
+            store.update(cx, |store, cx| store.refresh_usage(&account, max_age, cx));
+        }
+    }
+
     fn build_claude_context_menu(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
+        self.refresh_claude_usage(USAGE_MAX_AGE_IN_MENU, cx);
         ContextMenu::build(window, cx, |mut menu, _, cx| {
             let current = self.claude_account(cx);
 
@@ -387,20 +467,10 @@ impl EditPredictionButton {
             }
 
             if let Some((store, account)) = current {
-                let summary = store.read(cx).usage_summary(&account);
-                menu = menu.separator().header("Usage").label(format!(
-                    "{} completions requested today",
-                    summary.requests_today
-                ));
-                if let Some(percent) = summary.five_hour_percent {
-                    menu = menu.label(format!("{percent}% of the 5-hour limit used"));
-                }
-                if let Some(percent) = summary.weekly_percent {
-                    menu = menu.label(format!("{percent}% of the weekly limit used"));
-                }
-                if let Some(paused) = summary.paused {
-                    menu = menu.label(paused);
-                }
+                menu = menu.separator().header("Usage").custom_row(move |_, cx| {
+                    let summary = store.read(cx).usage_summary(&account);
+                    render_usage(summary, cx).into_any_element()
+                });
             }
 
             menu = menu.separator().header("Request Completions");
@@ -496,6 +566,116 @@ impl StatusItemView for EditPredictionButton {
                 .button = Some(false);
         }))
     }
+}
+
+fn usage_bar(id: impl Into<ElementId>, limit: &PlanLimit, cx: &App) -> ProgressBar {
+    let status = cx.theme().status();
+    ProgressBar::new(id, limit.percent, 100., cx)
+        .bg_color(cx.theme().colors().element_active)
+        .fg_color(match limit.severity.as_str() {
+            "critical" => status.error,
+            "warning" => status.warning,
+            _ => status.info,
+        })
+}
+
+fn time_left(resets_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let minutes = (resets_at - now).num_minutes().max(0);
+    if minutes < 60 {
+        format!("{minutes}m")
+    } else {
+        format!("{}h {}m", minutes / 60, minutes % 60)
+    }
+}
+
+fn reset_text(resets_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    if resets_at - now < TimeDelta::hours(24) {
+        format!("Resets in {}", time_left(resets_at, now))
+    } else {
+        resets_at
+            .with_timezone(&Local)
+            .format("Resets %a %-d %b, %H:%M")
+            .to_string()
+    }
+}
+
+fn render_usage(summary: UsageSummary, cx: &App) -> impl IntoElement {
+    let detail = |text: String| {
+        Label::new(text)
+            .size(LabelSize::Small)
+            .color(Color::Muted)
+            .into_any_element()
+    };
+    let plan = summary.plan.as_ref();
+    let mut details = Vec::new();
+    if let Some(error) = summary.plan_error {
+        details.push(detail(format!("Could not update usage: {error}")));
+    } else if plan.is_none() {
+        details.push(detail("Loading usage…".into()));
+    } else if plan.is_some_and(|plan| plan.limits().is_empty()) {
+        details.push(detail("This account does not report limits".into()));
+    }
+    details.extend(summary.paused.map(|paused| detail(paused.into())));
+    if let Some(plan) = plan {
+        let shares = plan
+            .weekly_shares()
+            .iter()
+            .filter(|share| share.percent_of_limit > 0.)
+            .map(|share| format!("{} {:.0}%", share.display_name, share.percent_of_limit))
+            .collect::<Vec<_>>();
+        if !shares.is_empty() {
+            details.push(detail(format!("This week: {}", shares.join(" · "))));
+        }
+        for (period, activity) in [
+            ("Last 24 hours", plan.last_day()),
+            ("Last 7 days", plan.last_week()),
+        ] {
+            if let Some(activity) = activity {
+                details.push(detail(format!(
+                    "{period}: {} requests in {} sessions",
+                    activity.request_count, activity.session_count
+                )));
+            }
+        }
+        if let Some(subscription) = &plan.subscription_type {
+            details.push(detail(format!("Plan: {subscription}")));
+        }
+    }
+    details.push(detail(format!(
+        "Completions and commit messages today: {}",
+        summary.requests_today
+    )));
+
+    v_flex()
+        .w_72()
+        .py_1()
+        .gap_2()
+        .children(
+            plan.map(|plan| plan.limits())
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .map(|(index, limit)| {
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(Label::new(limit.title()).size(LabelSize::Small))
+                                .child(
+                                    Label::new(format!("{:.0}% used", limit.percent))
+                                        .size(LabelSize::Small),
+                                ),
+                        )
+                        .child(usage_bar(("claude-limit", index), limit, cx))
+                        .children(
+                            limit
+                                .resets_at
+                                .map(|resets_at| detail(reset_text(resets_at, Utc::now()))),
+                        )
+                }),
+        )
+        .child(v_flex().gap_0p5().children(details))
 }
 
 fn initialize_disabled_globs_setting(file: &mut SettingsContent) {
@@ -616,6 +796,18 @@ mod tests {
     use super::*;
     use anyhow::Context as _;
     use settings::RootUserSettings;
+
+    #[test]
+    fn test_reset_text() {
+        let now = Utc::now();
+        for (minutes, expected) in [
+            (-3, "Resets in 0m"),
+            (34, "Resets in 34m"),
+            (125, "Resets in 2h 5m"),
+        ] {
+            assert_eq!(reset_text(now + TimeDelta::minutes(minutes), now), expected);
+        }
+    }
 
     #[test]
     fn test_disabled_globs_selection_and_replacement() -> Result<()> {
