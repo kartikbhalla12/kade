@@ -19,7 +19,8 @@ use util::{ResultExt, debug_panic};
 
 mod line_selection;
 pub use line_selection::{
-    SelectedDiffLines, apply_selected_lines, base_rows_for_rows, line_edits, map_unchanged_rows,
+    SelectedDiffLines, affected_rows, apply_selected_lines, base_rows_for_rows, line_edits,
+    map_unchanged_rows,
 };
 
 pub const MAX_WORD_DIFF_LINE_COUNT: usize = 5;

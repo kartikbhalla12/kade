@@ -4629,6 +4629,7 @@ impl GitPanel {
         }
 
         let committed_repository = active_repository.clone();
+        let committed_branch = self.active_branch_ref(cx);
         let task = if self.has_staged_changes() {
             // Repository serializes all git operations, so we can just send a commit immediately
             let commit_task = active_repository.update(cx, |repo, cx| {
@@ -4676,6 +4677,7 @@ impl GitPanel {
                         }
                         this.continue_with_remote(
                             Some(committed_repository),
+                            committed_branch,
                             after_commit,
                             window,
                             cx,
@@ -5573,12 +5575,13 @@ impl GitPanel {
         }
 
         let repository = self.active_repository.clone();
+        let branch = self.active_branch_ref(cx);
         let pull = self.pull_task(false, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             // A failed pull, such as one with conflicts, already showed why.
             if pull.await {
                 this.update_in(cx, |this, window, cx| {
-                    this.continue_with_remote(repository, AfterCommit::Push, window, cx);
+                    this.continue_with_remote(repository, branch, AfterCommit::Push, window, cx);
                 })
                 .ok();
             }
@@ -5586,11 +5589,17 @@ impl GitPanel {
         .detach();
     }
 
+    fn active_branch_ref(&self, cx: &App) -> Option<SharedString> {
+        let repository = self.active_repository.as_ref()?.read(cx);
+        Some(repository.branch.as_ref()?.ref_name.clone())
+    }
+
     /// Runs the step that follows a commit or pull, unless the panel has moved
     /// on in the meantime, because that would push something else.
     fn continue_with_remote(
         &mut self,
         repository: Option<Entity<Repository>>,
+        branch: Option<SharedString>,
         step: AfterCommit,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -5600,6 +5609,8 @@ impl GitPanel {
         }
         let problem = if self.active_repository != repository {
             Some("Not pushed, because another repository is now active")
+        } else if self.active_branch_ref(cx) != branch {
+            Some("Not pushed, because another branch is now checked out")
         } else if self.pending_remote_operation.is_some() {
             Some("Not pushed, because another remote operation is still running")
         } else if repository.is_none_or(|repository| repository.read(cx).branch.is_none()) {
@@ -8019,7 +8030,7 @@ impl GitPanel {
                         .truncate(),
                     ),
                 )
-                .child(button("abort-operation", "Cancel", false))
+                .child(button("abort-operation", "Abort…", false))
                 .child(button("continue-operation", "Continue", true).disabled(has_conflicts)),
         )
     }
@@ -9422,7 +9433,10 @@ impl GitPanel {
         has_write_access: bool,
         row_background: Hsla,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Option<impl IntoElement> {
+        let key = self
+            .file_row_key(ix)
+            .or_else(|| Some(self.entries.get(ix)?.directory_entry()?.key.clone()))?;
         let file = self.entries.get(ix).and_then(GitListEntry::status_entry);
         let is_directory = file.is_none();
         let can_open_file = file.is_some_and(|entry| !entry.status.is_deleted());
@@ -9442,51 +9456,67 @@ impl GitPanel {
             (_, true) => (IconName::Plus, "Stage Folder"),
         };
 
-        h_flex()
-            .absolute()
-            .top_0()
-            .right_0()
-            .h_full()
-            .px_1()
-            .when(
-                GitPanelSettings::get_global(cx).status_style == StatusStyle::Letter,
-                |this| this.right(STATUS_LETTER_WIDTH + rems(0.25)),
-            )
-            .bg(cx.theme().colors().panel_background.blend(row_background))
-            .visible_on_hover(group_name)
-            .when(can_open_file, |this| {
-                this.child(
-                    IconButton::new(("open-file", ix), IconName::File)
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Muted)
-                        .tooltip(Tooltip::text("Open File"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_file_for_row(ix, window, cx);
-                        })),
+        Some(
+            h_flex()
+                .absolute()
+                .top_0()
+                .right_0()
+                .h_full()
+                .px_1()
+                .when(
+                    GitPanelSettings::get_global(cx).status_style == StatusStyle::Letter,
+                    |this| this.right(STATUS_LETTER_WIDTH + rems(0.25)),
                 )
-            })
-            .when(stage_intent == StageIntent::Stage, |this| {
-                this.child(
-                    IconButton::new(("discard-row", ix), IconName::Undo)
+                .bg(cx.theme().colors().panel_background.blend(row_background))
+                .visible_on_hover(group_name)
+                .when(can_open_file, |this| {
+                    this.child(
+                        IconButton::new(("open-file", ix), IconName::File)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .tooltip(Tooltip::text("Open File"))
+                            .on_click(cx.listener({
+                                let key = key.clone();
+                                move |this, _, window, cx| {
+                                    if let Some(ix) = this.row_for_key(&key, is_directory) {
+                                        this.open_file_for_row(ix, window, cx);
+                                    }
+                                }
+                            })),
+                    )
+                })
+                .when(stage_intent == StageIntent::Stage, |this| {
+                    this.child(
+                        IconButton::new(("discard-row", ix), IconName::Undo)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .disabled(!has_write_access)
+                            .tooltip(Tooltip::text(discard_label))
+                            .on_click(cx.listener({
+                                let key = key.clone();
+                                move |this, _, window, cx| {
+                                    if let Some(ix) = this.row_for_key(&key, is_directory) {
+                                        this.discard_row(ix, window, cx);
+                                    }
+                                }
+                            })),
+                    )
+                })
+                .child(
+                    IconButton::new(("stage-row", ix), stage_icon)
                         .icon_size(IconSize::Small)
                         .icon_color(Color::Muted)
                         .disabled(!has_write_access)
-                        .tooltip(Tooltip::text(discard_label))
+                        .tooltip(move |_window, cx| {
+                            Tooltip::for_action(stage_label, &ToggleStaged, cx)
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.discard_row(ix, window, cx);
+                            if let Some(ix) = this.row_for_key(&key, is_directory) {
+                                this.stage_row(ix, window, cx);
+                            }
                         })),
-                )
-            })
-            .child(
-                IconButton::new(("stage-row", ix), stage_icon)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .disabled(!has_write_access)
-                    .tooltip(move |_window, cx| Tooltip::for_action(stage_label, &ToggleStaged, cx))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.stage_row(ix, event.modifiers().shift, window, cx);
-                    })),
-            )
+                ),
+        )
     }
 
     /// The files a row's buttons act on. A marked row acts on every marked row
@@ -9512,17 +9542,23 @@ impl GitPanel {
             .collect()
     }
 
-    fn stage_row(
-        &mut self,
-        ix: usize,
-        extend_from_anchor: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Finds the row that a button was drawn for. Rows can have moved since,
+    /// and acting on whatever took its place could discard another file.
+    fn row_for_key(&self, key: &TreeKey, is_directory: bool) -> Option<usize> {
+        if is_directory {
+            self.entries.iter().position(|entry| {
+                entry
+                    .directory_entry()
+                    .is_some_and(|directory| directory.key == *key)
+            })
+        } else {
+            self.entry_by_path_in_section(&key.path, key.section)
+        }
+    }
+
+    fn stage_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let intent = self.stage_intent_for_entry_index(ix);
-        if extend_from_anchor {
-            self.stage_bulk(ix, intent != StageIntent::Unstage, cx);
-        } else if self.row_is_marked(ix) {
+        if self.row_is_marked(ix) {
             let entries = self.files_for_row_action(ix);
             self.change_file_stage(intent != StageIntent::Unstage, entries, cx);
         } else if let Some(entry) = self.entries.get(ix).cloned() {
@@ -10045,7 +10081,7 @@ impl GitPanel {
                 })
             })
             .when(show_row_actions, |this| {
-                this.child(self.render_row_actions(
+                this.children(self.render_row_actions(
                     ix,
                     row_group,
                     stage_intent,
@@ -10304,7 +10340,7 @@ impl GitPanel {
             .active(|s| s.bg(active_bg))
             .child(name_row)
             .when(show_row_actions, |this| {
-                this.child(self.render_row_actions(
+                this.children(self.render_row_actions(
                     ix,
                     row_group,
                     stage_intent,
@@ -18749,7 +18785,16 @@ mod tests {
         let (fs, panel, mut cx) = setup_committable_panel(cx).await;
         panel.update_in(&mut cx, |panel, window, cx| {
             assert!(panel.active_repository.is_some());
-            panel.continue_with_remote(None, AfterCommit::Push, window, cx);
+            let branch = panel.active_branch_ref(cx);
+            assert!(branch.is_some());
+            panel.continue_with_remote(None, branch, AfterCommit::Push, window, cx);
+            panel.continue_with_remote(
+                panel.active_repository.clone(),
+                Some("refs/heads/other".into()),
+                AfterCommit::Push,
+                window,
+                cx,
+            );
         });
         cx.run_until_parked();
         assert!(pulls_and_pushes(&fs).is_empty());
@@ -18775,7 +18820,7 @@ mod tests {
             let index = panel
                 .entry_by_path_in_section(&repo_path("a.txt"), Section::Staged)
                 .expect("a.txt should be staged");
-            panel.stage_row(index, false, window, cx);
+            panel.stage_row(index, window, cx);
         });
         cx.run_until_parked();
         await_git_panel_entries(&panel, &mut cx).await;
@@ -18803,7 +18848,7 @@ mod tests {
                 .entry_by_path_in_section(&repo_path("b.txt"), Section::Unstaged)
                 .expect("b.txt should be unstaged");
             panel.mark_range(first, second);
-            panel.stage_row(second, false, window, cx);
+            panel.stage_row(second, window, cx);
         });
         cx.run_until_parked();
         await_git_panel_entries(&panel, &mut cx).await;
@@ -18931,6 +18976,28 @@ mod tests {
         click("a.txt", Section::Unstaged, false, &mut cx);
         cx.run_until_parked();
         assert_eq!(open_diffs(&cx).len(), 2);
+
+        // Typing in a preview keeps it, because reusing its tab would lose the
+        // unsaved text.
+        let edited = workspace.read_with(&cx, |workspace, cx| {
+            workspace
+                .active_item_as::<SoloDiffView>(cx)
+                .expect("the clicked diff should be active")
+        });
+        edited.update_in(&mut cx, |view, window, cx| {
+            view.act_as_type(std::any::TypeId::of::<Editor>(), &cx.entity(), cx)
+                .and_then(|editor| editor.downcast::<Editor>().ok())
+                .expect("a file diff has an editor")
+                .update(cx, |editor, cx| editor.insert("typed ", window, cx));
+        });
+        cx.run_until_parked();
+        edited.read_with(&cx, |view, cx| assert!(Item::is_dirty(view, cx)));
+        click("a.txt", Section::Staged, false, &mut cx);
+        cx.run_until_parked();
+        let open = open_diffs(&cx);
+        assert_eq!(open.len(), 3, "{open:?}");
+        assert_eq!(open.iter().filter(|(_, is_preview)| *is_preview).count(), 1);
+        edited.read_with(&cx, |view, cx| assert!(Item::is_dirty(view, cx)));
     }
 
     #[gpui::test]

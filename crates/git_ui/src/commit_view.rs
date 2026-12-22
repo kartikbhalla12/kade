@@ -336,11 +336,14 @@ impl CommitView {
                         });
                         if let Some((replaced_id, ix)) = replaced {
                             let was_preview = pane.is_active_preview_item(replaced_id);
+                            // Removing a pinned tab would leave its pin to the next one.
+                            let pinned_count = pane.pinned_count();
                             pane.remove_item(replaced_id, false, false, window, cx);
                             if was_preview {
                                 pane.replace_preview_item_id(commit_view.entity_id(), window, cx);
                             }
                             pane.add_item(Box::new(commit_view), true, true, Some(ix), window, cx);
+                            pane.set_pinned_count(pinned_count);
                             return;
                         }
                         let ix = pane.items().position(|item| {
@@ -1738,6 +1741,11 @@ impl Item for CommitView {
                     cx,
                 )
             });
+            let load_revisions_task = self
+                .file_filter
+                .clone()
+                .filter(|_| self.stash.is_none() && self.revisions.is_none())
+                .map(|path| Self::load_revisions(&self.repository, path, cx));
             Self {
                 editor,
                 message,
@@ -1755,7 +1763,7 @@ impl Item for CommitView {
                 reveal_file: self.reveal_file.clone(),
                 revisions: self.revisions.clone(),
                 open_revision_task: None,
-                _load_revisions_task: None,
+                _load_revisions_task: load_revisions_task,
                 _load_diff_task: Task::ready(Ok(())),
             }
         })))
@@ -2169,10 +2177,13 @@ mod tests {
             })
         };
 
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        pane.update(cx, |pane, _| pane.set_pinned_count(1));
         commit_view.update_in(cx, |view, window, cx| {
             view.open_previous_revision(&PreviousFileRevision, window, cx);
         });
         cx.run_until_parked();
+        pane.read_with(cx, |pane, _| assert_eq!(pane.pinned_count(), 1));
         let (oldest, sha, file) = shown(cx);
         assert_eq!(sha, shas[2]);
         assert_eq!(file, Some(path("old/a.txt")), "it was renamed later");

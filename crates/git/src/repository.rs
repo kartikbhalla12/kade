@@ -680,6 +680,20 @@ async fn has_unmerged_files(git: &GitBinary) -> Result<bool> {
     Ok(!unmerged.is_empty())
 }
 
+/// Git still stops at a conflict that it resolved the way it was resolved
+/// before, so that the result can be checked.
+async fn was_resolved_automatically(git: &GitBinary) -> Result<bool> {
+    let is_enabled = git
+        .run(&["config", "--type=bool", "--get", "rerere.autoupdate"])
+        .await
+        .is_ok_and(|value| value == "true");
+    if !is_enabled {
+        return Ok(false);
+    }
+    let staged = git.run(&["diff", "--cached", "--name-only"]).await?;
+    Ok(!staged.is_empty())
+}
+
 async fn operation_in_git_dir(git_dir: &Path) -> Option<InProgressOperation> {
     // A rebase picks commits one by one, so it has to be recognized first.
     for (name, operation) in [
@@ -782,6 +796,9 @@ pub struct ResetImpact {
     pub pushed_commits: usize,
     /// Tracked files with uncommitted changes.
     pub changed_files: usize,
+    /// Files that git does not track but the commit has, which discarding
+    /// changes replaces with the commit's version.
+    pub overwritten_files: usize,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -1118,6 +1135,11 @@ pub trait GitRepository: Send + Sync {
 
     fn operation_in_progress(&self) -> BoxFuture<'_, Option<InProgressOperation>> {
         async { None }.boxed()
+    }
+
+    /// The newest commits of the checked out branch that are on no remote.
+    fn unpushed_commits(&self) -> BoxFuture<'_, Result<Vec<Oid>>> {
+        async { Ok(Vec::new()) }.boxed()
     }
 
     /// Continues the operation once its conflicts are resolved, or aborts it.
@@ -3578,7 +3600,7 @@ impl GitRepository for RealGitRepository {
                 if operation_in_git_dir(&git_dir).await != Some(started) {
                     return Err(error);
                 }
-                if has_unmerged_files(&git).await? {
+                if has_unmerged_files(&git).await? || was_resolved_automatically(&git).await? {
                     return Ok(CommitActionOutcome::Conflicts);
                 }
                 // It stopped without anything to resolve, for example because a
@@ -3591,10 +3613,12 @@ impl GitRepository for RealGitRepository {
 
     fn reset_impact(&self, commit: String) -> BoxFuture<'_, Result<ResetImpact>> {
         let git = self.git_binary_in_worktree();
+        let working_directory = self.working_directory();
         self.executor
             .spawn(async move {
                 ensure_revision_is_not_an_option(&commit)?;
                 let git = git?;
+                let working_directory = working_directory?;
                 let removed = format!("{commit}..HEAD");
                 let commits = git
                     .run(&["rev-list", "--count", &removed, "--"])
@@ -3609,11 +3633,55 @@ impl GitRepository for RealGitRepository {
                     .await?
                     .lines()
                     .count();
+                let added_by_reset = git
+                    .run_raw(&[
+                        "diff",
+                        "--name-only",
+                        "--no-renames",
+                        "--diff-filter=A",
+                        "-z",
+                        "HEAD",
+                        &commit,
+                        "--",
+                    ])
+                    .await?;
+                let tracked = git.run_raw(&["ls-files", "-z"]).await?;
+                let tracked = tracked.split('\0').collect::<HashSet<_>>();
+                let mut overwritten_files = 0;
+                for path in added_by_reset.split('\0').filter(|path| !path.is_empty()) {
+                    let exists = smol::fs::symlink_metadata(working_directory.join(path))
+                        .await
+                        .is_ok();
+                    if exists && !tracked.contains(path) {
+                        overwritten_files += 1;
+                    }
+                }
                 Ok(ResetImpact {
                     commits,
                     pushed_commits: commits.saturating_sub(unpushed),
                     changed_files,
+                    overwritten_files,
                 })
+            })
+            .boxed()
+    }
+
+    fn unpushed_commits(&self) -> BoxFuture<'_, Result<Vec<Oid>>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                git?.run(&[
+                    "rev-list",
+                    "--max-count=1000",
+                    "HEAD",
+                    "--not",
+                    "--remotes",
+                    "--",
+                ])
+                .await?
+                .lines()
+                .map(|sha| sha.parse())
+                .collect()
             })
             .boxed()
     }
@@ -3937,6 +4005,8 @@ impl GitRepository for RealGitRepository {
                         "log",
                         "--no-color",
                         "--no-ext-diff",
+                        // Both can run commands that the repository configures.
+                        "--no-textconv",
                         "--src-prefix=a/",
                         "--dst-prefix=b/",
                         "--format=%x1e%H",
@@ -6783,6 +6853,7 @@ mod tests {
                 commits: 3,
                 pushed_commits: 1,
                 changed_files: 1,
+                overwritten_files: 0,
             }
         );
         run(CommitAction::ResetKeepingChanges, &second)
@@ -6794,6 +6865,20 @@ mod tests {
             .expect("reset should work");
         assert_eq!((head(), read("a.txt")), (first.clone(), "one\n".into()));
 
+        // `b.txt` is untracked here, but the other commit has it.
+        write("b.txt", "untracked\n");
+        let impact = repo
+            .reset_impact(other_file.clone())
+            .await
+            .expect("impact should be known");
+        assert_eq!(impact.overwritten_files, 1);
+        fs::remove_file(path.join("b.txt")).expect("failed to remove a file");
+        assert_eq!(
+            repo.unpushed_commits().await.expect("list should load"),
+            [],
+            "the first commit is on the remote"
+        );
+
         // Checking out a commit never overwrites uncommitted changes.
         write("a.txt", "uncommitted\n");
         assert!(run(CommitAction::Checkout, &conflicting).await.is_err());
@@ -6804,6 +6889,10 @@ mod tests {
             .expect("checkout should work");
         assert_eq!(head(), conflicting);
         assert_eq!(git_command_output(path, ["branch", "--show-current"]), "");
+        assert_eq!(
+            repo.unpushed_commits().await.expect("list should load"),
+            [&conflicting, &other_file].map(|sha| sha.parse::<Oid>().expect("valid sha"))
+        );
     }
 
     #[gpui::test]

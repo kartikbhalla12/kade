@@ -33804,6 +33804,71 @@ async fn test_restoring_selected_lines(cx: &mut TestAppContext) {
 
     cx.update_editor(|editor, window, cx| editor.undo(&Default::default(), window, cx));
     cx.assert_editor_state("one\nˇnew 1\nnew 2\ntwo\n");
+
+    // A line that differs in the commit, the index and the file goes back to
+    // the committed version everywhere.
+    cx.set_head_text("one\ntwo\n");
+    cx.set_index_text("one\nstaged\n");
+    cx.set_state("one\nˇunstaged\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.restore_selected_lines(&::git::RestoreSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_editor_state("one\ntwo\nˇ");
+    cx.assert_index_text(Some("one\ntwo\n"));
+}
+
+#[gpui::test]
+async fn test_line_staging_leaves_unselected_and_conflicted_lines_alone(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    // The hidden deletion of `d` is below the selected line, not within it.
+    let base = "a\nb\nc\nd\ne\n";
+    cx.set_head_text(base);
+    cx.set_index_text(base);
+    cx.set_state("a\n«B\nˇ»c\ne\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nB\nc\nd\ne\n"));
+
+    // Staging lines of a conflicted file would mark it as resolved.
+    let path = cx.update_buffer(|buffer, _| {
+        let file = buffer.file().expect("buffer should have a file");
+        ::git::repository::RepoPath::from_rel_path(file.path())
+    });
+    let fs = cx.update_editor(|editor, _, cx| {
+        editor
+            .project()
+            .expect("editor should have a project")
+            .read(cx)
+            .fs()
+            .as_fake()
+    });
+    fs.set_unmerged_paths_for_repo(
+        &EditorTestContext::root_path().join(".git"),
+        &[(
+            path,
+            ::git::status::UnmergedStatus {
+                first_head: ::git::status::UnmergedStatusCode::Updated,
+                second_head: ::git::status::UnmergedStatusCode::Updated,
+            },
+        )],
+    );
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        assert_eq!(
+            editor.selected_line_operations(cx),
+            crate::git::SelectedLineOperations::default()
+        );
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nB\nc\nd\ne\n"));
 }
 
 #[gpui::test]

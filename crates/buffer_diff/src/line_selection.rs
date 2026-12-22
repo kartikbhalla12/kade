@@ -29,34 +29,43 @@ pub fn apply_selected_lines(
     selected_old: &BTreeSet<u32>,
     selected_new: &BTreeSet<u32>,
 ) -> String {
-    let old_lines = old.split_inclusive('\n').collect::<Vec<_>>();
-    let new_lines = new.split_inclusive('\n').collect::<Vec<_>>();
-    let mut result = Vec::with_capacity(old_lines.len().max(new_lines.len()));
+    let old_lines = Lines::new(old);
+    let new_lines = Lines::new(new);
+    let mut result = Vec::with_capacity(old_lines.rows.len().max(new_lines.rows.len()));
     let mut copied = 0;
+    // How far a row of the new text is from the same row of the old text, after
+    // the last change.
+    let mut new_row = 0;
 
-    for (old_rows, new_rows) in line_diff(old, new) {
-        let in_old = selected_old
-            .range(old_rows.clone())
-            .copied()
-            .collect::<BTreeSet<_>>();
-        let in_new = selected_new
-            .range(new_rows.clone())
-            .copied()
-            .collect::<BTreeSet<_>>();
-        let (removed, added) = match (in_old.is_empty(), in_new.is_empty()) {
-            (false, true) => {
-                let added = counterpart_rows(&in_old, &old_rows, &new_rows);
-                (in_old, added)
-            }
-            (true, false) => (counterpart_rows(&in_new, &new_rows, &old_rows), in_new),
-            _ => (in_old, in_new),
-        };
+    let unchanged = |old_rows: Range<u32>, new_start: u32| {
+        (new_start..)
+            .zip(old_rows)
+            .filter_map(|(new_row, old_row)| {
+                let mut line = old_lines.get(old_row)?;
+                // The line itself is the same, but only one text may end in a
+                // newline. Follow the new text if this line was selected, or if
+                // it only became the last one because of what was removed.
+                let new_line = new_lines.get(new_row)?;
+                let is_last_in_new = new_row + 1 == new_lines.rows.len() as u32;
+                let is_last_in_old = old_row + 1 == old_lines.rows.len() as u32;
+                if selected_old.contains(&old_row)
+                    || selected_new.contains(&new_row)
+                    || (is_last_in_new && !is_last_in_old)
+                {
+                    line.ends_text_without_newline = new_line.ends_text_without_newline;
+                }
+                Some(line)
+            })
+            .collect::<Vec<_>>()
+    };
 
-        result.extend(rows(&old_lines, copied..old_rows.start));
+    for (old_rows, new_rows) in line_changes(old, new) {
+        let (removed, added) = paired_rows(&old_rows, &new_rows, selected_old, selected_new);
+        result.extend(unchanged(copied..old_rows.start, new_row));
         let mut added_rows = added.into_iter().peekable();
         for row in old_rows.clone() {
             if !removed.contains(&row) {
-                result.extend(rows(&old_lines, row..row + 1));
+                result.extend(old_lines.get(row));
                 continue;
             }
             // Keep a replaced line in place when only some of a hunk is applied.
@@ -64,22 +73,113 @@ pub fn apply_selected_lines(
             while let Some(added_row) =
                 added_rows.next_if(|added_row| added_row - new_rows.start <= offset)
             {
-                result.extend(rows(&new_lines, added_row..added_row + 1));
+                result.extend(new_lines.get(added_row));
             }
         }
-        for added_row in added_rows {
-            result.extend(rows(&new_lines, added_row..added_row + 1));
-        }
+        result.extend(added_rows.filter_map(|row| new_lines.get(row)));
         copied = old_rows.end;
+        new_row = new_rows.end;
     }
-    result.extend(rows(&old_lines, copied..old_lines.len() as u32));
-    join_lines(&result)
+    result.extend(unchanged(copied..old_lines.rows.len() as u32, new_row));
+
+    let mut text = String::with_capacity(old.len().max(new.len()));
+    let last = result.len().saturating_sub(1);
+    for (index, line) in result.into_iter().enumerate() {
+        text.push_str(line.text);
+        // A line that ended its text needs a newline once another line follows.
+        if index < last || !line.ends_text_without_newline {
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// The rows of both texts that applying the selected rows changes, including
+/// the ones that are not selected but follow from the other side.
+pub fn affected_rows(
+    old: &str,
+    new: &str,
+    selected_old: &BTreeSet<u32>,
+    selected_new: &BTreeSet<u32>,
+) -> (BTreeSet<u32>, BTreeSet<u32>) {
+    let mut affected = (BTreeSet::new(), BTreeSet::new());
+    for (old_rows, new_rows) in line_changes(old, new) {
+        let (removed, added) = paired_rows(&old_rows, &new_rows, selected_old, selected_new);
+        affected.0.extend(removed);
+        affected.1.extend(added);
+    }
+    affected
+}
+
+fn paired_rows(
+    old_rows: &Range<u32>,
+    new_rows: &Range<u32>,
+    selected_old: &BTreeSet<u32>,
+    selected_new: &BTreeSet<u32>,
+) -> (BTreeSet<u32>, BTreeSet<u32>) {
+    let in_old = selected_old
+        .range(old_rows.clone())
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let in_new = selected_new
+        .range(new_rows.clone())
+        .copied()
+        .collect::<BTreeSet<_>>();
+    match (in_old.is_empty(), in_new.is_empty()) {
+        (false, true) => {
+            let added = counterpart_rows(&in_old, old_rows, new_rows);
+            (in_old, added)
+        }
+        (true, false) => (counterpart_rows(&in_new, new_rows, old_rows), in_new),
+        _ => (in_old, in_new),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    text: &'a str,
+    ends_text_without_newline: bool,
+}
+
+struct Lines<'a> {
+    rows: Vec<&'a str>,
+}
+
+impl<'a> Lines<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            rows: text.split_inclusive('\n').collect(),
+        }
+    }
+
+    fn get(&self, row: u32) -> Option<Line<'a>> {
+        let line = *self.rows.get(row as usize)?;
+        let text = line.strip_suffix('\n');
+        Some(Line {
+            text: text.unwrap_or(line),
+            ends_text_without_newline: text.is_none(),
+        })
+    }
+}
+
+/// Like [`line_diff`], but a last line without a newline equals the same line
+/// with one. Otherwise adding a line at the end would also count as changing the
+/// line before it.
+fn line_changes(old: &str, new: &str) -> Vec<(Range<u32>, Range<u32>)> {
+    let with_final_newline = |text: &str| {
+        let mut text = text.to_string();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text
+    };
+    line_diff(&with_final_newline(old), &with_final_newline(new))
 }
 
 /// Maps rows of `from` to the same lines in `to`. Rows that changed have no
 /// counterpart and are left out.
 pub fn map_unchanged_rows(from: &str, to: &str, selected: &BTreeSet<u32>) -> BTreeSet<u32> {
-    let changes = line_diff(from, to);
+    let changes = line_changes(from, to);
     let mut mapped = BTreeSet::new();
     for row in selected {
         let following = changes.partition_point(|(from_rows, _)| from_rows.end <= *row);
@@ -102,7 +202,7 @@ pub fn map_unchanged_rows(from: &str, to: &str, selected: &BTreeSet<u32>) -> BTr
 /// they are all new. Changed lines count as coming from what they replaced.
 pub fn base_rows_for_rows(base: &str, text: &str, rows: Range<u32>) -> Option<Range<u32>> {
     let unchanged = map_unchanged_rows(text, base, &rows.clone().collect());
-    let changed = line_diff(base, text)
+    let changed = line_changes(base, text)
         .into_iter()
         .filter(|(base_rows, text_rows)| {
             !base_rows.is_empty() && text_rows.start < rows.end && rows.start < text_rows.end
@@ -142,27 +242,6 @@ fn counterpart_rows(
     } else {
         other_side.clone().collect()
     }
-}
-
-fn rows<'a>(lines: &'a [&'a str], range: Range<u32>) -> impl Iterator<Item = &'a str> {
-    lines
-        .get(range.start as usize..range.end as usize)
-        .unwrap_or_default()
-        .iter()
-        .copied()
-}
-
-/// The last line of a text may have no newline, but needs one once another line
-/// follows it.
-fn join_lines(lines: &[&str]) -> String {
-    let mut text = String::with_capacity(lines.iter().map(|line| line.len() + 1).sum());
-    for line in lines {
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(line);
-    }
-    text
 }
 
 fn line_offsets(text: &str) -> Vec<usize> {
@@ -221,6 +300,13 @@ mod tests {
         assert_eq!(apply("a", "a\nb\nc", &[], &[0, 1]), "a\nb\n");
         assert_eq!(apply("", "a\nb", &[], &[1]), "b");
         assert_eq!(apply("a\nb", "", &[0], &[]), "b");
+        // Only the last line is new, although the one before it gains a newline.
+        assert_eq!(apply("a", "a\nb", &[], &[1]), "a\nb");
+        assert_eq!(apply("a", "a\nb\n", &[], &[1]), "a\nb\n");
+        assert_eq!(apply("a\nb", "a", &[1], &[]), "a");
+        // The final newline follows the line that it belongs to.
+        assert_eq!(apply("a\nb", "a\nb\n", &[], &[0]), "a\nb");
+        assert_eq!(apply("a\nb", "a\nb\n", &[], &[1]), "a\nb\n");
     }
 
     #[test]
@@ -244,12 +330,16 @@ mod tests {
         assert_eq!(base_rows_for_rows("", text, 0..6), None);
     }
 
-    #[gpui::test(iterations = 200)]
+    #[gpui::test(iterations = 500)]
     fn test_random_selections(mut rng: StdRng) {
         let mut text = || {
-            (0..rng.random_range(0..12))
+            let mut text = (0..rng.random_range(0..12))
                 .map(|_| ["a\n", "b\n", "c\n", "d\n"][rng.random_range(0..4)])
-                .collect::<String>()
+                .collect::<String>();
+            if rng.random_bool(0.3) {
+                text.pop();
+            }
+            text
         };
         let old = text();
         let new = text();
@@ -257,6 +347,21 @@ mod tests {
         let none = BTreeSet::new();
         assert_eq!(apply_selected_lines(&old, &new, &all, &all), new);
         assert_eq!(apply_selected_lines(&old, &new, &none, &none), old);
+
+        // Lines that did not change are never lost, whatever is selected.
+        let mut pick = || {
+            (0..12)
+                .filter(|_| rng.random_bool(0.4))
+                .collect::<BTreeSet<_>>()
+        };
+        let (selected_old, selected_new) = (pick(), pick());
+        let partial = apply_selected_lines(&old, &new, &selected_old, &selected_new);
+        let (removed, added) = affected_rows(&old, &new, &selected_old, &selected_new);
+        assert_eq!(
+            partial.lines().count(),
+            old.lines().count() - removed.len() + added.len(),
+            "{old:?} to {new:?} became {partial:?}"
+        );
 
         let mut edited = old.clone();
         for (range, replacement) in line_edits(&old, &new).into_iter().rev() {

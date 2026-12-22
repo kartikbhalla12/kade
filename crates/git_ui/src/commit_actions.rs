@@ -246,6 +246,17 @@ fn describe_reset(
             if impact.changed_files == 1 { "" } else { "s" }
         ));
     }
+    if discards && impact.overwritten_files > 0 {
+        details.push(format!(
+            "{} untracked file{} will be replaced by the version in that commit.",
+            impact.overwritten_files,
+            if impact.overwritten_files == 1 {
+                ""
+            } else {
+                "s"
+            }
+        ));
+    }
     let short_sha = sha.display_short();
     if discards {
         (
@@ -313,9 +324,9 @@ pub(crate) fn finish_operation(
     let answer = (!should_continue).then(|| {
         window.prompt(
             PromptLevel::Warning,
-            &format!("Cancel this {}?", name.to_lowercase()),
+            &format!("Abort the {}?", name.to_lowercase()),
             Some("Your branch goes back to how it was before. Conflicts you resolved are lost."),
-            &["Go Back", "Keep Going"],
+            &[&format!("Abort {name}"), "Cancel"],
             cx,
         )
     });
@@ -338,7 +349,7 @@ pub(crate) fn finish_operation(
                     show_success(format!("{name} finished"), &workspace, cx)
                 }
                 Ok(CommitActionOutcome::Done) => {
-                    show_success(format!("{name} cancelled"), &workspace, cx)
+                    show_success(format!("{name} aborted"), &workspace, cx)
                 }
                 Ok(CommitActionOutcome::Conflicts) => show_success(
                     format!("The next step of the {} has conflicts", name.to_lowercase()),
@@ -473,6 +484,7 @@ mod tests {
             commits: 3,
             pushed_commits: 1,
             changed_files: 2,
+            overwritten_files: 1,
         };
         let (_, detail, _) = describe_reset(CommitAction::ResetKeepingChanges, sha, &impact);
         assert!(detail.contains("3 commits will be removed"));
@@ -483,6 +495,7 @@ mod tests {
             describe_reset(CommitAction::ResetDiscardingChanges, sha, &impact);
         assert!(message.contains("discard"));
         assert!(detail.contains("Uncommitted changes in 2 files will be lost for good"));
+        assert!(detail.contains("1 untracked file will be replaced"));
         assert_eq!(confirm, "Reset and Discard");
     }
 }

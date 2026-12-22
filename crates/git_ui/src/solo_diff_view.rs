@@ -68,6 +68,7 @@ pub struct SoloDiffView {
     load_diff_base_task: Option<LoadDiffTask>,
     _settings_subscription: Subscription,
     _diff_subscription: Subscription,
+    _editor_subscription: Subscription,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +290,11 @@ impl SoloDiffView {
             editor
         });
 
+        // The pane relies on these to keep an edited tab instead of reusing it as
+        // the preview tab.
+        let editor_subscription = cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
+            cx.emit(event.clone())
+        });
         let diff_subscription =
             Self::update_split_on_base_change(&loaded_diff_buffer.diff, &editor, window, cx);
 
@@ -319,6 +325,7 @@ impl SoloDiffView {
             load_diff_base_task: None,
             _settings_subscription: settings_subscription,
             _diff_subscription: diff_subscription,
+            _editor_subscription: editor_subscription,
         }
     }
 
@@ -924,6 +931,23 @@ impl Item for SoloDiffView {
                 editor.added_to_workspace(workspace, window, cx)
             })
         });
+    }
+
+    fn preserve_preview(&self, cx: &App) -> bool {
+        // Loading the diff also counts as an edit, so look for unsaved text.
+        !self.is_dirty(cx)
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.editor.read(cx).is_dirty(cx)
+    }
+
+    fn has_conflict(&self, cx: &App) -> bool {
+        self.editor.read(cx).has_conflict(cx)
+    }
+
+    fn has_deleted_file(&self, cx: &App) -> bool {
+        self.editor.read(cx).has_deleted_file(cx)
     }
 
     fn can_save(&self, cx: &App) -> bool {

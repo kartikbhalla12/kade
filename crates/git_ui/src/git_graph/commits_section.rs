@@ -96,7 +96,9 @@ pub(crate) struct CommitsSection {
     state: CommitsSectionState,
     max_window_fraction: f32,
     workspace: WeakEntity<Workspace>,
-    graph_section: Entity<GraphSection>,
+    base_branch: Option<SharedString>,
+    /// Commits that are on no remote.
+    unpushed: HashSet<Oid>,
     repository: Option<Entity<Repository>>,
     commits: Vec<ListedCommit>,
     /// The source `commits` was loaded from. `None` once it is outdated, in
@@ -112,6 +114,7 @@ pub(crate) struct CommitsSection {
     scroll_handle: UniformListScrollHandle,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     open_commit_task: Option<Task<Option<()>>>,
+    _load_unpushed_task: Option<Task<()>>,
     _repository_subscription: Option<Subscription>,
     _graph_section_subscription: Subscription,
 }
@@ -126,14 +129,20 @@ impl CommitsSection {
         cx: &mut Context<Self>,
     ) -> Self {
         // The graph section works out the base branch.
-        let graph_section_subscription = cx.observe(&graph_section, |this, _, cx| {
-            this.rebuild_rows(cx);
+        let graph_section_subscription = cx.observe(&graph_section, |this, graph_section, cx| {
+            let base_branch = graph_section.read(cx).base_branch().cloned();
+            if this.base_branch != base_branch {
+                this.base_branch = base_branch;
+                this.rebuild_rows(cx);
+            }
         });
+        let base_branch = graph_section.read(cx).base_branch().cloned();
         Self {
             state,
             max_window_fraction: MAX_WINDOW_FRACTION,
             workspace,
-            graph_section,
+            base_branch,
+            unpushed: HashSet::default(),
             repository: None,
             commits: Vec::new(),
             loaded_source: None,
@@ -147,6 +156,7 @@ impl CommitsSection {
             scroll_handle: UniformListScrollHandle::new(),
             context_menu: None,
             open_commit_task: None,
+            _load_unpushed_task: None,
             _repository_subscription: None,
             _graph_section_subscription: graph_section_subscription,
         }
@@ -157,6 +167,9 @@ impl CommitsSection {
     }
 
     pub(crate) fn set_max_window_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        if self.max_window_fraction == fraction {
+            return;
+        }
         self.max_window_fraction = fraction;
         cx.notify();
     }
@@ -181,7 +194,26 @@ impl CommitsSection {
         self.selected = None;
         self.context_menu = None;
         self.open_commit_task = None;
+        self.unpushed.clear();
+        self.load_unpushed(cx);
         self.rebuild_rows(cx);
+    }
+
+    fn load_unpushed(&mut self, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.as_ref() else {
+            self._load_unpushed_task = None;
+            return;
+        };
+        let unpushed = repository.update(cx, |repository, _| repository.unpushed_commits());
+        self._load_unpushed_task = Some(cx.spawn(async move |this, cx| {
+            // A repository without commits has nothing to list.
+            let unpushed = unpushed.await.ok().and_then(Result::ok).unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.unpushed = unpushed.into_iter().collect();
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn on_repository_event(
@@ -196,6 +228,7 @@ impl CommitsSection {
             | RepositoryEvent::BranchListChanged
             | RepositoryEvent::TagsChanged => {
                 self.loaded_source = None;
+                self.load_unpushed(cx);
                 self.rebuild_rows(cx);
             }
             _ => {}
@@ -244,7 +277,7 @@ impl CommitsSection {
             && repository.read(cx).branch.is_some()
         {
             rows.push(Row::Upstream);
-            if self.graph_section.read(cx).base_branch().is_some() {
+            if self.base_branch.is_some() {
                 rows.push(Row::Compare);
             }
         }
@@ -585,13 +618,6 @@ impl CommitsSection {
             return Vec::new();
         };
         let remote = git_remote_for_repository(&repository, cx);
-        let unpushed_count = repository
-            .read(cx)
-            .branch
-            .as_ref()
-            .and_then(|branch| branch.upstream.as_ref())
-            .and_then(|upstream| upstream.tracking.status())
-            .map_or(0, |status| status.ahead as usize);
         range
             .filter_map(|row_index| {
                 Some(match self.rows.get(row_index)? {
@@ -610,7 +636,7 @@ impl CommitsSection {
                             *index,
                             sha,
                             data,
-                            *index < unpushed_count,
+                            self.unpushed.contains(&sha),
                             remote.as_ref(),
                             window,
                             cx,
@@ -719,7 +745,7 @@ impl CommitsSection {
     }
 
     fn render_compare(&self, row_index: usize, cx: &Context<Self>) -> Option<AnyElement> {
-        let base = self.graph_section.read(cx).base_branch()?.clone();
+        let base = self.base_branch.clone()?;
         Some(
             self.row(("commits-section-compare", row_index), false, cx)
                 .child(

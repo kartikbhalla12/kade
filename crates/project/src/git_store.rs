@@ -1881,6 +1881,12 @@ impl GitStore {
         Ok(())
     }
 
+    pub fn is_buffer_conflicted(&self, buffer_id: BufferId, cx: &App) -> bool {
+        self.repository_and_path_for_buffer_id(buffer_id, cx)
+            .and_then(|(repository, path)| repository.read(cx).status_for_path(&path))
+            .is_some_and(|entry| entry.status.is_conflicted())
+    }
+
     /// Stages or unstages only the selected lines of `diff`.
     ///
     /// The selected rows belong to the texts that `diff` compares, so they are
@@ -1907,6 +1913,12 @@ impl GitStore {
             DiffKind::Unstaged | DiffKind::Uncommitted => main_buffer_id,
             DiffKind::SinceOid(_) => anyhow::bail!("this diff does not involve the index"),
         };
+        // The index has no single version of a conflicted file. Writing one would
+        // mark the conflict as resolved with only the selected lines.
+        anyhow::ensure!(
+            !self.is_buffer_conflicted(buffer_id, cx),
+            "resolve the conflict before staging some of its lines"
+        );
         let diff_state = self
             .diffs
             .get(&buffer_id)
@@ -10167,6 +10179,17 @@ impl Repository {
         });
         self.schedule_scan(None, cx);
         receiver
+    }
+
+    pub fn unpushed_commits(&mut self) -> oneshot::Receiver<Result<Vec<Oid>>> {
+        self.send_job("unpushed_commits", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.unpushed_commits().await
+                }
+                RepositoryState::Remote(_) => Ok(Vec::new()),
+            }
+        })
     }
 
     pub fn reset_impact(&mut self, commit: String) -> oneshot::Receiver<Result<ResetImpact>> {

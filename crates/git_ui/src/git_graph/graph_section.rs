@@ -113,6 +113,9 @@ impl GraphSection {
     }
 
     pub(crate) fn set_max_window_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        if self.max_window_fraction == fraction {
+            return;
+        }
         self.max_window_fraction = fraction;
         cx.notify();
     }
@@ -258,6 +261,9 @@ impl GraphSection {
     pub(crate) fn set_scope(&mut self, scope: GraphScope, cx: &mut Context<Self>) {
         if self.state.scope != scope {
             self.state.scope = scope;
+            // The new commits may arrive later, and only an outdated graph waits
+            // for those of another source.
+            self.loaded_source = None;
             self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
             cx.emit(GraphSectionEvent::StateChanged);
             cx.notify();
@@ -995,7 +1001,12 @@ mod tests {
         });
 
         section.update(cx, |section, cx| {
-            section.set_scope(GraphScope::AllBranches, cx)
+            section.set_scope(GraphScope::AllBranches, cx);
+            assert_eq!(
+                section.loaded_source, None,
+                "the section should wait for the other source"
+            );
+            assert_eq!(section.graph_data.commits.len(), 2, "old rows stay visible");
         });
         draw(&section, cx);
         section.read_with(cx, |section, _| {
