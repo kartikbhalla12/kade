@@ -2908,6 +2908,7 @@ fn init_test_with_fake_client_and_legacy_data_collection(
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
         disable_jumps_feature_flag(cx);
+        use_zed_provider_by_default(cx);
         zlog::init_test();
 
         if let Some(legacy_data_collection_choice) = legacy_data_collection_choice {
@@ -3542,6 +3543,20 @@ fn init_test(cx: &mut TestAppContext) {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
         disable_jumps_feature_flag(cx);
+        use_zed_provider_by_default(cx);
+    });
+}
+
+fn use_zed_provider_by_default(cx: &mut App) {
+    SettingsStore::update_global(cx, |store, cx| {
+        store.update_default_settings(cx, |settings| {
+            settings
+                .project
+                .all_languages
+                .edit_predictions
+                .get_or_insert_default()
+                .provider = Some(EditPredictionProvider::Zed);
+        });
     });
 }
 

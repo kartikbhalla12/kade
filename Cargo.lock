@@ -468,7 +468,6 @@ dependencies = [
  "agent_servers",
  "agent_settings",
  "agent_skills",
- "ai_onboarding",
  "anyhow",
  "async-channel 2.5.0",
  "audio",
@@ -4846,7 +4845,6 @@ checksum = "3b31a881d38439026e3d5dd938ab20328d36e23caca8fd5981c42e4b677f5842"
 name = "edit_prediction"
 version = "0.1.0"
 dependencies = [
- "ai_onboarding",
  "anyhow",
  "buffer_diff",
  "client",
@@ -19813,23 +19811,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "web_search_providers"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "client",
- "cloud_api_client",
- "cloud_api_types",
- "cloud_llm_client",
- "futures 0.3.34",
- "gpui",
- "gpui_http_client",
- "language_model",
- "serde_json",
- "web_search",
-]
-
-[[package]]
 name = "webpki-root-certs"
 version = "1.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -21881,7 +21862,6 @@ dependencies = [
  "vim",
  "vim_mode_setting",
  "web_search",
- "web_search_providers",
  "which_key",
  "windows 0.62.2",
  "windows_resources",

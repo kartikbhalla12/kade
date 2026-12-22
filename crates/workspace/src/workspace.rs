@@ -163,7 +163,7 @@ pub use workspace_settings::{
     RestoreOnStartupBehavior, StatusBarSettings, TabBarSettings, WorkspaceSettings,
     closing_last_window_quits_app, observe_accessible_mode,
 };
-use zed_actions::{Spawn, auto_update::Check, feedback::FileBugReport, theme::ToggleMode};
+use zed_actions::{Spawn, auto_update::Check, theme::ToggleMode};
 
 use crate::{dock::PanelSizeState, item::ItemBufferKind, notifications::NotificationId};
 use crate::{
@@ -10269,9 +10269,7 @@ impl WorkspaceError for db::FileDbFailure {
     fn primary_action(&self) -> ErrorAction {
         match self {
             Self::NewerVersion => ErrorAction::new("Check for Updates", Check),
-            Self::Other => {
-                ErrorAction::new("File an Issue", FileBugReport).with_icon(IconName::Plus)
-            }
+            Self::Other => ErrorAction::new("Open Log", OpenLog),
         }
     }
 
