@@ -40,7 +40,7 @@ flow much better than Zed's, and relies on two views: Source Control's **Graph**
 | 5. File history that opens only that file, with previous and next revision | Done, confirmed by the user |
 | 6. Stage only the selected lines | Done, confirmed by the user |
 | 7. History of a line or selection | Done, confirmed by the user |
-| 8. Commit actions: checkout, branch from here, cherry-pick, revert, reset | In progress |
+| 8. Commit actions: checkout, branch from here, cherry-pick, revert, reset | Done, confirmed by the user |
 
 Slice 1: "Staged Changes" and "Changes" groups by default, hover buttons (open, discard, stage or
 unstage) instead of checkboxes, and one click opens that file's diff in a reused preview tab. Rows
@@ -85,6 +85,11 @@ Slice 7: View History of Selected Lines, in the editor's context menu. It opens 
 with only the commits that changed those lines (`LogSource::Lines`, `git log -L`). Opening one shows
 the file with those lines selected, and previous and next step through the lines' own history. The
 line numbers are tied to the commit the history was opened at.
+
+Slice 8: the commit context menu (`commit_actions.rs`) has Checkout, Create Branch from Here,
+Cherry-Pick, Revert, and Reset (keep or discard changes). Reset asks first and says what is lost. A
+cherry-pick or revert that stops without a conflict is undone. A bar above the commit box continues
+or cancels a merge, rebase, cherry-pick or revert that stopped at conflicts.
 
 Much of this exists already, so compare before building. In `crates/git_ui/src`:
 

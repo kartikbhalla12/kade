@@ -40,6 +40,7 @@ use crate::{
 
 pub mod branch_diff;
 pub mod branch_picker;
+mod commit_actions;
 mod commit_context_menu;
 mod commit_modal;
 pub mod commit_tooltip;
@@ -1683,8 +1684,10 @@ mod view_commit_tests {
 
         context_menu.update_in(cx, |menu, window, cx| {
             menu.select_first(&menu::SelectFirst, window, cx);
-            menu.select_next(&menu::SelectNext, window, cx);
-            menu.select_next(&menu::SelectNext, window, cx);
+            // View Diff, Copy SHA and the five commit actions come first.
+            for _ in 0..7 {
+                menu.select_next(&menu::SelectNext, window, cx);
+            }
             menu.confirm(&Confirm, window, cx);
         });
 

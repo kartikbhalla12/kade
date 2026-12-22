@@ -40,12 +40,13 @@ use git::{
     blame::Blame,
     parse_git_remote_url,
     repository::{
-        Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
-        CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions, FileHistoryChangedFileSets,
-        FileRevision, GitAccess, GitCommitTemplate, GitRepository, InitialGraphCommitData,
-        LineRange, LogOrder, LogSource, PushOptions, Remote, RemoteCommandOutput, RepoPath,
-        ResetMode, SearchCommitArgs, UpstreamTrackingStatus, Worktree as GitWorktree,
-        delete_branch_flag, is_binary_content,
+        Branch, BranchesScanResult, CommitAction, CommitActionOutcome, CommitData, CommitDetails,
+        CommitFileStatus, CommitOptions, CreateWorktreeTarget, DiffStatType, DiffType,
+        FetchOptions, FileHistoryChangedFileSets, FileRevision, GitAccess, GitCommitTemplate,
+        GitRepository, InProgressOperation, InitialGraphCommitData, LineRange, LogOrder, LogSource,
+        PushOptions, Remote, RemoteCommandOutput, RepoPath, ResetImpact, ResetMode,
+        SearchCommitArgs, UpstreamTrackingStatus, Worktree as GitWorktree, delete_branch_flag,
+        is_binary_content,
     },
     stash::{GitStash, StashEntry},
     status::{
@@ -787,6 +788,8 @@ pub struct RepositoryId(pub u64);
 pub struct MergeDetails {
     pub merge_heads_by_conflicted_path: TreeMap<RepoPath, Vec<Option<SharedString>>>,
     pub message: Option<SharedString>,
+    /// The operation that is waiting to be continued or aborted.
+    pub operation: Option<InProgressOperation>,
 }
 
 #[derive(Clone)]
@@ -6737,6 +6740,7 @@ impl MergeDetails {
     ) -> bool {
         log::debug!("load merge details");
         self.message = backend.merge_message().await.map(SharedString::from);
+        self.operation = backend.operation_in_progress().await;
         let heads = backend
             .revparse_batch(vec![
                 "MERGE_HEAD".into(),
@@ -10115,6 +10119,67 @@ impl Repository {
                 }
             },
         )
+    }
+
+    pub fn run_commit_action(
+        &mut self,
+        action: CommitAction,
+        commit: String,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<CommitActionOutcome>> {
+        let receiver = self.send_job("run_commit_action", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState {
+                    backend,
+                    environment,
+                    ..
+                }) => backend.run_commit_action(action, commit, environment).await,
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("this is only supported in local projects")
+                }
+            }
+        });
+        self.schedule_scan(None, cx);
+        receiver
+    }
+
+    pub fn finish_operation(
+        &mut self,
+        operation: InProgressOperation,
+        should_continue: bool,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<CommitActionOutcome>> {
+        let receiver = self.send_job("finish_operation", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState {
+                    backend,
+                    environment,
+                    ..
+                }) => {
+                    backend
+                        .finish_operation(operation, should_continue, environment)
+                        .await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("this is only supported in local projects")
+                }
+            }
+        });
+        self.schedule_scan(None, cx);
+        receiver
+    }
+
+    pub fn reset_impact(&mut self, commit: String) -> oneshot::Receiver<Result<ResetImpact>> {
+        self.send_job("reset_impact", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.reset_impact(commit).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("this is only supported in local projects")
+                }
+            }
+        })
     }
 
     /// The branch the current branch was created from, or the default branch
@@ -14648,7 +14713,10 @@ async fn compute_snapshot(
     log::debug!("new merge details: {merge_details:?}");
 
     this.update(cx, |this, cx| {
-        if conflicts_changed || statuses_by_path != this.snapshot.statuses_by_path {
+        if conflicts_changed
+            || statuses_by_path != this.snapshot.statuses_by_path
+            || merge_details.operation != this.snapshot.merge.operation
+        {
             cx.emit(RepositoryEvent::StatusesChanged);
         }
         if stash_entries != this.snapshot.stash_entries {

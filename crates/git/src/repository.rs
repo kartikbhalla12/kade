@@ -657,6 +657,45 @@ async fn resolve_branch_base(
     Some(local_branch.to_string().into())
 }
 
+async fn run_git(git: &GitBinary, args: &[&str], env: &HashMap<String, String>) -> Result<()> {
+    let output = git
+        .build_command(args)
+        .envs(env.iter())
+        // Accept the prepared message instead of waiting for an editor.
+        .env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        .output()
+        .await?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr).trim(),
+        String::from_utf8_lossy(&output.stdout).trim()
+    );
+    Ok(())
+}
+
+async fn has_unmerged_files(git: &GitBinary) -> Result<bool> {
+    let unmerged = git.run(&["ls-files", "--unmerged"]).await?;
+    Ok(!unmerged.is_empty())
+}
+
+async fn operation_in_git_dir(git_dir: &Path) -> Option<InProgressOperation> {
+    // A rebase picks commits one by one, so it has to be recognized first.
+    for (name, operation) in [
+        ("rebase-merge", InProgressOperation::Rebase),
+        ("rebase-apply", InProgressOperation::Rebase),
+        ("MERGE_HEAD", InProgressOperation::Merge),
+        ("CHERRY_PICK_HEAD", InProgressOperation::CherryPick),
+        ("REVERT_HEAD", InProgressOperation::Revert),
+    ] {
+        if smol::fs::metadata(git_dir.join(name)).await.is_ok() {
+            return Some(operation);
+        }
+    }
+    None
+}
+
 fn ensure_revision_is_not_an_option(revision: &str) -> Result<()> {
     anyhow::ensure!(
         !revision.starts_with('-'),
@@ -695,6 +734,54 @@ pub enum ResetMode {
     /// Reset the branch pointer and index, leave worktree unchanged (this makes it look as though things that were
     /// committed are now unstaged).
     Mixed,
+}
+
+/// A change to the repository that starts from one commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitAction {
+    Checkout,
+    CherryPick,
+    Revert,
+    ResetKeepingChanges,
+    ResetDiscardingChanges,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitActionOutcome {
+    Done,
+    /// The operation is waiting for conflicts to be resolved.
+    Conflicts,
+}
+
+/// An operation that git started but could not finish by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InProgressOperation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl InProgressOperation {
+    fn command(self) -> &'static str {
+        match self {
+            InProgressOperation::Merge => "merge",
+            InProgressOperation::Rebase => "rebase",
+            InProgressOperation::CherryPick => "cherry-pick",
+            InProgressOperation::Revert => "revert",
+        }
+    }
+}
+
+/// What resetting to a commit would take away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResetImpact {
+    /// Commits that would no longer be on the branch.
+    pub commits: usize,
+    /// How many of those are on a remote.
+    pub pushed_commits: usize,
+    /// Tracked files with uncommitted changes.
+    pub changed_files: usize,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -1015,6 +1102,33 @@ pub trait GitRepository: Send + Sync {
         paths: Vec<RepoPath>,
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>>;
+
+    fn run_commit_action(
+        &self,
+        _action: CommitAction,
+        _commit: String,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<CommitActionOutcome>> {
+        async { anyhow::bail!("commit actions are not supported by this repository") }.boxed()
+    }
+
+    fn reset_impact(&self, _commit: String) -> BoxFuture<'_, Result<ResetImpact>> {
+        async { Ok(ResetImpact::default()) }.boxed()
+    }
+
+    fn operation_in_progress(&self) -> BoxFuture<'_, Option<InProgressOperation>> {
+        async { None }.boxed()
+    }
+
+    /// Continues the operation once its conflicts are resolved, or aborts it.
+    fn finish_operation(
+        &self,
+        _operation: InProgressOperation,
+        _should_continue: bool,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<CommitActionOutcome>> {
+        async { anyhow::bail!("operations are not supported by this repository") }.boxed()
+    }
 
     fn show(&self, commit: String) -> BoxFuture<'_, Result<CommitDetails>>;
 
@@ -3409,6 +3523,131 @@ impl GitRepository for RealGitRepository {
                 }
 
                 Ok(None)
+            })
+            .boxed()
+    }
+
+    fn run_commit_action(
+        &self,
+        action: CommitAction,
+        commit: String,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<CommitActionOutcome>> {
+        let git = self.git_binary_in_worktree();
+        let git_dir = self.git_dir.clone();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                let git = git?;
+                let started = match action {
+                    CommitAction::Checkout => {
+                        run_git(&git, &["checkout", "--detach", &commit, "--"], &env).await?;
+                        return Ok(CommitActionOutcome::Done);
+                    }
+                    CommitAction::ResetKeepingChanges => {
+                        run_git(&git, &["reset", "--mixed", &commit, "--"], &env).await?;
+                        return Ok(CommitActionOutcome::Done);
+                    }
+                    CommitAction::ResetDiscardingChanges => {
+                        run_git(&git, &["reset", "--hard", &commit, "--"], &env).await?;
+                        return Ok(CommitActionOutcome::Done);
+                    }
+                    CommitAction::CherryPick => InProgressOperation::CherryPick,
+                    CommitAction::Revert => InProgressOperation::Revert,
+                };
+
+                if operation_in_git_dir(&git_dir).await.is_some() {
+                    anyhow::bail!("another operation is still in progress");
+                }
+                let mut args = vec![started.command()];
+                if started == InProgressOperation::Revert {
+                    args.push("--no-edit");
+                }
+                let parents = git
+                    .run(&["rev-list", "--parents", "--max-count=1", &commit, "--"])
+                    .await?;
+                if parents.split_whitespace().count() > 2 {
+                    // A merge is applied as what it brought into its first parent.
+                    args.extend(["--mainline", "1"]);
+                }
+                args.push(&commit);
+
+                let Err(error) = run_git(&git, &args, &env).await else {
+                    return Ok(CommitActionOutcome::Done);
+                };
+                if operation_in_git_dir(&git_dir).await != Some(started) {
+                    return Err(error);
+                }
+                if has_unmerged_files(&git).await? {
+                    return Ok(CommitActionOutcome::Conflicts);
+                }
+                // It stopped without anything to resolve, for example because a
+                // hook failed or the changes are already there.
+                run_git(&git, &[started.command(), "--abort"], &env).await?;
+                Err(error)
+            })
+            .boxed()
+    }
+
+    fn reset_impact(&self, commit: String) -> BoxFuture<'_, Result<ResetImpact>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                let git = git?;
+                let removed = format!("{commit}..HEAD");
+                let commits = git
+                    .run(&["rev-list", "--count", &removed, "--"])
+                    .await?
+                    .parse::<usize>()?;
+                let unpushed = git
+                    .run(&["rev-list", "--count", &removed, "--not", "--remotes", "--"])
+                    .await?
+                    .parse::<usize>()?;
+                let changed_files = git
+                    .run(&["status", "--porcelain", "--untracked-files=no"])
+                    .await?
+                    .lines()
+                    .count();
+                Ok(ResetImpact {
+                    commits,
+                    pushed_commits: commits.saturating_sub(unpushed),
+                    changed_files,
+                })
+            })
+            .boxed()
+    }
+
+    fn operation_in_progress(&self) -> BoxFuture<'_, Option<InProgressOperation>> {
+        let git_dir = self.git_dir.clone();
+        async move { operation_in_git_dir(&git_dir).await }.boxed()
+    }
+
+    fn finish_operation(
+        &self,
+        operation: InProgressOperation,
+        should_continue: bool,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<CommitActionOutcome>> {
+        let git = self.git_binary_in_worktree();
+        let git_dir = self.git_dir.clone();
+        self.executor
+            .spawn(async move {
+                let git = git?;
+                let step = if should_continue {
+                    "--continue"
+                } else {
+                    "--abort"
+                };
+                let result = run_git(&git, &[operation.command(), step], &env).await;
+                if should_continue
+                    && result.is_err()
+                    && operation_in_git_dir(&git_dir).await.is_some()
+                    && has_unmerged_files(&git).await?
+                {
+                    return Ok(CommitActionOutcome::Conflicts);
+                }
+                result.map(|()| CommitActionOutcome::Done)
             })
             .boxed()
     }
@@ -6440,6 +6679,131 @@ mod tests {
             listed.extend(commits.iter().map(|commit| commit.sha.to_string()));
         }
         assert_eq!(listed, [last, changed, added]);
+    }
+
+    #[gpui::test]
+    async fn test_commit_actions(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let repo_dir = tempfile::tempdir().expect("failed to create a directory");
+        let path = repo_dir.path();
+        git_init_repo(path);
+        let write = |name: &str, text: &str| {
+            fs::write(path.join(name), text).expect("failed to write a file");
+        };
+        let read = |name: &str| fs::read_to_string(path.join(name)).expect("failed to read a file");
+        let head = || git_command_output(path, ["rev-parse", "HEAD"]);
+        let commit = |name: &str, text: &str| {
+            write(name, text);
+            git_command(path, ["add", "."]);
+            git_command(path, ["commit", "-m", "Change"]);
+            head()
+        };
+        let env = checkpoint_author_envs();
+        let env = Arc::new(env);
+
+        let first = commit("a.txt", "one\n");
+        git_command(path, ["checkout", "-b", "other"]);
+        let other_file = commit("b.txt", "b\n");
+        let conflicting = commit("a.txt", "other\n");
+        git_command(path, ["checkout", "main"]);
+        let second = commit("a.txt", "two\n");
+
+        let repo =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .expect("failed to open repository");
+        let run = async |action, commit: &str| {
+            repo.run_commit_action(action, commit.to_string(), env.clone())
+                .await
+        };
+
+        // Cherry-pick and revert.
+        let outcome = run(CommitAction::CherryPick, &other_file).await;
+        assert_eq!(
+            outcome.expect("pick should work"),
+            CommitActionOutcome::Done
+        );
+        assert_eq!(read("b.txt"), "b\n");
+        let picked = head();
+        run(CommitAction::Revert, &picked)
+            .await
+            .expect("revert should work");
+        assert!(!path.join("b.txt").exists());
+
+        // Changes that are already there fail without leaving anything behind.
+        let before = head();
+        assert!(run(CommitAction::CherryPick, &second).await.is_err());
+        assert_eq!(repo.operation_in_progress().await, None);
+        assert_eq!(head(), before);
+
+        // A conflict waits, and can be aborted or continued.
+        let outcome = run(CommitAction::CherryPick, &conflicting).await;
+        assert_eq!(
+            outcome.expect("conflicts are not a failure"),
+            CommitActionOutcome::Conflicts
+        );
+        let operation = repo.operation_in_progress().await;
+        assert_eq!(operation, Some(InProgressOperation::CherryPick));
+        assert!(run(CommitAction::Revert, &second).await.is_err());
+        repo.finish_operation(InProgressOperation::CherryPick, false, env.clone())
+            .await
+            .expect("abort should work");
+        assert_eq!(repo.operation_in_progress().await, None);
+        assert_eq!((head(), read("a.txt")), (before.clone(), "two\n".into()));
+
+        run(CommitAction::CherryPick, &conflicting)
+            .await
+            .expect("conflicts are not a failure");
+        let outcome = repo
+            .finish_operation(InProgressOperation::CherryPick, true, env.clone())
+            .await;
+        assert_eq!(
+            outcome.expect("unresolved conflicts are not a failure"),
+            CommitActionOutcome::Conflicts
+        );
+        write("a.txt", "resolved\n");
+        git_command(path, ["add", "a.txt"]);
+        let outcome = repo
+            .finish_operation(InProgressOperation::CherryPick, true, env.clone())
+            .await;
+        assert_eq!(
+            outcome.expect("continue should work"),
+            CommitActionOutcome::Done
+        );
+        assert_eq!(repo.operation_in_progress().await, None);
+
+        // Resetting describes what it takes away, and keeps files if asked to.
+        git_command(path, ["update-ref", "refs/remotes/origin/main", &picked]);
+        write("a.txt", "uncommitted\n");
+        assert_eq!(
+            repo.reset_impact(second.clone())
+                .await
+                .expect("impact should be known"),
+            ResetImpact {
+                commits: 3,
+                pushed_commits: 1,
+                changed_files: 1,
+            }
+        );
+        run(CommitAction::ResetKeepingChanges, &second)
+            .await
+            .expect("reset should work");
+        assert_eq!((head(), read("a.txt")), (second, "uncommitted\n".into()));
+        run(CommitAction::ResetDiscardingChanges, &first)
+            .await
+            .expect("reset should work");
+        assert_eq!((head(), read("a.txt")), (first.clone(), "one\n".into()));
+
+        // Checking out a commit never overwrites uncommitted changes.
+        write("a.txt", "uncommitted\n");
+        assert!(run(CommitAction::Checkout, &conflicting).await.is_err());
+        assert_eq!(read("a.txt"), "uncommitted\n");
+        git_command(path, ["checkout", "a.txt"]);
+        run(CommitAction::Checkout, &conflicting)
+            .await
+            .expect("checkout should work");
+        assert_eq!(head(), conflicting);
+        assert_eq!(git_command_output(path, ["branch", "--show-current"]), "");
     }
 
     #[gpui::test]

@@ -5,6 +5,7 @@ use git_ui_core::askpass_modal::AskPassModal;
 pub(crate) use git_ui_core::notifications::{open_output, show_error_toast};
 
 use crate::branch_diff::BranchDiff;
+use crate::commit_actions;
 use crate::commit_context_menu::{
     CommitContextMenuData, CommitContextMenuSource, commit_context_menu,
 };
@@ -7970,6 +7971,59 @@ impl GitPanel {
             ))
     }
 
+    /// Lets the user finish or cancel a merge, rebase, cherry-pick or revert
+    /// that stopped at conflicts.
+    fn render_operation_in_progress(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let repository = self.active_repository.clone()?;
+        let operation = repository.read(cx).merge.operation?;
+        let name = commit_actions::operation_name(operation);
+        let has_conflicts = self.has_unstaged_conflicts();
+        let button = |id, label, should_continue: bool| {
+            let repository = repository.clone();
+            let workspace = self.workspace.clone();
+            Button::new(id, label)
+                .label_size(LabelSize::Small)
+                .layer(ElevationIndex::ModalSurface)
+                .on_click(move |_, window, cx| {
+                    commit_actions::finish_operation(
+                        operation,
+                        should_continue,
+                        repository.clone(),
+                        workspace.clone(),
+                        window,
+                        cx,
+                    );
+                })
+        };
+
+        Some(
+            h_flex()
+                .py_1p5()
+                .px_2()
+                .gap_1p5()
+                .border_t_1()
+                .border_color(cx.theme().colors().border.opacity(0.8))
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Label::new(if has_conflicts {
+                            format!("{name}: resolve and stage the conflicts")
+                        } else {
+                            format!("{name}: ready to continue")
+                        })
+                        .size(LabelSize::Small)
+                        .truncate(),
+                    ),
+                )
+                .child(button("abort-operation", "Cancel", false))
+                .child(button("continue-operation", "Continue", true).disabled(has_conflicts)),
+        )
+    }
+
     fn render_pending_amend(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .py_1p5()
@@ -10660,6 +10714,7 @@ impl Render for GitPanel {
                                         .track_focus(&self.list_focus_handle),
                                 )
                             })
+                            .children(self.render_operation_in_progress(cx))
                             .children(self.render_footer(window, cx))
                             .when(self.amend_pending, |this| {
                                 this.child(self.render_pending_amend(cx))
