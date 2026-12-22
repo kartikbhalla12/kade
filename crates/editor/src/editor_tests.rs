@@ -33698,6 +33698,115 @@ async fn test_edits_around_expanded_insertion_hunks(
 }
 
 #[gpui::test]
+async fn test_staging_selected_lines(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text("one\ntwo\nthree\n");
+    cx.set_index_text("one\ntwo\nthree\n");
+    cx.set_state("one\ntwo\nnew 1\nn«ew ˇ»2\nnew 3\nthree\n");
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        assert_eq!(
+            editor.selected_line_operations(cx),
+            crate::git::SelectedLineOperations {
+                stage: true,
+                unstage: true,
+                restore: true,
+            }
+        );
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("one\ntwo\nnew 2\nthree\n"));
+
+    // Staging again before the first change has been written keeps both.
+    cx.set_selections_state("one\ntwo\nnew 1\nnew 2\n«new 3\nˇ»three\n");
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.set_selections_state("one\ntwo\nˇnew 1\nnew 2\nnew 3\nthree\n");
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("one\ntwo\nnew 1\nnew 2\nnew 3\nthree\n"));
+
+    cx.set_selections_state("one\ntwo\n«new 1\nnew 2ˇ»\nnew 3\nthree\n");
+    cx.update_editor(|editor, window, cx| {
+        editor.unstage_selected_lines(&::git::UnstageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("one\ntwo\nnew 3\nthree\n"));
+    cx.assert_editor_state("one\ntwo\n«new 1\nnew 2ˇ»\nnew 3\nthree\n");
+}
+
+#[gpui::test]
+async fn test_staging_selected_modified_and_deleted_lines(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    let base = "a\nb\nc\nd\ne\nf\n";
+    cx.set_head_text(base);
+    cx.set_index_text(base);
+
+    // Changed lines replace the lines they came from.
+    cx.set_state("A\nˇB\nC\nd\ne\nf\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nB\nc\nd\ne\nf\n"));
+
+    // A deletion that is not shown is staged when the selection crosses it.
+    cx.set_index_text(base);
+    cx.set_state("a\nb\n«c\nfˇ»\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nb\nc\nf\n"));
+
+    // Once shown, single deleted lines can be picked.
+    cx.set_index_text(base);
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.expand_all_diff_hunks(&Default::default(), window, cx);
+    });
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        assert_eq!(snapshot.text(), "a\nb\nc\nd\ne\nf\n");
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(4, 0)..Point::new(4, 1)]);
+        });
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nb\nc\nd\nf\n"));
+}
+
+#[gpui::test]
+async fn test_restoring_selected_lines(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text("one\ntwo\n");
+    cx.set_index_text("one\nnew 1\nnew 2\ntwo\n");
+    cx.set_state("one\nˇnew 1\nnew 2\ntwo\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.restore_selected_lines(&::git::RestoreSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_editor_state("one\nˇnew 2\ntwo\n");
+    cx.assert_index_text(Some("one\nnew 2\ntwo\n"));
+
+    cx.update_editor(|editor, window, cx| editor.undo(&Default::default(), window, cx));
+    cx.assert_editor_state("one\nˇnew 1\nnew 2\ntwo\n");
+}
+
+#[gpui::test]
 async fn test_toggling_adjacent_diff_hunks(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 

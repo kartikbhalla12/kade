@@ -38,8 +38,8 @@ flow much better than Zed's, and relies on two views: Source Control's **Graph**
 | 3. GitLens Commits view: commits that expand to their files | Done, confirmed by the user |
 | 4. Commit & Push, and Sync | Done, confirmed by the user |
 | 5. File history that opens only that file, with previous and next revision | Done, confirmed by the user |
-| 6. Stage only the selected lines | In progress |
-| 7. History of a line or selection | To do |
+| 6. Stage only the selected lines | Done, confirmed by the user |
+| 7. History of a line or selection | In progress |
 | 8. Commit actions: checkout, branch from here, cherry-pick, revert, reset | To do |
 
 Slice 1: "Staged Changes" and "Changes" groups by default, hover buttons (open, discard, stage or
@@ -65,6 +65,7 @@ Slice 3, from the user's screenshot: a "Commits" section below the graph, collap
 (`git_graph/commits_section.rs`). It shows the upstream's state, "Compare with <base>", then the
 branch's commits, each of which expands to a tree of its changed files. A file opens its diff in that
 commit. Hover buttons: open changes, compare with the working tree, copy SHA, open on the remote.
+A header button switches the files between a tree and a list.
 Not done: expanding the comparison in place, and renamed files (they show as deleted plus added).
 
 Slice 4: the commit button's menu has Commit & Push and Commit & Sync, and the button that was Push or
@@ -75,6 +76,10 @@ follows each repository's own merge or rebase setting.
 Slice 5: opening a commit from a file's history shows only that file. A single-file commit view has
 previous and next revision buttons, which reuse the tab and follow renames, and a button that shows
 the whole commit. The list comes from `Repository::file_revisions`.
+
+Slice 6: Stage, Unstage and Discard Selected Lines, in the editor's context menu and on `cmd-k
+cmd-alt-s`, `cmd-k cmd-n` and `cmd-k cmd-r`, as in VS Code. The text logic is in
+`buffer_diff/src/line_selection.rs`. Selecting one side of a changed line takes the other with it.
 
 Much of this exists already, so compare before building. In `crates/git_ui/src`:
 

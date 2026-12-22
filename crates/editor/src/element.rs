@@ -653,6 +653,8 @@ impl EditorElement {
         }
         register_action(editor, window, Editor::toggle_selected_diff_hunks);
         register_action(editor, window, Editor::toggle_staged_selected_diff_hunks);
+        register_action(editor, window, Editor::stage_selected_lines);
+        register_action(editor, window, Editor::unstage_selected_lines);
         register_action(editor, window, Editor::stage_and_next);
         register_action(editor, window, Editor::unstage_and_next);
         register_action(editor, window, Editor::expand_all_diff_hunks);
@@ -779,6 +781,7 @@ impl EditorElement {
             register_action(editor, window, Editor::accept_next_line_edit_prediction);
             register_action(editor, window, Editor::accept_edit_prediction);
             register_action(editor, window, Editor::restore_file);
+            register_action(editor, window, Editor::restore_selected_lines);
             register_action(editor, window, Editor::git_restore);
             register_action(editor, window, Editor::restore_and_next);
             register_action(editor, window, Editor::apply_all_diff_hunks);

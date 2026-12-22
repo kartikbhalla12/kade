@@ -52,6 +52,12 @@ actions!(
         /// Restores the selected hunks to their original state.
         #[action(deprecated_aliases = ["editor::RevertSelectedHunks"])]
         Restore,
+        /// Stages only the selected lines.
+        StageSelectedLines,
+        /// Unstages only the selected lines.
+        UnstageSelectedLines,
+        /// Discards the changes in only the selected lines.
+        RestoreSelectedLines,
         /// Restores the selected hunks to their original state and moves to the
         /// next one.
         RestoreAndNext,

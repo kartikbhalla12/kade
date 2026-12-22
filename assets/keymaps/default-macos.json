@@ -213,6 +213,9 @@
       "cmd-alt-y": "git::ToggleStaged",
       "cmd-y": "git::StageAndNext",
       "cmd-shift-y": "git::UnstageAndNext",
+      "cmd-k cmd-alt-s": "git::StageSelectedLines",
+      "cmd-k cmd-n": "git::UnstageSelectedLines",
+      "cmd-k cmd-r": "git::RestoreSelectedLines",
     },
   },
   {

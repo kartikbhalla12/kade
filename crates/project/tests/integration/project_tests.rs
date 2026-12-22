@@ -17424,6 +17424,98 @@ async fn test_base_text_buffers_released_when_diffs_dropped(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+async fn test_staging_lines_in_the_staged_and_unstaged_diffs(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        "/dir",
+        json!({ ".git": {}, "a.rs": "one\nx\ny\nz\ntwo\n", "new.rs": "p\nq\n" }),
+    )
+    .await;
+    let dot_git = Path::new("/dir/.git");
+    fs.set_head_for_repo(dot_git, &[("a.rs", "one\ntwo\n".into())], "deadbeef");
+    fs.set_index_for_repo(dot_git, &[("a.rs", "one\nx\ntwo\n".into())]);
+    let project = Project::test(fs.clone(), ["/dir".as_ref()], cx).await;
+    cx.run_until_parked();
+
+    let index = |name: &str| {
+        fs.with_git_state(dot_git, false, |state| {
+            state
+                .index_contents
+                .get(&git::repository::repo_path(name))
+                .map(|text| String::from_utf8_lossy(text).into_owned())
+        })
+        .unwrap()
+    };
+    let rows = |buffer_rows: &[u32]| buffer_diff::SelectedDiffLines {
+        buffer_rows: buffer_rows.iter().copied().collect(),
+        ..Default::default()
+    };
+
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer("/dir/a.rs", cx))
+        .await
+        .unwrap();
+    let unstaged_diff = project
+        .update(cx, |project, cx| {
+            project.open_unstaged_diff(buffer.clone(), cx)
+        })
+        .await
+        .unwrap();
+    let (staged_diff, _) = project
+        .update(cx, |project, cx| {
+            project.open_staged_diff(buffer.clone(), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        let operations = unstaged_diff.read(cx).operations().unwrap();
+        operations.stage_lines(unstaged_diff.clone(), Some(buffer.clone()), rows(&[3]), cx);
+        // This diff cannot unstage, so nothing happens.
+        operations.unstage_lines(unstaged_diff.clone(), Some(buffer.clone()), rows(&[2]), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(index("a.rs").as_deref(), Some("one\nx\nz\ntwo\n"));
+
+    // Rows of the staged diff are rows of the index.
+    cx.update(|cx| {
+        let operations = staged_diff.read(cx).operations().unwrap();
+        operations.unstage_lines(staged_diff.clone(), None, rows(&[1]), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(index("a.rs").as_deref(), Some("one\nz\ntwo\n"));
+
+    // Staging part of a new file adds it, and unstaging that part removes it.
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer("/dir/new.rs", cx)
+        })
+        .await
+        .unwrap();
+    let diff = project
+        .update(cx, |project, cx| {
+            project.open_uncommitted_diff(buffer.clone(), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let operations = diff.read(cx).operations().unwrap();
+        operations.stage_lines(diff.clone(), Some(buffer.clone()), rows(&[1]), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(index("new.rs").as_deref(), Some("q\n"));
+    cx.update(|cx| {
+        let operations = diff.read(cx).operations().unwrap();
+        operations.unstage_lines(diff.clone(), Some(buffer.clone()), rows(&[1]), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(index("new.rs"), None);
+}
+
+#[gpui::test]
 async fn test_staged_diff_without_unstaged_diff(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 

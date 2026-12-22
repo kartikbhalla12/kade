@@ -18,6 +18,7 @@ use askpass::{AskPassDelegate, EncryptedPassword, IKnowWhatIAmDoingAndIHaveReadT
 use async_lock::Semaphore;
 use buffer_diff::{
     BufferDiff, DiffHunk, DiffHunkSecondaryStatus, DiffOperations, PendingHunk, PendingSense,
+    SelectedDiffLines, apply_selected_lines, line_edits, map_unchanged_rows,
 };
 use client::ProjectId;
 use collections::HashMap;
@@ -545,6 +546,49 @@ impl DiffOperations for GitDiffOperations {
             _ => Ok(()),
         });
         result.and_then(|result| result).log_err();
+    }
+
+    fn stage_lines(
+        &self,
+        diff: Entity<BufferDiff>,
+        buffer: Option<Entity<Buffer>>,
+        lines: SelectedDiffLines,
+        cx: &mut App,
+    ) {
+        self.change_index_lines(true, diff, buffer, lines, cx);
+    }
+
+    fn unstage_lines(
+        &self,
+        diff: Entity<BufferDiff>,
+        buffer: Option<Entity<Buffer>>,
+        lines: SelectedDiffLines,
+        cx: &mut App,
+    ) {
+        self.change_index_lines(false, diff, buffer, lines, cx);
+    }
+}
+
+impl GitDiffOperations {
+    fn change_index_lines(
+        &self,
+        stage: bool,
+        diff: Entity<BufferDiff>,
+        buffer: Option<Entity<Buffer>>,
+        lines: SelectedDiffLines,
+        cx: &mut App,
+    ) {
+        if (stage && !self.supports_staging()) || (!stage && !self.supports_unstaging()) {
+            return;
+        }
+        self.project
+            .update(cx, |project, cx| {
+                project.git_store().clone().update(cx, |git_store, cx| {
+                    git_store.change_index_lines(self.kind, stage, diff, buffer, lines, cx)
+                })
+            })
+            .and_then(|result| result)
+            .log_err();
     }
 }
 
@@ -1830,6 +1874,96 @@ impl GitStore {
             diff.set_pending_hunks(&pending, &index_snapshot, cx);
         });
 
+        self.write_optimistic_index(buffer_id, cx);
+        Ok(())
+    }
+
+    /// Stages or unstages only the selected lines of `diff`.
+    ///
+    /// The selected rows belong to the texts that `diff` compares, so they are
+    /// first moved to the index, which may already differ from what is shown
+    /// because of earlier changes that are still being written.
+    fn change_index_lines(
+        &mut self,
+        kind: DiffKind,
+        stage: bool,
+        diff: Entity<BufferDiff>,
+        worktree_buffer: Option<Entity<Buffer>>,
+        lines: SelectedDiffLines,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let main_buffer_id = diff.read(cx).buffer_id;
+        let buffer_id = match kind {
+            DiffKind::Staged => *self
+                .buffer_ids_by_index_text_buffer_id
+                .get(&main_buffer_id)
+                .context("failed to find git state for index text buffer")?,
+            DiffKind::Unstaged | DiffKind::Uncommitted => main_buffer_id,
+            DiffKind::SinceOid(_) => anyhow::bail!("this diff does not involve the index"),
+        };
+        let diff_state = self
+            .diffs
+            .get(&buffer_id)
+            .cloned()
+            .context("failed to find git state for buffer")?;
+        let shown_index = diff_state
+            .read(cx)
+            .index_text_buffer()
+            .context("index text is not loaded")?
+            .read(cx)
+            .text();
+        let index = diff_state
+            .read(cx)
+            .pending_index_text(cx)
+            .map(|text| text.to_string())
+            .unwrap_or_default();
+        let base_text = diff.read(cx).base_text_string(cx);
+
+        let new_index = if stage {
+            let worktree_buffer = worktree_buffer.context("diff has no worktree buffer")?;
+            let worktree_buffer = worktree_buffer.read(cx);
+            let file_exists = worktree_buffer
+                .file()
+                .is_some_and(|file| file.disk_state().exists());
+            // The base is the index itself, or `HEAD` for the uncommitted diff.
+            let index_rows =
+                map_unchanged_rows(&base_text.unwrap_or_default(), &index, &lines.base_rows);
+            let new_index = apply_selected_lines(
+                &index,
+                &worktree_buffer.text(),
+                &index_rows,
+                &lines.buffer_rows,
+            );
+            (file_exists || !new_index.is_empty()).then_some(new_index)
+        } else {
+            let main_text = match kind {
+                DiffKind::Staged => shown_index.clone(),
+                _ => worktree_buffer
+                    .context("diff has no worktree buffer")?
+                    .read(cx)
+                    .text(),
+            };
+            let index_rows = map_unchanged_rows(&main_text, &index, &lines.buffer_rows);
+            let new_index = apply_selected_lines(
+                &index,
+                base_text.as_deref().unwrap_or_default(),
+                &index_rows,
+                &lines.base_rows,
+            );
+            // A new file with nothing left staged goes back to being untracked.
+            (base_text.is_some() || !new_index.is_empty()).then_some(new_index)
+        };
+        if new_index.as_deref() == Some(index.as_str()) {
+            return Ok(());
+        }
+
+        diff_state.update(cx, |diff_state, _| {
+            diff_state.pending_index_edits =
+                new_index.map(|new_index| line_edits(&shown_index, &new_index));
+        });
         self.write_optimistic_index(buffer_id, cx);
         Ok(())
     }
