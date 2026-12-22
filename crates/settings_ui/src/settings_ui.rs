@@ -7652,7 +7652,7 @@ pub mod test {
     }
 
     #[gpui::test]
-    fn test_llm_provider_authentication_and_settings_retry(cx: &mut gpui::TestAppContext) {
+    fn test_llm_provider_authentication(cx: &mut gpui::TestAppContext) {
         let url = "https://settings-provider.example/v1";
         let credentials = Arc::new(FakeCredentialsProvider::default());
         let release = credentials.defer_read(url);
@@ -7689,7 +7689,7 @@ pub mod test {
             });
             provider
         });
-        let (settings_window, cx) =
+        let (_settings_window, cx) =
             cx.add_window_view(|window, cx| SettingsWindow::new(None, window, cx));
         cx.run_until_parked();
         for release in [None, Some(release)] {
@@ -7707,18 +7707,6 @@ pub mod test {
             cx.run_until_parked();
             credentials.assert_reads(&[url]);
         }
-        cx.cx
-            .update(|cx| open_settings_editor(Some("llm_providers"), None, None, cx));
-        cx.run_until_parked();
-        credentials.assert_reads(&[url; 2]);
-        settings_window.update(cx, |_, cx| cx.notify());
-        cx.draw(
-            point(px(0.), px(0.)),
-            gpui::size(px(1000.), px(700.)),
-            |_, _| settings_window.clone().into_any_element(),
-        );
-        cx.run_until_parked();
-        credentials.assert_reads(&[url; 2]);
     }
 
     fn settings_window_with_items(

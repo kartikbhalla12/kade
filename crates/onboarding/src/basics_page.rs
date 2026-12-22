@@ -406,8 +406,7 @@ fn render_import_settings_section(tab_index: &mut isize, cx: &mut App) -> impl I
         .child(h_flex().gap_1().child(vscode).child(cursor))
 }
 
-pub(crate) const FEATURED_AGENT_IDS: &[&str] =
-    &["claude-acp", "codex-acp", "github-copilot-cli", "cursor"];
+pub(crate) const FEATURED_AGENT_IDS: &[&str] = &["claude-acp"];
 
 fn render_registry_agent_button(
     agent: &RegistryAgent,
@@ -502,10 +501,7 @@ fn render_ai_section(cx: &mut App) -> impl IntoElement {
     v_flex()
         .gap_0p5()
         .child(Label::new("Agent Setup"))
-        .child(
-            Label::new("Install your favorite agents and start your first thread.")
-                .color(Color::Muted),
-        )
+        .child(Label::new("Install Claude and start your first thread.").color(Color::Muted))
         .child(grid)
 }
 

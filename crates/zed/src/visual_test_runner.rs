@@ -1405,13 +1405,13 @@ fn run_settings_ui_subpage_visual_tests(
     cx.run_until_parked();
 
     // Test 2: Open settings with a path that maps to a single SubPageLink
-    // "agent.tool_permissions" maps to the "Tool Permissions" SubPageLink
+    // "agent_servers" maps to the "External Agents" SubPageLink
     // This should auto-open the sub-page
     workspace_window
         .update(cx, |_workspace, window, cx| {
             window.dispatch_action(
                 Box::new(OpenSettingsAt {
-                    path: "agent.tool_permissions".to_string(),
+                    path: "agent_servers".to_string(),
                     target: None,
                 }),
                 cx,

@@ -5,7 +5,7 @@ use agent::{ContextServerRegistry, SharedThread, ThreadStore};
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_servers::AgentServer;
 use agent_settings::UserAgentsMd;
-use claude_completion::{AccountChosen, ClaudeCompletionStore};
+use claude_completion::{AccountChosen, ClaudeAccount, ClaudeCompletionStore};
 use collections::HashSet;
 use db::kvp::KeyValueStore;
 use itertools::Itertools;
@@ -1501,9 +1501,11 @@ impl AgentPanel {
                                     .filter(|agent| panel.should_restore_agent(agent, cx))
                             })
                     });
-                    if let Some(agent) = initial_agent {
-                        panel.selected_agent = agent;
-                    }
+                    panel.selected_agent = match initial_agent {
+                        Some(agent) => agent,
+                        None if is_via_collab => Agent::NativeAgent,
+                        None => panel.default_agent(cx),
+                    };
 
                     if let Some(metadata) = terminal_to_restore {
                         panel.restore_terminal_for_panel_load(
@@ -1724,8 +1726,11 @@ impl AgentPanel {
     }
 
     fn should_restore_agent(&self, agent: &Agent, cx: &App) -> bool {
-        let Agent::Custom { id } = agent else {
-            return true;
+        let id = match agent {
+            Agent::Custom { id } => id,
+            Agent::NativeAgent => return ClaudeAccount::all(cx).is_empty(),
+            #[cfg(any(test, feature = "test-support"))]
+            Agent::Stub => return true,
         };
 
         // Local settings do not list remote agents, and the remote list may not have loaded yet.
@@ -1738,8 +1743,18 @@ impl AgentPanel {
         if self.should_restore_agent(&agent, cx) {
             agent
         } else {
-            Agent::NativeAgent
+            self.default_agent(cx)
         }
+    }
+
+    /// shortcut: Zed's own agent is still the fallback while no Claude account is set up,
+    /// remove it when the agent window is reworked.
+    fn default_agent(&self, cx: &App) -> Agent {
+        ClaudeCompletionStore::try_global(cx)
+            .and_then(|store| store.read(cx).account_for_project(&self.project, cx))
+            .or_else(|| ClaudeAccount::all(cx).into_iter().next())
+            .map(|account| AgentId(account.name).into())
+            .unwrap_or_default()
     }
 
     pub fn open_thread(
@@ -5735,6 +5750,7 @@ impl AgentPanel {
             .active_conversation_view()
             .is_some_and(|conversation_view| conversation_view.read(cx).supports_logout());
 
+        let is_native_agent = self.selected_agent.is_native();
         let project_agents_md_path = project_agents_md_path(&self.project, true, cx);
 
         let global_agents_md_loaded = UserAgentsMd::global(cx)
@@ -5834,7 +5850,11 @@ impl AgentPanel {
                                         id: None,
                                     }),
                                 )
-                                .separator()
+                                .separator();
+                        }
+
+                        if !showing_terminal && is_native_agent {
+                            menu = menu
                                 .header("Context")
                                 .action("Skills", Box::new(ManageSkills));
 
@@ -5995,37 +6015,6 @@ impl AgentPanel {
             Rc::new(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |menu, _window, cx| {
                     menu.context(focus_handle.clone())
-                        .item(
-                            ContextMenuEntry::new("Zed Agent")
-                                .when(
-                                    !showing_terminal && is_agent_selected(Agent::NativeAgent),
-                                    |this| this.action(Box::new(NewThread)),
-                                )
-                                .icon(IconName::ZedAgent)
-                                .icon_color(Color::Muted)
-                                .handler({
-                                    let workspace = workspace.clone();
-                                    move |window, cx| {
-                                        if let Some(workspace) = workspace.upgrade() {
-                                            workspace.update(cx, |workspace, cx| {
-                                                if let Some(panel) =
-                                                    workspace.panel::<AgentPanel>(cx)
-                                                {
-                                                    panel.update(cx, |panel, cx| {
-                                                        panel.selected_agent = Agent::NativeAgent;
-                                                        panel.activate_new_thread(
-                                                            true,
-                                                            AgentThreadSource::AgentPanel,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                            });
-                                        }
-                                    }
-                                }),
-                        )
                         .when(supports_terminal, |menu| {
                             menu.item(
                                 ContextMenuEntry::new("Terminal")
@@ -6089,7 +6078,7 @@ impl AgentPanel {
                                 .collect::<Vec<_>>();
 
                             if !agent_items.is_empty() {
-                                menu = menu.separator().header("External Agents");
+                                menu = menu.separator().header("Agents");
                             }
                             for item in &agent_items {
                                 let mut entry = ContextMenuEntry::new(item.display_name.clone());
@@ -10232,6 +10221,10 @@ mod tests {
         workspace.update_in(&mut cx, |workspace, window, cx| {
             workspace.focus_panel::<AgentPanel>(window, cx);
         });
+        panel.update(&mut cx, |panel, cx| {
+            panel.selected_agent = Agent::NativeAgent;
+            cx.notify();
+        });
         cx.run_until_parked();
 
         panel.update_in(&mut cx, |panel, window, cx| {
@@ -12521,7 +12514,7 @@ mod tests {
             claude_completion::init(cx);
         });
         let kvp = cx.update(|cx| KeyValueStore::global(cx));
-        write_global_last_used_agent(kvp, Agent::from(AgentId::new("Claude Personal"))).await;
+        write_global_last_used_agent(kvp, Agent::NativeAgent).await;
 
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree("/project", json!({ "main.rs": "" })).await;

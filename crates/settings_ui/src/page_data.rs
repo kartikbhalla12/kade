@@ -9067,16 +9067,29 @@ fn ai_page(cx: &App) -> SettingsPage {
         })]
     }
 
+    let mut items = concat_sections!(
+        @vec,
+        general_section(),
+        agent_configuration_section(cx),
+        edit_prediction_language_settings_section(),
+        edit_prediction_display_sub_section(),
+    );
+    // shortcut: these pages only configure Zed's own agent, which nothing starts any more,
+    // delete them together with the `agent` crate.
+    items.retain(|item| {
+        !matches!(item, SettingsPageItem::SubPageLink(link) if link.json_path.is_some_and(|path| {
+            [
+                "llm_providers",
+                "agent.tool_permissions",
+                zed_actions::AGENT_SANDBOX_SETTINGS_PATH,
+            ]
+            .contains(&path)
+        }))
+    });
+
     SettingsPage {
         title: "AI",
-        items: concat_sections!(
-            @vec,
-            general_section(),
-            agent_configuration_section(cx),
-            edit_prediction_language_settings_section(),
-            edit_prediction_display_sub_section(),
-        )
-        .into(),
+        items: items.into(),
     }
 }
 
