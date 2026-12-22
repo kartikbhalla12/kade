@@ -109,6 +109,8 @@ pub fn supports_forced_tool_use(model_id: &str) -> bool {
         model_id,
         "claude-fable-5-2"
             | "claude-mythos-5-2"
+            | "claude-opus-5-6"
+            | "claude-sonnet-5-6"
             | "claude-opus-5-5"
             | "claude-fable-5-1"
             | "claude-mythos-5-1"
@@ -2132,6 +2134,14 @@ mod tests {
             assert!(beta_headers.contains(FAST_MODE_BETA_HEADER));
             assert!(beta_headers.contains(COMPACTION_BETA_HEADER));
             assert!(beta_headers.contains(THINKING_BINDING_CONTROLS_BETA_HEADER));
+        }
+    }
+
+    #[test]
+    fn five_six_models_reject_forced_tool_use_and_fast_mode() {
+        for model_id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            assert!(!supports_forced_tool_use(model_id), "{model_id}");
+            assert!(!supports_fast_mode(model_id), "{model_id}");
         }
     }
 
