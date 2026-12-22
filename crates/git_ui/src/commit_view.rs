@@ -9,14 +9,14 @@ use editor::{
     scroll::ScrollAnchor,
 };
 use futures_lite::future::yield_now;
-use git::repository::{CommitDetails, RepoPath};
+use git::repository::{CommitDetails, FileRevision, RepoPath};
 use git::status::{FileStatus, StatusCode, TrackedStatus};
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, ParsedGitRemote,
     parse_git_remote_url,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity,
+    AnyElement, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
     PromptLevel, Render, ScrollHandle, StatefulInteractiveElement as _, Styled, Task, WeakEntity,
     Window, actions,
@@ -57,6 +57,10 @@ actions!(
         PopCurrentStash,
         DropCurrentStash,
         OpenFileAtHead,
+        /// Shows the shown file as the commit before this one changed it.
+        PreviousFileRevision,
+        /// Shows the shown file as the commit after this one changed it.
+        NextFileRevision,
     ]
 );
 
@@ -90,6 +94,11 @@ pub struct CommitView {
     is_shallow_boundary: bool,
     file_filter: Option<RepoPath>,
     reveal_file: Option<RepoPath>,
+    /// Every revision of the shown file, newest first. `None` until loaded, or
+    /// when the view is not about a single file.
+    revisions: Option<Arc<[FileRevision]>>,
+    open_revision_task: Option<Task<Option<()>>>,
+    _load_revisions_task: Option<Task<()>>,
     _load_diff_task: Task<Result<()>>,
 }
 
@@ -192,6 +201,11 @@ pub struct CommitViewOptions {
     pub file_filter: Option<RepoPath>,
     /// Reuses the pane's preview tab and leaves focus where it is.
     pub preview: bool,
+    /// Every revision of the file in `file_filter`, newest first. Loaded when
+    /// absent, but then revisions after a later rename are not known.
+    pub revisions: Option<Arc<[FileRevision]>>,
+    /// Takes over the tab of this item instead of opening another one.
+    pub replace: Option<EntityId>,
     /// Loads this repository-relative file first, places the cursor at its
     /// first excerpt, and reveals its header at the top of the viewport.
     /// Other files remain visible in their normal order, subject to
@@ -266,6 +280,7 @@ impl CommitView {
             }
         }
         let preview = options.preview;
+        let replace = options.replace;
         let file_filter = options.file_filter.clone();
         let commit_diff = repo
             .update(cx, |repo, cx| {
@@ -309,6 +324,21 @@ impl CommitView {
 
                     let pane = workspace.active_pane();
                     pane.update(cx, |pane, cx| {
+                        let replaced = replace.and_then(|replaced_id| {
+                            let ix = pane
+                                .items()
+                                .position(|item| item.item_id() == replaced_id)?;
+                            Some((replaced_id, ix))
+                        });
+                        if let Some((replaced_id, ix)) = replaced {
+                            let was_preview = pane.is_active_preview_item(replaced_id);
+                            pane.remove_item(replaced_id, false, false, window, cx);
+                            if was_preview {
+                                pane.replace_preview_item_id(commit_view.entity_id(), window, cx);
+                            }
+                            pane.add_item(Box::new(commit_view), true, true, Some(ix), window, cx);
+                            return;
+                        }
                         let ix = pane.items().position(|item| {
                             // A preview only replaces the preview tab, never a tab
                             // that shows other files of the same commit.
@@ -369,7 +399,13 @@ impl CommitView {
             file_filter,
             reveal_file,
             preview: _,
+            revisions,
+            replace: _,
         } = options;
+        let load_revisions_task = file_filter
+            .clone()
+            .filter(|_| stash.is_none() && revisions.is_none())
+            .map(|path| Self::load_revisions(&repository, path, cx));
         let language_registry = project.read(cx).languages().clone();
         let is_shallow_boundary = commit_diff.is_shallow_boundary;
         let multibuffer = cx.new(|cx| {
@@ -517,6 +553,9 @@ impl CommitView {
             is_shallow_boundary,
             file_filter,
             reveal_file,
+            revisions,
+            open_revision_task: None,
+            _load_revisions_task: load_revisions_task,
             _load_diff_task: load_diff_task,
         }
     }
@@ -794,6 +833,8 @@ impl CommitView {
                                                         file_filter,
                                                         reveal_file,
                                                         preview: false,
+                                                        revisions: None,
+                                                        replace: None,
                                                     },
                                                     false,
                                                     window,
@@ -831,6 +872,8 @@ impl CommitView {
                                         file_filter: file_filter.clone(),
                                         reveal_file: reveal_file.clone(),
                                         preview: false,
+                                        revisions: None,
+                                        replace: None,
                                     },
                                     true,
                                     window,
@@ -840,6 +883,99 @@ impl CommitView {
                             }),
                     ),
             )
+    }
+
+    fn load_revisions(
+        repository: &Entity<Repository>,
+        path: RepoPath,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let revisions = repository.update(cx, |repository, _| repository.file_revisions(path));
+        cx.spawn(async move |this, cx| {
+            if let Some(revisions) = revisions.await.ok().and_then(ResultExt::log_err) {
+                this.update(cx, |this, cx| {
+                    this.revisions = Some(revisions.into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+    }
+
+    fn revision_index(&self) -> Option<usize> {
+        self.revisions
+            .as_ref()?
+            .iter()
+            .position(|revision| revision.sha.to_string() == self.commit.sha.as_ref())
+    }
+
+    fn previous_revision(&self) -> Option<&FileRevision> {
+        self.revisions.as_ref()?.get(self.revision_index()? + 1)
+    }
+
+    fn next_revision(&self) -> Option<&FileRevision> {
+        self.revisions
+            .as_ref()?
+            .get(self.revision_index()?.checked_sub(1)?)
+    }
+
+    fn open_previous_revision(
+        &mut self,
+        _: &PreviousFileRevision,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = self.previous_revision().cloned();
+        self.open_revision(revision, window, cx);
+    }
+
+    fn open_next_revision(
+        &mut self,
+        _: &NextFileRevision,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = self.next_revision().cloned();
+        self.open_revision(revision, window, cx);
+    }
+
+    fn open_revision(
+        &mut self,
+        revision: Option<FileRevision>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(revision) = revision else {
+            return;
+        };
+        self.open_revision_task = Some(Self::open_with_options(
+            revision.sha.to_string(),
+            self.repository.downgrade(),
+            self.workspace.clone(),
+            CommitViewOptions {
+                file_filter: Some(revision.path),
+                revisions: self.revisions.clone(),
+                replace: Some(cx.entity_id()),
+                ..Default::default()
+            },
+            false,
+            window,
+            cx,
+        ));
+    }
+
+    fn open_whole_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::open(
+            self.commit.sha.to_string(),
+            self.repository.downgrade(),
+            self.workspace.clone(),
+            CommitViewOptions {
+                reveal_file: self.file_filter.clone(),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
     }
 
     fn render_commit_avatar(
@@ -1579,6 +1715,9 @@ impl Item for CommitView {
                 is_shallow_boundary: self.is_shallow_boundary,
                 file_filter: self.file_filter.clone(),
                 reveal_file: self.reveal_file.clone(),
+                revisions: self.revisions.clone(),
+                open_revision_task: None,
+                _load_revisions_task: None,
                 _load_diff_task: Task::ready(Ok(())),
             }
         })))
@@ -1592,6 +1731,8 @@ impl Render for CommitView {
         v_flex()
             .key_context(if is_stash { "StashDiff" } else { "CommitDiff" })
             .on_action(cx.listener(Self::open_file_at_head_action))
+            .on_action(cx.listener(Self::open_previous_revision))
+            .on_action(cx.listener(Self::open_next_revision))
             .size_full()
             .bg(cx.theme().colors().editor_background)
             .child(self.render_header(window, cx))
@@ -1618,7 +1759,7 @@ impl CommitViewToolbar {
 impl EventEmitter<ToolbarItemEvent> for CommitViewToolbar {}
 
 impl Render for CommitViewToolbar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(commit_view) = self.commit_view.as_ref().and_then(|w| w.upgrade()) else {
             return div();
         };
@@ -1646,19 +1787,70 @@ impl Render for CommitViewToolbar {
 
         let sha_for_graph = commit_sha.to_string();
 
+        let shows_one_file = !is_stash && commit_view_ref.file_filter.is_some();
+        let has_previous_revision = commit_view_ref.previous_revision().is_some();
+        let has_next_revision = commit_view_ref.next_revision().is_some();
+        let revision_position = commit_view_ref
+            .revision_index()
+            .zip(commit_view_ref.revisions.as_ref())
+            .map(|(index, revisions)| {
+                format!("{} of {}", revisions.len() - index, revisions.len())
+            });
+
+        let has_changed_lines = additions > 0 || deletions > 0;
+        let has_details = has_changed_lines || revision_position.is_some();
+
+        // The toolbar is aligned to the right, so anything whose width depends on
+        // the commit comes first. Otherwise it would move the buttons around.
         h_flex()
             .gap_1()
-            .when(additions > 0 || deletions > 0, |this| {
+            .when(has_changed_lines, |this| {
+                this.child(DiffStat::new(
+                    "toolbar-diff-stat",
+                    additions as usize,
+                    deletions as usize,
+                ))
+            })
+            .when_some(revision_position, |this, position| {
                 this.child(
-                    h_flex()
-                        .gap_2()
-                        .child(DiffStat::new(
-                            "toolbar-diff-stat",
-                            additions as usize,
-                            deletions as usize,
-                        ))
-                        .child(Divider::vertical()),
+                    Label::new(position)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
                 )
+            })
+            .when(has_details, |this| this.child(Divider::vertical()))
+            .when(shows_one_file, |this| {
+                this.child(
+                    IconButton::new("previous-file-revision", IconName::ArrowLeft)
+                        .icon_size(IconSize::Small)
+                        .disabled(!has_previous_revision)
+                        .tooltip(|_, cx| {
+                            Tooltip::for_action("Previous Revision", &PreviousFileRevision, cx)
+                        })
+                        .on_click(window.listener_for(&commit_view, |view, _, window, cx| {
+                            view.open_previous_revision(&PreviousFileRevision, window, cx);
+                        })),
+                )
+                .child(
+                    IconButton::new("next-file-revision", IconName::ArrowRight)
+                        .icon_size(IconSize::Small)
+                        .disabled(!has_next_revision)
+                        .tooltip(|_, cx| {
+                            Tooltip::for_action("Next Revision", &NextFileRevision, cx)
+                        })
+                        .on_click(window.listener_for(&commit_view, |view, _, window, cx| {
+                            view.open_next_revision(&NextFileRevision, window, cx);
+                        })),
+                )
+                .child(
+                    IconButton::new("show-whole-commit", IconName::ListTree)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::text("Show All Files in This Commit"))
+                        .on_click(window.listener_for(&commit_view, |view, _, window, cx| {
+                            view.open_whole_commit(window, cx);
+                        })),
+                )
+                .child(Divider::vertical())
             })
             .child(
                 IconButton::new("buffer-search", IconName::MagnifyingGlass)
@@ -1874,6 +2066,70 @@ mod tests {
             assert!(commit_view.message_expanded);
             assert_eq!(folded_files(commit_view, cx), 2);
         });
+    }
+
+    #[gpui::test]
+    async fn test_stepping_through_file_revisions_reuses_the_tab(cx: &mut TestAppContext) {
+        init_test(cx);
+        let path = |path: &str| RepoPath::new(path).expect("valid repository path");
+        let (commit_view, cx) = open_test_commit_view(Some(path("a.txt")), cx).await;
+        let shas = [
+            "1".repeat(40),
+            "0123456789abcdef0123456789abcdef01234567".to_string(),
+            "2".repeat(40),
+        ];
+        let workspace = commit_view
+            .read_with(cx, |view, _| view.workspace.upgrade())
+            .expect("workspace should be open");
+        commit_view.update(cx, |view, _| {
+            view.revisions = Some(
+                shas.iter()
+                    .zip(["a.txt", "a.txt", "old/a.txt"])
+                    .map(|(sha, name)| FileRevision {
+                        sha: sha.parse().expect("valid sha"),
+                        path: path(name),
+                    })
+                    .collect(),
+            );
+        });
+        let shown = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                let views = workspace
+                    .items_of_type::<CommitView>(cx)
+                    .collect::<Vec<_>>();
+                assert_eq!(views.len(), 1, "stepping should not open more tabs");
+                let view = views[0].clone();
+                let (sha, file) = {
+                    let view = view.read(cx);
+                    (view.commit.sha.to_string(), view.file_filter.clone())
+                };
+                (view, sha, file)
+            })
+        };
+
+        commit_view.update_in(cx, |view, window, cx| {
+            view.open_previous_revision(&PreviousFileRevision, window, cx);
+        });
+        cx.run_until_parked();
+        let (oldest, sha, file) = shown(cx);
+        assert_eq!(sha, shas[2]);
+        assert_eq!(file, Some(path("old/a.txt")), "it was renamed later");
+        oldest.update_in(cx, |view, window, cx| {
+            assert_eq!(view.previous_revision(), None);
+            view.open_previous_revision(&PreviousFileRevision, window, cx);
+            view.open_next_revision(&NextFileRevision, window, cx);
+        });
+        cx.run_until_parked();
+        let (middle, sha, file) = shown(cx);
+        assert_eq!(sha, shas[1]);
+        assert_eq!(file, Some(path("a.txt")));
+        middle.update_in(cx, |view, window, cx| {
+            view.open_next_revision(&NextFileRevision, window, cx);
+        });
+        cx.run_until_parked();
+        let (newest, sha, _) = shown(cx);
+        assert_eq!(sha, shas[0]);
+        newest.read_with(cx, |view, _| assert_eq!(view.next_revision(), None));
     }
 
     #[gpui::test]

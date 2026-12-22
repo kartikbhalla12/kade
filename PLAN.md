@@ -37,8 +37,8 @@ flow much better than Zed's, and relies on two views: Source Control's **Graph**
 | 2. Graph section inside the git panel | Done, confirmed by the user |
 | 3. GitLens Commits view: commits that expand to their files | Done, confirmed by the user |
 | 4. Commit & Push, and Sync | Done, confirmed by the user |
-| 5. File history that opens only that file, with previous and next revision | In progress |
-| 6. Stage only the selected lines | To do |
+| 5. File history that opens only that file, with previous and next revision | Done, confirmed by the user |
+| 6. Stage only the selected lines | In progress |
 | 7. History of a line or selection | To do |
 | 8. Commit actions: checkout, branch from here, cherry-pick, revert, reset | To do |
 
@@ -71,6 +71,10 @@ Slice 4: the commit button's menu has Commit & Push and Commit & Sync, and the b
 Pull is now Sync, which pulls and then pushes. Each step runs only if the one before it worked. They
 are left out while amending, because syncing would merge the old version of the commit back in. Pull
 follows each repository's own merge or rebase setting.
+
+Slice 5: opening a commit from a file's history shows only that file. A single-file commit view has
+previous and next revision buttons, which reuse the tab and follow renames, and a button that shows
+the whole commit. The list comes from `Repository::file_revisions`.
 
 Much of this exists already, so compare before building. In `crates/git_ui/src`:
 

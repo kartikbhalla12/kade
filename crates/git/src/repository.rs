@@ -1185,6 +1185,12 @@ pub trait GitRepository: Send + Sync {
         commit_limit: usize,
     ) -> BoxFuture<'_, Result<Vec<FileHistoryChangedFileSets>>>;
 
+    /// The commits that changed a file, newest first, with the path it had in
+    /// each of them, following renames.
+    fn file_revisions(&self, _path: RepoPath) -> BoxFuture<'_, Result<Vec<FileRevision>>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
+
     fn commit_data_reader(&self) -> Result<CommitDataReader>;
 
     fn create_ref(&self, ref_name: String, commit: String) -> BoxFuture<'_, Result<()>>;
@@ -1200,6 +1206,14 @@ pub trait GitRepository: Send + Sync {
     fn git_binary_path(&self) -> Option<PathBuf> {
         None
     }
+}
+
+/// A commit that changed a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRevision {
+    pub sha: Oid,
+    /// Where the file was in this commit, which differs before a rename.
+    pub path: RepoPath,
 }
 
 pub enum DiffType {
@@ -3607,6 +3621,32 @@ impl GitRepository for RealGitRepository {
         .boxed()
     }
 
+    fn file_revisions(&self, path: RepoPath) -> BoxFuture<'_, Result<Vec<FileRevision>>> {
+        let git = self.git_binary();
+        self.executor
+            .spawn(async move {
+                let output = git
+                    .build_command(&[
+                        "log",
+                        "--follow",
+                        "--format=%x1e%H",
+                        "--name-only",
+                        "-z",
+                        "--",
+                        path.as_unix_str(),
+                    ])
+                    .output()
+                    .await?;
+                anyhow::ensure!(
+                    output.status.success(),
+                    "git log failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                parse_file_revisions(&String::from_utf8_lossy(&output.stdout), path)
+            })
+            .boxed()
+    }
+
     fn file_history_changed_files(
         &self,
         paths: Vec<RepoPath>,
@@ -3777,6 +3817,32 @@ async fn read_single_commit_response<R: smol::io::AsyncBufRead + Unpin>(
     let content_str = String::from_utf8_lossy(&content);
     parse_cat_file_commit(*sha, &content_str)
         .ok_or_else(|| anyhow!("failed to parse commit {}", sha))
+}
+
+fn parse_file_revisions(output: &str, path: RepoPath) -> Result<Vec<FileRevision>> {
+    let mut current_path = path;
+    output
+        .split('\x1e')
+        .filter(|record| !record.is_empty())
+        .map(|record| {
+            let (sha, names) = record
+                .split_once(['\0', '\n'])
+                .unwrap_or((record.trim_end(), ""));
+            // Merges list no names, so they keep the path of the commit after them.
+            if let Some(name) = names
+                .trim_start_matches(['\0', '\n'])
+                .split('\0')
+                .next()
+                .filter(|name| !name.is_empty())
+            {
+                current_path = RepoPath::new(name)?;
+            }
+            Ok(FileRevision {
+                sha: sha.parse()?,
+                path: current_path.clone(),
+            })
+        })
+        .collect()
 }
 
 fn parse_file_history_changed_files_output(
@@ -6154,6 +6220,53 @@ mod tests {
 
         let details = repo.show("docs/rewrite".to_string()).await.unwrap();
         assert_eq!(details.sha.as_ref(), commit_sha.to_string());
+    }
+
+    #[gpui::test]
+    async fn test_file_revisions_follow_renames(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let repo_dir = tempfile::tempdir().expect("failed to create a directory");
+        let path = repo_dir.path();
+        git_init_repo(path);
+        let write = |name: &str, text: &str| {
+            fs::write(path.join(name), text).expect("failed to write a file");
+        };
+        write("old name.txt", "one\ntwo\nthree\nfour\n");
+        write("other.txt", "one\n");
+        git_command(path, ["add", "."]);
+        git_command(path, ["commit", "-m", "Add"]);
+        write("other.txt", "two\n");
+        git_command(path, ["commit", "-am", "Change another file"]);
+        fs::create_dir(path.join("src")).expect("failed to create a directory");
+        git_command(path, ["mv", "old name.txt", "src/new.txt"]);
+        git_command(path, ["commit", "-m", "Rename"]);
+        write("src/new.txt", "one\ntwo\nthree\nfour\nfive\n");
+        git_command(path, ["commit", "-am", "Change"]);
+
+        let repo =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .expect("failed to open repository");
+        let revisions = repo
+            .file_revisions(repo_path("src/new.txt"))
+            .await
+            .expect("lookup should succeed");
+        let head = git_command_output(path, ["rev-parse", "HEAD"]);
+        assert_eq!(
+            revisions.first().map(|revision| revision.sha.to_string()),
+            Some(head)
+        );
+        assert_eq!(
+            revisions
+                .into_iter()
+                .map(|revision| revision.path)
+                .collect::<Vec<_>>(),
+            [
+                repo_path("src/new.txt"),
+                repo_path("src/new.txt"),
+                repo_path("old name.txt"),
+            ]
+        );
     }
 
     #[gpui::test]

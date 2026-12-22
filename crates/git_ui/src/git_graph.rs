@@ -2965,22 +2965,54 @@ impl GitGraph {
             return;
         };
 
-        let commit_view_options = CommitViewOptions {
-            reveal_file: match &self.log_source {
-                LogSource::Path(path) => Some(path.clone()),
-                _ => None,
-            },
-            ..Default::default()
+        let sha = commit_entry.data.sha;
+        let LogSource::Path(path) = self.log_source.clone() else {
+            CommitView::open(
+                sha.to_string(),
+                repository.downgrade(),
+                self.workspace.clone(),
+                CommitViewOptions::default(),
+                window,
+                cx,
+            );
+            return;
         };
 
-        CommitView::open(
-            commit_entry.data.sha.to_string(),
-            repository.downgrade(),
-            self.workspace.clone(),
-            commit_view_options,
-            window,
-            cx,
-        );
+        let revisions =
+            repository.update(cx, |repository, _| repository.file_revisions(path.clone()));
+        let repository = repository.downgrade();
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let revisions = revisions
+                .await
+                .ok()
+                .and_then(ResultExt::log_err)
+                .unwrap_or_default();
+            // A folder's history has files inside it, which are shown together.
+            let path_in_commit = revisions
+                .iter()
+                .find(|revision| revision.sha == sha)
+                .map(|revision| revision.path.clone())
+                .filter(|revision_path| {
+                    *revision_path == path || !revision_path.starts_with(&path)
+                });
+            let options = match path_in_commit {
+                Some(path_in_commit) => CommitViewOptions {
+                    file_filter: Some(path_in_commit),
+                    revisions: Some(revisions.into()),
+                    ..Default::default()
+                },
+                None => CommitViewOptions {
+                    reveal_file: Some(path),
+                    ..Default::default()
+                },
+            };
+            cx.update(|window, cx| {
+                CommitView::open(sha.to_string(), repository, workspace, options, window, cx);
+            })
+            .log_err();
+        })
+        .detach();
     }
 
     fn copy_commit_sha(&mut self, entry_index: usize, cx: &mut Context<Self>) {
