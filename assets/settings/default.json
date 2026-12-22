@@ -1100,13 +1100,13 @@
     "default_width": 360,
     // Style of the git status indicator in the panel.
     //
-    // Choices: label_color, icon
-    // Default: icon
-    "status_style": "icon",
+    // Choices: label_color, icon, letter
+    // Default: letter
+    "status_style": "letter",
     // Whether to show file icons in the git panel.
     //
-    // Default: false
-    "file_icons": false,
+    // Default: true
+    "file_icons": true,
     // What to show for directories in the git panel.
     //
     // 1. A folder icon:
@@ -1128,8 +1128,8 @@
     "sort_by": "path",
     // How to group entries in the git panel.
     //
-    // Default: status
-    "group_by": "status",
+    // Default: staging
+    "group_by": "staging",
     // Whether to collapse untracked files in the diff panel.
     //
     // Default: false
@@ -1144,8 +1144,8 @@
     "starts_open": false,
     // Whether to show a badge on the git panel icon with the count of uncommitted changes.
     //
-    // Default: false
-    "show_count_badge": false,
+    // Default: true
+    "show_count_badge": true,
     "scrollbar": {
       // When to show the scrollbar in the git panel.
       //
@@ -1165,8 +1165,8 @@
     // Default action when clicking a changed file in the Git panel.
     //
     // Choices: project_diff, file_diff, view_file
-    // Default: project_diff
-    "entry_primary_click_action": "project_diff",
+    // Default: file_diff
+    "entry_primary_click_action": "file_diff",
     // Whether the commit message editor is shown in the git panel by default.
     //
     // Choices: expanded, collapsed

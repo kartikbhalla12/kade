@@ -599,9 +599,9 @@ See [Terminal settings](./reference/all-settings.md#terminal) for additional non
     "button": true,               // Show/hide status bar icon
     "dock": "left",               // Where to dock: left, right
     "default_width": 360,         // Default width of the git panel.
-    "status_style": "icon",       // label_color, icon
+    "status_style": "letter",     // label_color, icon, letter
     "sort_by": "path",            // path, name
-    "group_by": "status",         // none, status, staging
+    "group_by": "staging",        // none, status, staging
     "scrollbar": {
       "show": null                // Show/hide: (auto, system, always, never)
     }

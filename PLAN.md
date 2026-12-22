@@ -14,22 +14,49 @@ Update this file when a step finishes or a decision changes.
 | 2. Claude account per project, Claude completions, no Zed login | Done |
 | Commit messages through Claude | Done, confirmed by the user |
 | Claude usage in the status bar | Done, waiting for the user to try it |
-| **3. Git editor: VS Code style plus GitLens features** | **Next: agree on the features first** |
+| **3. Git editor: VS Code style plus GitLens features** | **In progress, see the slices below** |
 | Inline assist with Claude | After step 3, plan it first |
 | 4. Agent window rework | To do, discuss the design first |
 | Claude Duet | Parked: no way to integrate it was found |
 
 Branches build on each other: `personal/baseline` → `strip` → `claude-completion` →
-`remove-zed-login` → `claude-only` (current). Nothing is pushed.
+`remove-zed-login` → `claude-only` → `git-editor` (current). Nothing is pushed.
 
 ## Step 3: git editor
 
 Goal: a git experience like VS Code's source control view, plus the GitLens features the user
 relies on, written in Rust inside the existing crates.
 
-Still open: which VS Code and GitLens features the user uses most, and what they dislike about the
-current git panel. Suggested first slice: side-by-side diff with stage buttons, who changed this
-line, and file history.
+The rule: keep Zed's look, but make it work like VS Code. The user finds VS Code's staged/unstaged
+flow much better than Zed's, and relies on two views: Source Control's **Graph** and GitLens's
+**Commits**. They do not use a 3-way merge editor.
+
+| Slice | Status |
+|---|---|
+| 1. Staging like VS Code | Done, confirmed by the user |
+| 2. Graph section inside the git panel | In progress |
+| 3. GitLens Commits view: commits that expand to their files | To do |
+| 4. Commit & Push, and Sync | To do |
+| 5. File history that opens only that file, with previous and next revision | To do |
+| 6. Stage only the selected lines | To do |
+| 7. History of a line or selection | To do |
+| 8. Commit actions: checkout, branch from here, cherry-pick, revert, reset | To do |
+
+Slice 1: "Staged Changes" and "Changes" groups by default, hover buttons (open, discard, stage or
+unstage) instead of checkboxes, and one click opens that file's diff in a reused preview tab. Rows
+show a file type icon on the left and a coloured status letter (U, M, A, D, R) on the right. The
+user asked for plain file names, with no folder path (it is in the tooltip) or status colour. The
+old behaviour is still there through `git_panel.status_style`, `git_panel.group_by` and `git_panel.entry_primary_click_action`.
+A file with nothing in the diff base, such as a new file, opens in a single pane at any width, and
+split diffs no longer flash the wrong layout while the pane is being measured (`split.rs`).
+
+Slice 2, from the user's screenshot: a collapsible section under the changes list, one line per
+commit (graph lane, subject, author), branch chips on the right, the current commit in bold, an
+"open changes" button on hover, and fetch, pull, push and refresh in its header.
+
+Slice 3, from the user's screenshot: a missing-upstream warning, "Compare <branch> with <base>",
+then commits with avatars. Each expands to a tree of its changed files, and a file opens its diff in
+that commit. Hover buttons: open changes, compare, copy SHA, open on GitHub.
 
 Much of this exists already, so compare before building. In `crates/git_ui/src`:
 
@@ -40,14 +67,12 @@ Much of this exists already, so compare before building. In `crates/git_ui/src`:
 - `git_graph.rs`, `commit_view.rs`, `commit_context_menu.rs`: commit graph and commit details
 - `conflict_view.rs`, `stash_picker.rs`, `branch_picker.rs`: conflicts, stashes, branches
 
-How to work on it:
-
-1. Try the current git features and list the gaps against VS Code and GitLens.
-2. Agree on the list and its order with the user before writing code.
-3. Build one feature at a time on a new branch, `personal/git-editor`, from `personal/claude-only`.
+Build one slice at a time and let the user try it before starting the next.
 
 ## Later steps
 
+- **Global search:** the user finds project search a very bad experience. Ask what is wrong with it
+  first, then plan it.
 - **Inline assist:** select code, type an instruction, get the edit in place. Upstream removed this
   feature before the fork, so it is a new feature on the Claude connection.
 - **Agent window:** the user finds the current agent and sub-agent flow very bad. Ask for the two

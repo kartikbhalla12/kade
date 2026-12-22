@@ -14,7 +14,7 @@ use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{Diff, ProjectDiff};
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
-use crate::solo_diff_view::SoloDiffView;
+use crate::solo_diff_view::{SoloDiffOpenMode, SoloDiffView};
 use crate::staged_diff::StagedDiff;
 use crate::unstaged_diff::UnstagedDiff;
 use crate::{branch_picker, picker_prompt, render_remote_button};
@@ -39,7 +39,7 @@ use git::repository::{
     UpstreamTrackingStatus, get_git_committer,
 };
 use git::stash::GitStash;
-use git::status::{DiffStat, StageStatus};
+use git::status::{DiffStat, StageStatus, StatusCode};
 use git::{
     Amend, Commit, RestoreFile, Signoff, SkipHooks, ToggleStaged, repository::RepoPath,
     status::FileStatus,
@@ -51,10 +51,10 @@ use git::{
 };
 use gpui::{
     AbsoluteLength, Action, Anchor, AnyElement, AsyncApp, AsyncWindowContext, ClickEvent,
-    ClipboardItem, DismissEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext,
-    MouseButton, MouseDownEvent, Pixels, Point, PromptLevel, ScrollStrategy, Subscription, Task,
-    TaskExt, TextStyle, UniformListScrollHandle, WeakEntity, actions, anchored, deferred,
-    uniform_list,
+    ClipboardItem, DismissEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    KeyContext, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel, ScrollStrategy,
+    Subscription, Task, TaskExt, TextStyle, UniformListScrollHandle, WeakEntity, actions, anchored,
+    deferred, uniform_list,
 };
 use itertools::Itertools;
 use language::{Buffer, BufferEvent, File};
@@ -68,7 +68,7 @@ use project::{
         diff_buffer_list::{BranchDiffEvent, DiffBase, DiffBufferList},
         pending_op,
     },
-    project_settings::{GitPathStyle, ProjectSettings},
+    project_settings::ProjectSettings,
 };
 use prompt_store::RULES_FILE_NAMES;
 use url::Url;
@@ -101,7 +101,7 @@ use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     DraggedSelection, Item, ModalView, SelectedEntry, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
-    notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
+    notifications::{DetachAndPromptErr, NotificationId, NotifyResultExt, NotifyTaskExt},
 };
 use zed_actions::{
     DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize,
@@ -782,6 +782,43 @@ impl StageIntent {
     }
 }
 
+const STATUS_LETTER_WIDTH: Rems = rems(1.);
+
+/// The letter, description and color for a file's status, as shown in
+/// `section`. A partially staged file can differ between its two rows, such as
+/// a new file that was modified again after being staged.
+fn status_letter(
+    status: FileStatus,
+    section: Option<Section>,
+) -> (&'static str, &'static str, Color) {
+    let code = match status {
+        FileStatus::Untracked => return ("U", "Untracked", Color::VersionControlAdded),
+        FileStatus::Ignored => return ("I", "Ignored", Color::VersionControlIgnored),
+        FileStatus::Unmerged(_) => return ("!", "Conflict", Color::VersionControlConflict),
+        FileStatus::Tracked(tracked) => match section {
+            Some(Section::Staged) => tracked.index_status,
+            Some(Section::Unstaged) => tracked.worktree_status,
+            _ if tracked.worktree_status == StatusCode::Deleted
+                || tracked.index_status == StatusCode::Unmodified =>
+            {
+                tracked.worktree_status
+            }
+            _ => tracked.index_status,
+        },
+    };
+    match code {
+        StatusCode::Added => ("A", "Added", Color::VersionControlAdded),
+        StatusCode::Deleted => ("D", "Deleted", Color::VersionControlDeleted),
+        StatusCode::Renamed => ("R", "Renamed", Color::VersionControlAdded),
+        StatusCode::Copied => ("C", "Copied", Color::VersionControlAdded),
+        StatusCode::TypeChanged => ("T", "Type Changed", Color::VersionControlModified),
+        // A row can outlive its status briefly while a stage is in progress.
+        StatusCode::Modified | StatusCode::Unmodified => {
+            ("M", "Modified", Color::VersionControlModified)
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiffTarget {
     Uncommitted,
@@ -819,8 +856,8 @@ impl GitHeaderEntry {
             Section::Conflict => "Conflicts",
             Section::Tracked => "Tracked",
             Section::New => "Untracked",
-            Section::Staged => "Staged",
-            Section::Unstaged => "Unstaged",
+            Section::Staged => "Staged Changes",
+            Section::Unstaged => "Changes",
             Section::Branch => "Branch Changes",
         }
     }
@@ -1159,12 +1196,6 @@ impl GitStatusEntry {
             .map(|name| name.to_owned())
             .unwrap_or_else(|| self.repo_path.display(path_style).to_string())
     }
-
-    fn parent_dir(&self, path_style: PathStyle) -> Option<String> {
-        self.repo_path
-            .parent()
-            .map(|parent| parent.display(path_style).to_string())
-    }
 }
 
 struct TruncatedPatch {
@@ -1360,6 +1391,7 @@ pub struct GitPanel {
     _settings_subscription: Subscription,
     git_access: Option<Result<GitAccess, SharedString>>,
     git_access_task: Option<Task<()>>,
+    open_clicked_diff_task: Option<Task<()>>,
     commit_menu_handle: PopoverMenuHandle<ContextMenu>,
     changes_actions_menu_handle: PopoverMenuHandle<ContextMenu>,
     remote_action_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -1766,6 +1798,7 @@ impl GitPanel {
                 _settings_subscription,
                 git_access: None,
                 git_access_task: None,
+                open_clicked_diff_task: None,
                 commit_menu_handle: PopoverMenuHandle::default(),
                 changes_actions_menu_handle: PopoverMenuHandle::default(),
                 remote_action_menu_handle: PopoverMenuHandle::default(),
@@ -3158,7 +3191,7 @@ impl GitPanel {
             (GitPanelClickBehavior::ProjectDiff, false) => GitPanelClickBehavior::ProjectDiff,
             (GitPanelClickBehavior::ProjectDiff, true) => GitPanelClickBehavior::FileDiff,
             (GitPanelClickBehavior::FileDiff, false) => GitPanelClickBehavior::FileDiff,
-            (GitPanelClickBehavior::FileDiff, true) => GitPanelClickBehavior::ProjectDiff,
+            (GitPanelClickBehavior::FileDiff, true) => GitPanelClickBehavior::FileDiff,
             (GitPanelClickBehavior::ViewFile, false) => GitPanelClickBehavior::ViewFile,
             (GitPanelClickBehavior::ViewFile, true) => GitPanelClickBehavior::ProjectDiff,
         };
@@ -3168,11 +3201,64 @@ impl GitPanel {
                 self.list_focus_handle.focus(window, cx);
             }
             GitPanelClickBehavior::FileDiff => {
-                self.open_solo_diff(&Default::default(), window, cx);
+                // A double click delivers both events, so it previews the file
+                // first and then keeps that tab open.
+                let keep_open = secondary || entry_primary_click_action != action;
+                self.open_clicked_file_diff(keep_open, window, cx);
             }
             GitPanelClickBehavior::ViewFile => {
                 self.view_file(&Default::default(), window, cx);
             }
+        }
+    }
+
+    fn open_clicked_file_diff(
+        &mut self,
+        keep_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_branch_mode() {
+            self.open_diff(&menu::Confirm, window, cx);
+            return;
+        }
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let Some(selected_index) = self.selected_entry else {
+            return;
+        };
+        let Some(entry) = self
+            .entries
+            .get(selected_index)
+            .and_then(GitListEntry::status_entry)
+            .cloned()
+        else {
+            return;
+        };
+
+        let mode = if keep_open {
+            SoloDiffOpenMode::Permanent
+        } else {
+            SoloDiffOpenMode::Preview
+        };
+        let open_diff = SoloDiffView::open(
+            entry,
+            repository,
+            Self::diff_base_for_section(self.section_for_entry_index(selected_index)),
+            mode,
+            self.workspace.clone(),
+            window,
+            cx,
+        );
+        let workspace = self.workspace.clone();
+        // Replacing the task cancels a diff that is still loading, so clicking
+        // through files quickly always ends on the last one clicked.
+        self.open_clicked_diff_task = Some(cx.spawn_in(window, async move |_, cx| {
+            open_diff.await.notify_workspace_async_err(workspace, cx);
+        }));
+        if !keep_open {
+            self.list_focus_handle.focus(window, cx);
         }
     }
 
@@ -6244,8 +6330,8 @@ impl GitPanel {
             Section::Conflict | Section::New | Section::Staged | Section::Unstaged => true,
         };
 
-        // Keep Staged/Unstaged headers pinned even when empty (as long as there's
-        // anything to show at all) so the layout stays stable while staging.
+        // Keep the unstaged header pinned even when empty (as long as there's
+        // anything to show at all) so it's clear that everything is staged.
         let has_any_section_entries = section_entries
             .iter()
             .any(|(_, entries)| !entries.is_empty());
@@ -6255,9 +6341,7 @@ impl GitPanel {
                 .map(|(section, entries)| (*section, entries.len())),
         );
         let show_when_empty = |section: Section| {
-            group_by_staging_state
-                && has_any_section_entries
-                && matches!(section, Section::Staged | Section::Unstaged)
+            group_by_staging_state && has_any_section_entries && section == Section::Unstaged
         };
 
         match &mut self.view_mode {
@@ -6804,15 +6888,8 @@ impl GitPanel {
         path_style: PathStyle,
         depth: usize,
     ) -> usize {
-        if tree_view {
-            Self::item_width_estimate(0, entry.display_name(path_style).len(), depth)
-        } else {
-            Self::item_width_estimate(
-                entry.parent_dir(path_style).map(|s| s.len()).unwrap_or(0),
-                entry.display_name(path_style).len(),
-                0,
-            )
-        }
+        let depth = if tree_view { depth } else { 0 };
+        Self::item_width_estimate(entry.display_name(path_style).len(), depth)
     }
 
     fn width_estimate_for_list_entry(
@@ -6832,14 +6909,14 @@ impl GitPanel {
                 status.depth,
             )),
             GitListEntry::Directory(dir) => {
-                Some(Self::item_width_estimate(0, dir.name.len(), dir.depth))
+                Some(Self::item_width_estimate(dir.name.len(), dir.depth))
             }
             GitListEntry::Header(_) | GitListEntry::EmptySection(_) => None,
         }
     }
 
-    fn item_width_estimate(path: usize, file_name: usize, depth: usize) -> usize {
-        path + file_name + depth * 2
+    fn item_width_estimate(file_name: usize, depth: usize) -> usize {
+        file_name + depth * 2
     }
 
     fn render_view_options_menu(&self, id: impl Into<ElementId>) -> impl IntoElement {
@@ -8881,6 +8958,7 @@ impl GitPanel {
         let id: ElementId = ElementId::Name(format!("header_{}", ix).into());
         let checkbox_id: ElementId = ElementId::Name(format!("header_{}_checkbox", ix).into());
         let group_name: SharedString = format!("header_{}", ix).into();
+        let actions_group_name = group_name.clone();
         let section = header.header;
         let weak = cx.weak_entity();
         let checkbox_weak = weak.clone();
@@ -8934,10 +9012,25 @@ impl GitPanel {
                             .size(LabelSize::Small),
                     ),
             )
+            .when(
+                !section_is_empty && stage_intent != StageIntent::Toggle,
+                |this| {
+                    this.child(
+                        self.render_section_header_actions(
+                            ix,
+                            section,
+                            stage_intent,
+                            has_write_access,
+                            cx,
+                        )
+                        .visible_on_hover(actions_group_name),
+                    )
+                },
+            )
             .when(file_count > 0, |this| {
                 this.child(Chip::new(file_count.to_string()).label_color(Color::Muted))
             })
-            .child(if section_is_empty {
+            .child(if section_is_empty || stage_intent != StageIntent::Toggle {
                 gpui::Empty.into_any_element()
             } else {
                 let checkbox = Checkbox::new(checkbox_id, toggle_state)
@@ -8961,18 +9054,11 @@ impl GitPanel {
                             })
                             .ok();
                     });
-                let tooltip_label = if all_conflicts_resolved {
-                    Some("All conflicts marked as resolved")
-                } else {
-                    match stage_intent {
-                        StageIntent::Stage => Some("Stage All"),
-                        StageIntent::Unstage => Some("Unstage All"),
-                        StageIntent::Toggle => None,
-                    }
-                };
-                if let Some(label) = tooltip_label {
+                if all_conflicts_resolved {
                     checkbox
-                        .tooltip(move |_window, cx| Tooltip::simple(label, cx))
+                        .tooltip(|_window, cx| {
+                            Tooltip::simple("All conflicts marked as resolved", cx)
+                        })
                         .into_any_element()
                 } else {
                     checkbox.into_any_element()
@@ -8987,9 +9073,219 @@ impl GitPanel {
             .into_any_element()
     }
 
+    fn render_section_header_actions(
+        &self,
+        ix: usize,
+        section: Section,
+        stage_intent: StageIntent,
+        has_write_access: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (stage_icon, stage_label) = match stage_intent {
+            StageIntent::Unstage => (IconName::Dash, "Unstage All Changes"),
+            StageIntent::Stage | StageIntent::Toggle => (IconName::Plus, "Stage All Changes"),
+        };
+
+        h_flex()
+            .flex_none()
+            .when(section == Section::Unstaged, |this| {
+                this.child(
+                    IconButton::new(("discard-section", ix), IconName::Undo)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .disabled(!has_write_access)
+                        .tooltip(Tooltip::text("Discard All Changes"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.discard_all_unstaged(window, cx);
+                        })),
+                )
+            })
+            .child(
+                IconButton::new(("stage-section", ix), stage_icon)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .disabled(!has_write_access)
+                    .tooltip(Tooltip::text(stage_label))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_staged_for_entry(
+                            &GitListEntry::Header(GitHeaderEntry { header: section }),
+                            stage_intent,
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+    }
+
+    /// Buttons that appear over the end of a row while it is hovered, for rows
+    /// in the "Staged Changes" and "Changes" sections.
+    fn render_row_actions(
+        &self,
+        ix: usize,
+        group_name: SharedString,
+        stage_intent: StageIntent,
+        has_write_access: bool,
+        row_background: Hsla,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let file = self.entries.get(ix).and_then(GitListEntry::status_entry);
+        let is_directory = file.is_none();
+        let can_open_file = file.is_some_and(|entry| !entry.status.is_deleted());
+        let is_trashed = file.is_some_and(|entry| {
+            DiscardTarget::new(entry.clone(), DiscardScope::Unstaged).is_trashed()
+        });
+
+        let discard_label = if is_trashed {
+            "Trash File"
+        } else {
+            "Discard Changes"
+        };
+        let (stage_icon, stage_label) = match (stage_intent, is_directory) {
+            (StageIntent::Unstage, false) => (IconName::Dash, "Unstage Changes"),
+            (StageIntent::Unstage, true) => (IconName::Dash, "Unstage Folder"),
+            (_, false) => (IconName::Plus, "Stage Changes"),
+            (_, true) => (IconName::Plus, "Stage Folder"),
+        };
+
+        h_flex()
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .px_1()
+            .when(
+                GitPanelSettings::get_global(cx).status_style == StatusStyle::Letter,
+                |this| this.right(STATUS_LETTER_WIDTH + rems(0.25)),
+            )
+            .bg(cx.theme().colors().panel_background.blend(row_background))
+            .visible_on_hover(group_name)
+            .when(can_open_file, |this| {
+                this.child(
+                    IconButton::new(("open-file", ix), IconName::File)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .tooltip(Tooltip::text("Open File"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_file_for_row(ix, window, cx);
+                        })),
+                )
+            })
+            .when(stage_intent == StageIntent::Stage, |this| {
+                this.child(
+                    IconButton::new(("discard-row", ix), IconName::Undo)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .disabled(!has_write_access)
+                        .tooltip(Tooltip::text(discard_label))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.discard_row(ix, window, cx);
+                        })),
+                )
+            })
+            .child(
+                IconButton::new(("stage-row", ix), stage_icon)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .disabled(!has_write_access)
+                    .tooltip(move |_window, cx| Tooltip::for_action(stage_label, &ToggleStaged, cx))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.stage_row(ix, event.modifiers().shift, window, cx);
+                    })),
+            )
+    }
+
+    /// The files a row's buttons act on. A marked row acts on every marked row
+    /// in its own section, so staging never touches the opposite section.
+    fn files_for_row_action(&self, ix: usize) -> Vec<GitStatusEntry> {
+        if self.row_is_marked(ix) {
+            let section = self.section_for_entry_index(ix);
+            return self
+                .marked_file_rows()
+                .into_iter()
+                .filter(|(_, row_section)| *row_section == section)
+                .map(|(entry, _)| entry)
+                .collect();
+        }
+        if let Some(descendants) = self.directory_descendants(ix) {
+            return descendants.to_vec();
+        }
+        self.entries
+            .get(ix)
+            .and_then(GitListEntry::status_entry)
+            .cloned()
+            .into_iter()
+            .collect()
+    }
+
+    fn stage_row(
+        &mut self,
+        ix: usize,
+        extend_from_anchor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let intent = self.stage_intent_for_entry_index(ix);
+        if extend_from_anchor {
+            self.stage_bulk(ix, intent != StageIntent::Unstage, cx);
+        } else if self.row_is_marked(ix) {
+            let entries = self.files_for_row_action(ix);
+            self.change_file_stage(intent != StageIntent::Unstage, entries, cx);
+        } else if let Some(entry) = self.entries.get(ix).cloned() {
+            self.toggle_staged_for_entry(&entry, intent, window, cx);
+        }
+    }
+
+    fn discard_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self
+            .files_for_row_action(ix)
+            .into_iter()
+            .map(|entry| DiscardTarget::new(entry, DiscardScope::Unstaged))
+            .collect();
+        self.revert_entries(targets, false, window, cx);
+    }
+
+    fn discard_all_unstaged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.active_repository.as_ref() else {
+            return;
+        };
+        let repository = repository.read(cx);
+        let header = GitHeaderEntry {
+            header: Section::Unstaged,
+        };
+        let targets = self
+            .change_entries
+            .iter()
+            .filter(|entry| header.contains(entry, repository))
+            .map(|entry| DiscardTarget::new(entry.clone(), DiscardScope::Unstaged))
+            .collect();
+        self.revert_entries(targets, false, window, cx);
+    }
+
+    fn open_file_for_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project_path) = self
+            .entries
+            .get(ix)
+            .and_then(GitListEntry::status_entry)
+            .zip(self.active_repository.as_ref())
+            .and_then(|(entry, repository)| {
+                repository
+                    .read(cx)
+                    .repo_path_to_project_path(&entry.repo_path, cx)
+            })
+        else {
+            return;
+        };
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace
+                    .open_path_preview(project_path, None, true, false, true, window, cx)
+                    .detach_and_notify_err(self.workspace.clone(), window, cx);
+            })
+            .log_err();
+    }
+
     fn render_empty_section(&self, section: Section) -> AnyElement {
         let message = match section {
-            Section::Staged => "No staged changes yet",
             Section::Unstaged => "No unstaged changes",
             _ => "No changes",
         };
@@ -9267,7 +9563,6 @@ impl GitPanel {
         let settings = GitPanelSettings::get_global(cx);
         let tree_view = settings.tree_view;
         let path_style = self.project.read(cx).path_style(cx);
-        let git_path_style = ProjectSettings::get_global(cx).git.path_style;
         let display_name = entry.display_name(path_style);
 
         let selected = self.selected_entry == Some(ix);
@@ -9285,7 +9580,11 @@ impl GitPanel {
         let is_deleted = status.is_deleted();
         let is_created = status.is_created();
 
-        let label_color = if status_style == StatusStyle::LabelColor {
+        let (letter, letter_description, letter_color) =
+            status_letter(status, self.section_for_entry_index(ix));
+        let label_color = if status_style == StatusStyle::Letter && is_deleted {
+            Color::Disabled
+        } else if status_style == StatusStyle::LabelColor {
             if has_conflict {
                 Color::VersionControlConflict
             } else if is_created {
@@ -9300,12 +9599,6 @@ impl GitPanel {
             }
         } else {
             Color::Default
-        };
-
-        let path_color = if status.is_deleted() {
-            Color::Disabled
-        } else {
-            Color::Muted
         };
 
         let id: ElementId = ElementId::Name(format!("entry_{}_{}", display_name, ix).into());
@@ -9390,33 +9683,26 @@ impl GitPanel {
                     this.child(icon)
                 }
             })
-            .when(status_style != StatusStyle::LabelColor, |el| {
+            .when(status_style == StatusStyle::Icon, |el| {
                 el.child(git_status_icon(status))
             })
-            .map(|this| {
-                if tree_view {
-                    this.pl(px(depth as f32 * TREE_INDENT)).child(
-                        self.entry_label(display_name, label_color)
-                            .when(status.is_deleted(), Label::strikethrough)
-                            .truncate(),
-                    )
-                } else {
-                    this.child(self.path_formatted(
-                        entry.parent_dir(path_style),
-                        path_color,
-                        display_name,
-                        label_color,
-                        path_style,
-                        git_path_style,
-                        status.is_deleted(),
-                    ))
-                }
-            });
+            .when(tree_view, |this| this.pl(px(depth as f32 * TREE_INDENT)))
+            .child(
+                self.entry_label(display_name, label_color)
+                    .when(is_deleted, Label::strikethrough)
+                    .truncate(),
+            );
+        // Files in different folders can share a name, so keep the path reachable.
+        let full_path: SharedString = entry.repo_path.display(path_style).into_owned().into();
 
         let id_for_diff_stat = id.clone();
+        let row_group: SharedString = format!("entry_row_{}", ix).into();
+        let show_row_actions = show_checkbox && stage_intent != StageIntent::Toggle;
 
         h_flex()
             .id(id)
+            .group(row_group.clone())
+            .relative()
             .h(self.list_item_height())
             .w_full()
             .pl_2p5()
@@ -9432,22 +9718,43 @@ impl GitPanel {
             .active(|s| s.bg(active_bg))
             .child(
                 h_flex()
+                    .id(("entry-name", ix))
                     .min_w_0()
                     .flex_1()
                     .overflow_hidden()
-                    .child(name_row),
+                    .child(name_row)
+                    .tooltip(Tooltip::text(full_path)),
             )
             .when(GitPanelSettings::get_global(cx).diff_stats, |el| {
+                let row_group = row_group.clone();
                 el.when_some(entry.diff_stat, move |this, stat| {
                     let id = format!("diff-stat-{}", id_for_diff_stat);
-                    this.child(ui::DiffStat::new(
-                        id,
-                        stat.added as usize,
-                        stat.deleted as usize,
-                    ))
+                    this.child(
+                        div()
+                            .flex_none()
+                            // Wide counts would stick out from under the row's buttons.
+                            .when(show_row_actions, |this| {
+                                this.group_hover(row_group, |style| style.invisible())
+                            })
+                            .child(ui::DiffStat::new(
+                                id,
+                                stat.added as usize,
+                                stat.deleted as usize,
+                            )),
+                    )
                 })
             })
-            .when(show_checkbox, |this| {
+            .when(show_row_actions, |this| {
+                this.child(self.render_row_actions(
+                    ix,
+                    row_group,
+                    stage_intent,
+                    has_write_access,
+                    hover_bg,
+                    cx,
+                ))
+            })
+            .when(show_checkbox && !show_row_actions, |this| {
                 this.child(
                     div()
                         .id(checkbox_wrapper_id)
@@ -9505,6 +9812,21 @@ impl GitPanel {
                                     }
                                 }),
                         ),
+                )
+            })
+            .when(status_style == StatusStyle::Letter, |this| {
+                this.child(
+                    h_flex()
+                        .id(("status-letter", ix))
+                        .flex_none()
+                        .w(STATUS_LETTER_WIDTH)
+                        .justify_center()
+                        .child(
+                            Label::new(letter)
+                                .size(LabelSize::Small)
+                                .color(letter_color),
+                        )
+                        .tooltip(Tooltip::text(letter_description)),
                 )
             })
             .when_some(dragged_selection, |this, dragged_selection| {
@@ -9658,8 +9980,13 @@ impl GitPanel {
                 indicators
             }))
             .child(self.entry_label(entry.name.clone(), label_color).truncate());
+        let row_group: SharedString = format!("directory_row_{}", ix).into();
+        let show_row_actions = show_checkbox && stage_intent != StageIntent::Toggle;
+
         h_flex()
             .id(id)
+            .group(row_group.clone())
+            .relative()
             .h(self.list_item_height())
             .min_w_0()
             .w_full()
@@ -9676,7 +10003,17 @@ impl GitPanel {
             .hover(|s| s.bg(hover_bg))
             .active(|s| s.bg(active_bg))
             .child(name_row)
-            .when(show_checkbox, |this| {
+            .when(show_row_actions, |this| {
+                this.child(self.render_row_actions(
+                    ix,
+                    row_group,
+                    stage_intent,
+                    has_write_access,
+                    hover_bg,
+                    cx,
+                ))
+            })
+            .when(show_checkbox && !show_row_actions, |this| {
                 this.child(
                     div()
                         .id(checkbox_wrapper_id)
@@ -9743,46 +10080,6 @@ impl GitPanel {
                 }),
             )
             .into_any_element()
-    }
-
-    fn path_formatted(
-        &self,
-        directory: Option<String>,
-        path_color: Color,
-        file_name: String,
-        label_color: Color,
-        path_style: PathStyle,
-        git_path_style: GitPathStyle,
-        strikethrough: bool,
-    ) -> Div {
-        let file_name_first = git_path_style == GitPathStyle::FileNameFirst;
-        let file_path_first = git_path_style == GitPathStyle::FilePathFirst;
-
-        let file_name = format!("{} ", file_name);
-
-        h_flex()
-            .min_w_0()
-            .overflow_hidden()
-            .when(file_path_first, |this| this.flex_row_reverse())
-            .child(
-                div().flex_none().child(
-                    self.entry_label(file_name, label_color)
-                        .when(strikethrough, Label::strikethrough),
-                ),
-            )
-            .when_some(directory, |this, dir| {
-                let path_name = if file_name_first {
-                    dir
-                } else {
-                    format!("{dir}{}", path_style.primary_separator())
-                };
-
-                this.child(
-                    self.entry_label(path_name, path_color)
-                        .truncate_start()
-                        .when(strikethrough, Label::strikethrough),
-                )
-            })
     }
 
     fn has_write_access(&self, cx: &App) -> bool {
@@ -10809,6 +11106,15 @@ mod tests {
             language_model::init(cx);
             editor::init(cx);
             crate::init(cx);
+            // Most tests here cover the grouping by status, which this fork
+            // no longer uses by default.
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let git_panel = settings.git_panel.get_or_insert_default();
+                    git_panel.group_by = Some(GitPanelGroupBy::Status);
+                    git_panel.entry_primary_click_action = Some(GitPanelClickBehavior::ProjectDiff);
+                })
+            });
         });
     }
 
@@ -12460,10 +12766,6 @@ mod tests {
                         ..
                     }),
                     Header(GitHeaderEntry {
-                        header: Section::Staged
-                    }),
-                    EmptySection(Section::Staged),
-                    Header(GitHeaderEntry {
                         header: Section::Unstaged
                     }),
                     EmptySection(Section::Unstaged),
@@ -12493,10 +12795,6 @@ mod tests {
                         status: FileStatus::Unmerged(..),
                         ..
                     }),
-                    Header(GitHeaderEntry {
-                        header: Section::Staged
-                    }),
-                    EmptySection(Section::Staged),
                     Header(GitHeaderEntry {
                         header: Section::Unstaged
                     }),
@@ -18006,6 +18304,207 @@ mod tests {
             worktree_and_index(&fs, "partial.txt").await,
             ("head\n".into(), Some("head\n".into()))
         );
+    }
+
+    #[test]
+    fn test_status_letter_follows_section() {
+        let letter = |status, section| status_letter(status, section).0;
+        let tracked = |index_status, worktree_status| {
+            FileStatus::Tracked(TrackedStatus {
+                index_status,
+                worktree_status,
+            })
+        };
+
+        assert_eq!(letter(FileStatus::Untracked, Some(Section::Unstaged)), "U");
+
+        let added_then_modified = tracked(StatusCode::Added, StatusCode::Modified);
+        assert_eq!(letter(added_then_modified, Some(Section::Staged)), "A");
+        assert_eq!(letter(added_then_modified, Some(Section::Unstaged)), "M");
+        assert_eq!(letter(added_then_modified, Some(Section::New)), "A");
+
+        let modified_then_deleted = tracked(StatusCode::Modified, StatusCode::Deleted);
+        assert_eq!(letter(modified_then_deleted, Some(Section::Staged)), "M");
+        assert_eq!(letter(modified_then_deleted, Some(Section::Unstaged)), "D");
+        assert_eq!(letter(modified_then_deleted, Some(Section::Tracked)), "D");
+    }
+
+    #[gpui::test]
+    async fn test_row_buttons_stage_and_unstage_by_section(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (fs, panel, mut cx) = setup_git_panel_with_index_contents(
+            cx,
+            &[("a.txt", "head\n"), ("b.txt", "head\n")],
+            &[("a.txt", "staged\n"), ("b.txt", "head\n")],
+            json!({
+                ".git": {},
+                "a.txt": "unstaged\n",
+                "b.txt": "unstaged\n",
+            }),
+        )
+        .await;
+
+        // The partially staged file's row under "Staged Changes" unstages it.
+        panel.update_in(&mut cx, |panel, window, cx| {
+            let index = panel
+                .entry_by_path_in_section(&repo_path("a.txt"), Section::Staged)
+                .expect("a.txt should be staged");
+            panel.stage_row(index, false, window, cx);
+        });
+        cx.run_until_parked();
+        await_git_panel_entries(&panel, &mut cx).await;
+        assert_eq!(
+            worktree_and_index(&fs, "a.txt").await,
+            ("unstaged\n".into(), Some("head\n".into()))
+        );
+        panel.read_with(&cx, |panel, _| {
+            assert!(
+                !panel
+                    .entries
+                    .contains(&GitListEntry::Header(GitHeaderEntry {
+                        header: Section::Staged
+                    })),
+                "the staged section should disappear once it is empty"
+            );
+        });
+
+        // A marked row stages every marked row.
+        panel.update_in(&mut cx, |panel, window, cx| {
+            let first = panel
+                .entry_by_path_in_section(&repo_path("a.txt"), Section::Unstaged)
+                .expect("a.txt should be unstaged");
+            let second = panel
+                .entry_by_path_in_section(&repo_path("b.txt"), Section::Unstaged)
+                .expect("b.txt should be unstaged");
+            panel.mark_range(first, second);
+            panel.stage_row(second, false, window, cx);
+        });
+        cx.run_until_parked();
+        await_git_panel_entries(&panel, &mut cx).await;
+        for path in ["a.txt", "b.txt"] {
+            assert_eq!(
+                worktree_and_index(&fs, path).await,
+                ("unstaged\n".into(), Some("unstaged\n".into())),
+                "{path}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_discard_buttons_keep_staged_changes(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (fs, panel, mut cx) = setup_git_panel_with_index_contents(
+            cx,
+            &[("a.txt", "head\n"), ("b.txt", "head\n")],
+            &[("a.txt", "staged\n"), ("b.txt", "head\n")],
+            json!({
+                ".git": {},
+                "a.txt": "unstaged\n",
+                "b.txt": "unstaged\n",
+            }),
+        )
+        .await;
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            let index = panel
+                .entry_by_path_in_section(&repo_path("a.txt"), Section::Unstaged)
+                .expect("a.txt should have unstaged changes");
+            panel.discard_row(index, window, cx);
+        });
+        assert!(cx.has_pending_prompt(), "discarding should ask first");
+        cx.simulate_prompt_answer("Discard Changes");
+        cx.run_until_parked();
+        await_git_panel_entries(&panel, &mut cx).await;
+        assert_eq!(
+            worktree_and_index(&fs, "a.txt").await,
+            ("staged\n".into(), Some("staged\n".into()))
+        );
+        assert_eq!(worktree_and_index(&fs, "b.txt").await.0, "unstaged\n");
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.discard_all_unstaged(window, cx);
+        });
+        cx.simulate_prompt_answer("Discard Changes");
+        cx.run_until_parked();
+        await_git_panel_entries(&panel, &mut cx).await;
+        assert_eq!(worktree_and_index(&fs, "b.txt").await.0, "head\n");
+        assert_eq!(
+            worktree_and_index(&fs, "a.txt").await,
+            ("staged\n".into(), Some("staged\n".into()))
+        );
+    }
+
+    #[gpui::test]
+    async fn test_clicking_files_reuses_one_preview_diff(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .git_panel
+                        .get_or_insert_default()
+                        .entry_primary_click_action = Some(GitPanelClickBehavior::FileDiff);
+                })
+            });
+        });
+        let (_fs, panel, mut cx) = setup_git_panel_with_index_contents(
+            cx,
+            &[("a.txt", "head\n"), ("b.txt", "head\n")],
+            &[("a.txt", "staged\n"), ("b.txt", "head\n")],
+            json!({
+                ".git": {},
+                "a.txt": "unstaged\n",
+                "b.txt": "unstaged\n",
+            }),
+        )
+        .await;
+        let workspace = panel
+            .read_with(&cx, |panel, _| panel.workspace.upgrade())
+            .expect("workspace should be open");
+
+        let click = |path: &str, section, double, cx: &mut VisualTestContext| {
+            panel.update_in(cx, |panel, window, cx| {
+                panel.selected_entry = panel.entry_by_path_in_section(&repo_path(path), section);
+                panel.open_selected_entry_on_click(double, window, cx);
+            });
+        };
+        let open_diffs = |cx: &VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                let preview = workspace.active_pane().read(cx).preview_item_id();
+                workspace
+                    .items_of_type::<SoloDiffView>(cx)
+                    .map(|item| {
+                        (
+                            item.read(cx).tab_content_text(0, cx).to_string(),
+                            preview == Some(item.entity_id()),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        click("a.txt", Section::Staged, false, &mut cx);
+        cx.run_until_parked();
+        let first = open_diffs(&cx);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].1, "a single click should open a preview tab");
+
+        // Only the last of several quick clicks opens.
+        click("a.txt", Section::Unstaged, false, &mut cx);
+        click("b.txt", Section::Unstaged, false, &mut cx);
+        cx.run_until_parked();
+        let second = open_diffs(&cx);
+        assert_eq!(second.len(), 1);
+        assert!(second[0].0.contains("b.txt"), "{second:?}");
+        assert!(second[0].1);
+
+        click("b.txt", Section::Unstaged, true, &mut cx);
+        cx.run_until_parked();
+        assert_eq!(open_diffs(&cx), vec![(second[0].0.clone(), false)]);
+
+        click("a.txt", Section::Unstaged, false, &mut cx);
+        cx.run_until_parked();
+        assert_eq!(open_diffs(&cx).len(), 2);
     }
 
     #[gpui::test]

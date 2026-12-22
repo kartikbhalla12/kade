@@ -3,7 +3,7 @@ use crate::{
     staged_diff::StagedDiffHunkRenderer, unstaged_diff::UnstagedDiffHunkRenderer,
 };
 use anyhow::{Context as _, Result};
-use buffer_diff::DiffHunkSecondaryStatus;
+use buffer_diff::{BufferDiff, BufferDiffEvent, DiffHunkSecondaryStatus};
 use editor::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, DiffStyleControls, Direction, Editor, EditorEvent,
     EditorSettings, SplittableEditor, ToggleSplitDiff,
@@ -67,6 +67,15 @@ pub struct SoloDiffView {
     showing_full_file: bool,
     load_diff_base_task: Option<LoadDiffTask>,
     _settings_subscription: Subscription,
+    _diff_subscription: Subscription,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoloDiffOpenMode {
+    /// Reuse the pane's preview tab and leave focus where it is.
+    Preview,
+    /// Keep the tab open and focus it.
+    Permanent,
 }
 
 impl SoloDiffView {
@@ -78,6 +87,27 @@ impl SoloDiffView {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Entity<Self>>> {
+        Self::open(
+            entry,
+            repository,
+            diff_base,
+            SoloDiffOpenMode::Permanent,
+            workspace,
+            window,
+            cx,
+        )
+    }
+
+    pub fn open(
+        entry: GitStatusEntry,
+        repository: Entity<Repository>,
+        diff_base: DiffBase,
+        mode: SoloDiffOpenMode,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Entity<Self>>> {
+        let focus_item = mode == SoloDiffOpenMode::Permanent;
         let Some(workspace) = workspace.upgrade() else {
             return Task::ready(Err(anyhow::anyhow!("workspace was dropped")));
         };
@@ -92,7 +122,14 @@ impl SoloDiffView {
 
         if let Some(existing) = existing {
             workspace.update(cx, |workspace, cx| {
-                workspace.activate_item(&existing, true, true, window, cx);
+                if mode == SoloDiffOpenMode::Permanent
+                    && let Some(pane) = workspace.pane_for(&existing)
+                {
+                    pane.update(cx, |pane, _| {
+                        pane.unpreview_item_if_preview(existing.entity_id());
+                    });
+                }
+                workspace.activate_item(&existing, true, focus_item, window, cx);
             });
             return Task::ready(Ok(existing));
         }
@@ -133,7 +170,21 @@ impl SoloDiffView {
                     )
                 });
 
-                workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
+                let destination_index = match mode {
+                    SoloDiffOpenMode::Preview => {
+                        workspace.active_pane().clone().update(cx, |pane, cx| {
+                            pane.replace_preview_item_id(view.entity_id(), window, cx)
+                        })
+                    }
+                    SoloDiffOpenMode::Permanent => None,
+                };
+                workspace.add_item_to_active_pane(
+                    Box::new(view.clone()),
+                    destination_index,
+                    focus_item,
+                    window,
+                    cx,
+                );
 
                 view
             })
@@ -238,6 +289,9 @@ impl SoloDiffView {
             editor
         });
 
+        let diff_subscription =
+            Self::update_split_on_base_change(&loaded_diff_buffer.diff, &editor, window, cx);
+
         let mut previous_diff_view_style = EditorSettings::get_global(cx).diff_view_style;
         let settings_subscription =
             cx.observe_global_in::<SettingsStore>(window, move |this, window, cx| {
@@ -264,13 +318,39 @@ impl SoloDiffView {
             showing_full_file,
             load_diff_base_task: None,
             _settings_subscription: settings_subscription,
+            _diff_subscription: diff_subscription,
         }
+    }
+
+    /// Shows a file that is missing from the diff base, such as a new file, in
+    /// a single pane, for as long as it is missing.
+    fn update_split_on_base_change(
+        diff: &Entity<BufferDiff>,
+        editor: &Entity<SplittableEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let update_split = |diff: &Entity<BufferDiff>,
+                            editor: &Entity<SplittableEditor>,
+                            window: &mut Window,
+                            cx: &mut Context<Self>| {
+            let has_base_text = diff.read(cx).base_text_string(cx).is_some();
+            editor.update(cx, |editor, cx| {
+                editor.set_split_allowed(has_base_text, window, cx);
+            });
+        };
+        update_split(diff, editor, window, cx);
+        cx.subscribe_in(diff, window, move |this, diff, event, window, cx| {
+            if matches!(event, BufferDiffEvent::BaseTextChanged) {
+                update_split(diff, &this.editor, window, cx);
+            }
+        })
     }
 
     fn build_multibuffer(
         worktree_buffer: Entity<Buffer>,
         display_buffer: Entity<Buffer>,
-        diff: Entity<buffer_diff::BufferDiff>,
+        diff: Entity<BufferDiff>,
         showing_full_file: bool,
         cx: &mut Context<MultiBuffer>,
     ) -> MultiBuffer {
@@ -292,7 +372,7 @@ impl SoloDiffView {
 
     fn excerpt_ranges(
         buffer: &Entity<Buffer>,
-        diff: &Entity<buffer_diff::BufferDiff>,
+        diff: &Entity<BufferDiff>,
         showing_full_file: bool,
         cx: &App,
     ) -> (Vec<Range<Point>>, u32) {
@@ -308,7 +388,7 @@ impl SoloDiffView {
 
     fn hunk_ranges(
         buffer: &Entity<Buffer>,
-        diff: &Entity<buffer_diff::BufferDiff>,
+        diff: &Entity<BufferDiff>,
         cx: &App,
     ) -> Vec<Range<Point>> {
         let buffer = buffer.read(cx);
@@ -559,6 +639,8 @@ impl SoloDiffView {
             })
         });
 
+        self._diff_subscription =
+            Self::update_split_on_base_change(&loaded_diff_buffer.diff, &self.editor, window, cx);
         self.diff_base = diff_base;
         self.loaded_diff_buffer = loaded_diff_buffer;
 
@@ -1078,6 +1160,75 @@ mod tests {
             editor::init(cx);
             crate::init(cx);
         });
+    }
+
+    #[gpui::test]
+    async fn test_new_file_uses_single_pane_until_it_has_a_base(cx: &mut TestAppContext) {
+        use git::repository::repo_path;
+        use gpui::UpdateGlobal as _;
+        use std::path::Path;
+        use util::path;
+        use workspace::MultiWorkspace;
+
+        init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.diff_view_style = Some(settings::DiffViewStyle::Split);
+                    // The test window is narrow, so ignore its width.
+                    settings.editor.minimum_split_diff_width = Some(0.);
+                })
+            });
+        });
+        let fs = project::FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/project"),
+            serde_json::json!({ ".git": {}, "new.rs": "one\ntwo\n" }),
+        )
+        .await;
+
+        let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("repository should be active")
+        });
+        let entry = GitStatusEntry {
+            repo_path: repo_path("new.rs"),
+            status: git::status::FileStatus::Untracked,
+            staging: StageStatus::Unstaged,
+            diff_stat: None,
+        };
+        let view = cx
+            .update(|window, cx| {
+                SoloDiffView::open_or_focus(
+                    entry,
+                    repository,
+                    DiffBase::Index,
+                    workspace.downgrade(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("new file should open");
+        let is_split = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, cx| view.editor.read(cx).is_split())
+        };
+        cx.run_until_parked();
+        assert!(!is_split(cx), "a new file has no left side to show");
+
+        fs.set_index_for_repo(
+            Path::new(path!("/project/.git")),
+            &[("new.rs", "one\n".into())],
+        );
+        cx.run_until_parked();
+        assert!(is_split(cx), "staging the file gives it a left side");
     }
 
     #[gpui::test]

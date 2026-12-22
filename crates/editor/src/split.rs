@@ -437,6 +437,7 @@ impl RenderOnce for DiffStyleControls {
         let diff_view_style = editor.diff_view_style();
         let is_split_set = diff_view_style == DiffViewStyle::Split;
         let is_split_pending = is_split_set && !editor.is_split();
+        let split_allowed = editor.split_allowed;
         let min_columns = EditorSettings::get_global(cx).minimum_split_diff_width as u32;
 
         let split_icon = if is_split_pending {
@@ -469,7 +470,9 @@ impl RenderOnce for DiffStyleControls {
                     .icon_size(IconSize::Small)
                     .toggle_state(is_split_set)
                     .tooltip(Tooltip::element(move |_, cx| {
-                        let message = if is_split_pending {
+                        let message = if !split_allowed {
+                            SharedString::from("New file, nothing to compare side by side")
+                        } else if is_split_pending {
                             format!("Split when wider than {} columns", min_columns).into()
                         } else {
                             SharedString::from("Split")
@@ -531,6 +534,9 @@ pub struct SplittableEditor {
     /// True when the current width is below the minimum threshold for split
     /// mode, regardless of the current diff view style setting.
     too_narrow_for_split: bool,
+    /// False when there is nothing to show on the left side, such as for a
+    /// file that is not in the base revision.
+    split_allowed: bool,
     last_width: Option<Pixels>,
     _subscriptions: Vec<Subscription>,
 }
@@ -568,6 +574,32 @@ impl SplittableEditor {
 
     pub fn is_split(&self) -> bool {
         self.lhs.is_some()
+    }
+
+    /// Sets whether the split layout may be used. The preferred style is kept,
+    /// so the split comes back once it is allowed again.
+    pub fn set_split_allowed(
+        &mut self,
+        allowed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.split_allowed != allowed {
+            self.split_allowed = allowed;
+            self.update_split(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn update_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let should_split = self.diff_view_style == DiffViewStyle::Split
+            && self.split_allowed
+            && !self.too_narrow_for_split;
+        if should_split {
+            self.split(window, cx);
+        } else if self.is_split() {
+            self.unsplit(window, cx);
+        }
     }
 
     pub fn set_diff_hunk_renderer(
@@ -674,12 +706,10 @@ impl SplittableEditor {
                             .ok();
                     })
                     .ok();
-                if style == DiffViewStyle::Split {
-                    this.update(cx, |this, cx| {
-                        this.split(window, cx);
-                    })
-                    .ok();
-                }
+                this.update(cx, |this, cx| {
+                    this.update_split(window, cx);
+                })
+                .ok();
             }
         });
         let split_state = cx.new(|cx| SplitEditorState::new(cx));
@@ -692,6 +722,7 @@ impl SplittableEditor {
             split_state,
             searched_side: None,
             too_narrow_for_split: false,
+            split_allowed: true,
             last_width: None,
             _subscriptions: subscriptions,
         }
@@ -1015,20 +1046,11 @@ impl SplittableEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.diff_view_style {
-            DiffViewStyle::Unified => {
-                self.diff_view_style = DiffViewStyle::Split;
-                if !self.too_narrow_for_split {
-                    self.split(window, cx);
-                }
-            }
-            DiffViewStyle::Split => {
-                self.diff_view_style = DiffViewStyle::Unified;
-                if self.is_split() {
-                    self.unsplit(window, cx);
-                }
-            }
-        }
+        self.diff_view_style = match self.diff_view_style {
+            DiffViewStyle::Unified => DiffViewStyle::Split,
+            DiffViewStyle::Split => DiffViewStyle::Unified,
+        };
+        self.update_split(window, cx);
     }
 
     fn intercept_toggle_breakpoint(
@@ -1387,7 +1409,10 @@ impl SplittableEditor {
     }
 
     fn width_changed(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) {
-        self.last_width = Some(width);
+        if self.last_width.replace(width).is_none() {
+            // The first frame was drawn hidden, see `render`.
+            cx.notify();
+        }
 
         let min_ems = EditorSettings::get_global(cx).minimum_split_diff_width;
 
@@ -1399,20 +1424,9 @@ impl SplittableEditor {
             .em_advance(font_id, font_size)
             .unwrap_or(font_size);
         let min_width = em_advance * min_ems;
-        let is_split = self.lhs.is_some();
 
         self.too_narrow_for_split = min_ems > 0.0 && width < min_width;
-
-        match self.diff_view_style {
-            DiffViewStyle::Unified => {}
-            DiffViewStyle::Split => {
-                if self.too_narrow_for_split && is_split {
-                    self.unsplit(window, cx);
-                } else if !self.too_narrow_for_split && !is_split {
-                    self.split(window, cx);
-                }
-            }
-        }
+        self.update_split(window, cx);
     }
 
     pub fn remove_excerpts_for_buffer(
@@ -2287,9 +2301,13 @@ impl Render for SplittableEditor {
 
         let this = cx.entity().downgrade();
         let last_width = self.last_width;
+        // Whether the split fits is only known once the width has been
+        // measured. Hide the first frame rather than flash the wrong layout.
+        let is_layout_pending = is_split && last_width.is_none();
 
         div()
             .id("splittable-editor")
+            .when(is_layout_pending, |this| this.opacity(0.))
             .on_action(cx.listener(Self::toggle_split))
             .on_action(cx.listener(Self::activate_pane_left))
             .on_action(cx.listener(Self::activate_pane_right))

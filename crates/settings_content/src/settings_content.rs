@@ -911,12 +911,12 @@ pub struct GitPanelSettingsContent {
     pub default_width: Option<PixelSetting>,
     /// How entry statuses are displayed.
     ///
-    /// Default: icon
+    /// Default: letter
     pub status_style: Option<StatusStyle>,
 
     /// Whether to show file icons in the git panel.
     ///
-    /// Default: false
+    /// Default: true
     pub file_icons: Option<bool>,
 
     /// What to show for directories in the git panel.
@@ -942,7 +942,7 @@ pub struct GitPanelSettingsContent {
 
     /// How to group entries in the git panel.
     ///
-    /// Default: status
+    /// Default: staging
     pub group_by: Option<GitPanelGroupBy>,
 
     /// Whether to collapse untracked files in the diff panel.
@@ -962,7 +962,7 @@ pub struct GitPanelSettingsContent {
 
     /// Whether to show a badge on the git panel icon with the count of uncommitted changes.
     ///
-    /// Default: false
+    /// Default: true
     pub show_count_badge: Option<bool>,
 
     /// Whether the git panel should open on startup.
@@ -978,7 +978,7 @@ pub struct GitPanelSettingsContent {
 
     /// Default action when clicking a changed file in the Git panel.
     ///
-    /// Default: project_diff
+    /// Default: file_diff
     pub entry_primary_click_action: Option<GitPanelClickBehavior>,
 
     /// Whether the commit message editor is shown in the Git panel by default.
@@ -1106,6 +1106,8 @@ pub enum StatusStyle {
     #[default]
     Icon,
     LabelColor,
+    /// A letter at the end of the row, such as M for modified or U for untracked.
+    Letter,
 }
 
 #[with_fallible_options]
