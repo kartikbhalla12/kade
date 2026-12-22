@@ -14,7 +14,11 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_HEIGHT: Pixels = px(280.0);
 const ROW_HEIGHT: Rems = rems(1.5);
-const INDENT: Rems = rems(0.875);
+const INDENT: Rems = rems(1.);
+// The guide under a commit lines up with its chevron, and the guides under
+// folders with their icons, one indent further each.
+const GUIDE_LEFT_OFFSET: Rems = rems(1.);
+const FILES_LEFT_PADDING: Rems = rems(1.5625);
 // Git's well-known empty tree, which the first commit is compared with.
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
@@ -24,6 +28,7 @@ const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b
 pub(crate) struct CommitsSectionState {
     pub(crate) expanded: bool,
     height: f32,
+    files_view: ChangedFilesViewMode,
 }
 
 impl Default for CommitsSectionState {
@@ -31,6 +36,7 @@ impl Default for CommitsSectionState {
         Self {
             expanded: false,
             height: DEFAULT_HEIGHT.into(),
+            files_view: ChangedFilesViewMode::default(),
         }
     }
 }
@@ -67,7 +73,21 @@ enum Row {
         sha: Oid,
         file: ChangedFileEntry,
         depth: usize,
+        /// Shown in the list view when another file in the commit has the same
+        /// name.
+        folder: Option<SharedString>,
     },
+}
+
+impl Row {
+    fn depth(&self) -> usize {
+        match self {
+            Row::Upstream | Row::Compare | Row::Commit(_) => 0,
+            Row::Message { .. } => 1,
+            Row::Directory { directory, .. } => directory.depth + 1,
+            Row::File { depth, .. } => depth + 1,
+        }
+    }
 }
 
 /// The current branch's commits, each of which expands to the files it changed.
@@ -244,6 +264,27 @@ impl CommitsSection {
                 Some(CommitFiles::Loaded(files)) if files.is_empty() => rows.push(Row::Message {
                     text: "No changed files",
                 }),
+                Some(CommitFiles::Loaded(files)) if !self.state.files_view.is_tree() => {
+                    let mut name_counts = HashMap::<SharedString, usize>::default();
+                    for file in files {
+                        *name_counts.entry(file.file_name.clone()).or_default() += 1;
+                    }
+                    let mut files = files.clone();
+                    files.sort_by(|a, b| a.repo_path.cmp(&b.repo_path));
+                    rows.extend(files.into_iter().map(|file| {
+                        let is_ambiguous = name_counts
+                            .get(&file.file_name)
+                            .is_some_and(|count| *count > 1);
+                        let folder = (is_ambiguous && !file.dir_path.is_empty())
+                            .then(|| file.dir_path.clone());
+                        Row::File {
+                            sha,
+                            file,
+                            depth: 0,
+                            folder,
+                        }
+                    }));
+                }
                 Some(CommitFiles::Loaded(files)) => {
                     let expanded_dirs = self.expanded_dirs.get(&sha).unwrap_or(&no_toggled_dirs);
                     rows.extend(
@@ -257,6 +298,7 @@ impl CommitsSection {
                                     sha,
                                     file: file.entry,
                                     depth: file.depth,
+                                    folder: None,
                                 },
                             }),
                     );
@@ -271,6 +313,12 @@ impl CommitsSection {
         self.state.expanded = !self.state.expanded;
         cx.emit(CommitsSectionEvent::StateChanged);
         cx.notify();
+    }
+
+    fn toggle_files_view(&mut self, cx: &mut Context<Self>) {
+        self.state.files_view = self.state.files_view.toggled();
+        self.rebuild_rows(cx);
+        cx.emit(CommitsSectionEvent::StateChanged);
     }
 
     fn collapse_all(&mut self, cx: &mut Context<Self>) {
@@ -493,6 +541,21 @@ impl CommitsSection {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(cx))),
             )
+            .when(expanded, |this| {
+                let is_tree = self.state.files_view.is_tree();
+                this.child(
+                    IconButton::new("commits-section-files-view", IconName::ListTree)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .toggle_state(is_tree)
+                        .tooltip(Tooltip::text(if is_tree {
+                            "View Files as List"
+                        } else {
+                            "View Files as Tree"
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_files_view(cx))),
+                )
+            })
             .when(expanded && !self.expanded_commits.is_empty(), |this| {
                 this.child(
                     IconButton::new("commits-section-collapse", IconName::ListCollapse)
@@ -562,7 +625,7 @@ impl CommitsSection {
                     }
                     Row::Message { text } => h_flex()
                         .h(ROW_HEIGHT)
-                        .pl(rems(2.5))
+                        .pl(FILES_LEFT_PADDING)
                         .child(
                             Label::new(*text)
                                 .size(LabelSize::Small)
@@ -572,9 +635,12 @@ impl CommitsSection {
                     Row::Directory { sha, directory } => {
                         self.render_directory(row_index, *sha, directory, cx)
                     }
-                    Row::File { sha, file, depth } => {
-                        self.render_file(row_index, *sha, file, *depth, cx)
-                    }
+                    Row::File {
+                        sha,
+                        file,
+                        depth,
+                        folder,
+                    } => self.render_file(row_index, *sha, file, *depth, folder.clone(), cx),
                 })
             })
             .collect()
@@ -873,7 +939,7 @@ impl CommitsSection {
                 })
             });
         self.row(("commits-section-directory", row_index), false, cx)
-            .pl(rems(2.) + INDENT * directory.depth as f32)
+            .pl(FILES_LEFT_PADDING + INDENT * directory.depth as f32)
             .child(icon.size(IconSize::Small).color(Color::Muted))
             .child(
                 div().min_w_0().child(
@@ -895,6 +961,7 @@ impl CommitsSection {
         sha: Oid,
         file: &ChangedFileEntry,
         depth: usize,
+        folder: Option<SharedString>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let (letter, _, color) = status_letter(file.status, None);
@@ -909,17 +976,30 @@ impl CommitsSection {
             .map(Icon::from_path)
             .unwrap_or_else(|| Icon::new(IconName::File));
         self.row(("commits-section-file", row_index), is_selected, cx)
-            .pl(rems(2.) + INDENT * depth as f32)
+            .pl(FILES_LEFT_PADDING + INDENT * depth as f32)
             .child(icon.size(IconSize::Small).color(Color::Muted))
             .child(
-                div().flex_1().min_w_0().child(
-                    Label::new(file.file_name.clone())
-                        .size(LabelSize::Small)
-                        .when(file.status.is_deleted(), |label| {
-                            label.strikethrough().color(Color::Disabled)
-                        })
-                        .truncate(),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1p5()
+                    .overflow_hidden()
+                    .child(
+                        Label::new(file.file_name.clone())
+                            .size(LabelSize::Small)
+                            .when(file.status.is_deleted(), |label| {
+                                label.strikethrough().color(Color::Disabled)
+                            })
+                            .truncate(),
+                    )
+                    .when_some(folder, |this, folder| {
+                        this.child(
+                            Label::new(folder)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .truncate_start(),
+                        )
+                    }),
             )
             .child(Label::new(letter).size(LabelSize::Small).color(color))
             .tooltip(Tooltip::text(path.as_unix_str().to_string()))
@@ -962,6 +1042,21 @@ impl CommitsSection {
                     cx.processor(Self::render_rows),
                 )
                 .size_full()
+                .with_decoration(
+                    ui::indent_guides(
+                        INDENT.to_pixels(window.rem_size()),
+                        IndentGuideColors::panel(cx),
+                    )
+                    .with_left_offset(GUIDE_LEFT_OFFSET.to_pixels(window.rem_size()))
+                    .with_compute_indents_fn(
+                        cx.entity(),
+                        |this, range, _, _| {
+                            range
+                                .map(|index| this.rows.get(index).map_or(0, Row::depth))
+                                .collect()
+                        },
+                    ),
+                )
                 .track_scroll(&self.scroll_handle),
             )
             .vertical_scrollbar_for(&self.scroll_handle, window, cx)
@@ -1069,13 +1164,20 @@ mod tests {
                 Row::Commit(index) => format!("commit {index}"),
                 Row::Message { text } => text.to_string(),
                 Row::Directory { directory, .. } => format!("{}/", directory.name),
-                Row::File { file, depth, .. } => {
-                    format!(
-                        "{depth} {} {}",
-                        file.file_name,
-                        status_letter(file.status, None).0
-                    )
-                }
+                Row::File {
+                    file,
+                    depth,
+                    folder,
+                    ..
+                } => format!(
+                    "{depth} {} {}{}",
+                    file.file_name,
+                    status_letter(file.status, None).0,
+                    folder
+                        .as_ref()
+                        .map(|folder| format!(" in {folder}"))
+                        .unwrap_or_default()
+                ),
             })
             .collect()
     }
@@ -1116,6 +1218,7 @@ mod tests {
             &[
                 ("src/changed.rs", "old".into()),
                 ("removed.rs", "old".into()),
+                ("src/removed.rs", "old".into()),
             ],
         );
         fs.set_head_for_repo(
@@ -1177,6 +1280,7 @@ mod tests {
                     "commit 1".into(),
                     "src/".into(),
                     "1 changed.rs M".into(),
+                    "1 removed.rs D".into(),
                     "0 added.rs A".into(),
                     "0 removed.rs D".into(),
                 ]),
@@ -1190,6 +1294,20 @@ mod tests {
                 cx,
             );
             assert!(!describe(section).contains(&"1 changed.rs M".to_string()));
+
+            // The list names the folder only for files that share a name.
+            section.toggle_files_view(cx);
+            assert!(
+                describe(section).ends_with(&[
+                    "commit 1".into(),
+                    "0 added.rs A".into(),
+                    "0 removed.rs D".into(),
+                    "0 changed.rs M".into(),
+                    "0 removed.rs D in src".into(),
+                ]),
+                "{:?}",
+                describe(section)
+            );
 
             section.collapse_all(cx);
             assert_eq!(
