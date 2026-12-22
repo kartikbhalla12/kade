@@ -1,4 +1,5 @@
 use super::*;
+use crate::issue_links::linked_subject;
 use gpui::UniformListDecoration;
 use serde::{Deserialize, Serialize};
 use ui::{ContextMenuEntry, PopoverMenu, TintColor};
@@ -559,12 +560,13 @@ impl GraphSection {
                     .flex_1()
                     .gap_1p5()
                     .overflow_hidden()
-                    .child(
-                        Label::new(subject)
-                            .size(LabelSize::Small)
-                            .when(is_head, |label| label.weight(gpui::FontWeight::BOLD))
-                            .truncate(),
-                    )
+                    .child(linked_subject(
+                        ("graph-section-issue", index),
+                        subject,
+                        LabelSize::Small,
+                        is_head,
+                        cx,
+                    ))
                     .when(!author.is_empty(), |this| {
                         this.child(
                             div().flex_none().child(

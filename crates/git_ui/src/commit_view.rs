@@ -366,7 +366,7 @@ impl CommitView {
 
         let message = cx.new(|cx| {
             Markdown::new(
-                commit.message.clone(),
+                crate::issue_links::link_issues_in_markdown(commit.message.clone(), cx),
                 Some(language_registry.clone()),
                 None,
                 cx,
@@ -1544,7 +1544,7 @@ impl Item for CommitView {
             let language_registry = project.read(cx).languages().clone();
             let message = cx.new(|cx| {
                 Markdown::new(
-                    self.commit.message.clone(),
+                    crate::issue_links::link_issues_in_markdown(self.commit.message.clone(), cx),
                     Some(language_registry),
                     None,
                     cx,

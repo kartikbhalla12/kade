@@ -3182,6 +3182,7 @@ These settings belong inside the `git` object.
 
 | Setting                      | Default             | Description                                                            |
 | ---------------------------- | ------------------- | ---------------------------------------------------------------------- |
+| `jira_url`                   | `null`              | Jira site that issue keys in commit messages link to.                  |
 | `disable_git`                | `false`             | Disable all Git integration, overriding the individual switches.       |
 | `enable_status`              | `true`              | Enable Git status tracking.                                            |
 | `enable_diff`                | `true`              | Enable Git diff display.                                               |

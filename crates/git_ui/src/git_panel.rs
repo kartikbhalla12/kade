@@ -13,6 +13,7 @@ use crate::commit_tooltip::{CommitAvatar, CommitTooltip};
 use crate::commit_view::CommitView;
 use crate::git_graph::{GraphSection, GraphSectionEvent, GraphSectionState};
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
+use crate::issue_links::linked_subject;
 use crate::project_diff::{Diff, ProjectDiff};
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::solo_diff_view::{SoloDiffOpenMode, SoloDiffView};
@@ -8419,7 +8420,13 @@ impl GitPanel {
                                                 .gap_1()
                                                 .w_full()
                                                 .min_w_0()
-                                                .child(Label::new(subject).truncate())
+                                                .child(linked_subject(
+                                                    ("history-issue", index),
+                                                    subject,
+                                                    LabelSize::Default,
+                                                    false,
+                                                    cx,
+                                                ))
                                                 .children((!tag_names.is_empty()).then(|| {
                                                     let hidden_tag_count = tag_names
                                                         .len()

@@ -7531,7 +7531,7 @@ fn terminal_page() -> SettingsPage {
 }
 
 fn version_control_page() -> SettingsPage {
-    fn git_integration_section() -> [SettingsPageItem; 4] {
+    fn git_integration_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Git Integration"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -7543,6 +7543,28 @@ fn version_control_page() -> SettingsPage {
                     pick: |content| content.git.as_ref()?.date_format.as_ref(),
                     write: |content, value, _| {
                         content.git.get_or_insert_default().date_format = value
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Jira URL",
+                description: "The address of your Jira site. Issue keys in commit messages open the issue there.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("git.jira_url"),
+                    pick: |content| {
+                        content
+                            .git
+                            .as_ref()?
+                            .jira_url
+                            .as_ref()
+                            .or(DEFAULT_EMPTY_STRING)
+                    },
+                    write: |content, value, _| {
+                        content.git.get_or_insert_default().jira_url =
+                            value.filter(|url| !url.is_empty())
                     },
                 }),
                 metadata: None,

@@ -8,6 +8,7 @@ use crate::{
     commit_view::{CommitView, CommitViewOptions},
     git_status_icon,
     git_timestamp::format_git_timestamp,
+    issue_links::link_issues_in_markdown,
 };
 use collections::{BTreeMap, HashMap, IndexSet};
 use editor::Editor;
@@ -2846,7 +2847,10 @@ impl GitGraph {
             .log_err();
         self.selected_commit_message = Some(DetailPanelCommitMessage {
             sha,
-            message: cx.new(|cx| Markdown::new(message, languages, None, cx)),
+            message: cx.new(|cx| {
+                let message = link_issues_in_markdown(message, cx);
+                Markdown::new(message, languages, None, cx)
+            }),
             scroll_handle: ScrollHandle::new(),
         });
         self._selected_commit_message_task = None;

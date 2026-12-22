@@ -57,6 +57,9 @@ Its header has go to current commit, fetch, pull, push and open full graph. A cl
 commit's changes and a double click keeps the tab. It reuses the full graph's lane code. Not done:
 the base a branch was really created from (such as a release branch), and keyboard navigation.
 
+Jira keys in commit messages open the issue (`issue_links.rs`), using the `git.jira_url` setting.
+The user's address belongs in their own settings file, never in the repo.
+
 Slice 3, from the user's screenshot: a missing-upstream warning, "Compare <branch> with <base>",
 then commits with avatars. Each expands to a tree of its changed files, and a file opens its diff in
 that commit. Hover buttons: open changes, compare, copy SHA, open on GitHub.

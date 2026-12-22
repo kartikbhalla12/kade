@@ -637,6 +637,11 @@ pub struct GitSettings {
     /// Default: locale
     #[schemars(extend("examples" = ["locale", "iso", "%Y-%m-%d %H:%M", "%b %d, %Y"]))]
     pub date_format: Option<String>,
+    /// The address of your Jira site, such as "https://example.atlassian.net".
+    /// When set, issue keys such as ABC-123 in commit messages open the issue.
+    ///
+    /// Default: null
+    pub jira_url: Option<String>,
     /// Whether or not to enable git integration.
     ///
     /// Default: true

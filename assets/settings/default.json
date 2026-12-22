@@ -1851,6 +1851,9 @@
     // Format for absolute Git dates: "locale", "iso", or a strftime format
     // such as "%Y-%m-%d %H:%M". Tooltips and commit views always show absolute dates.
     "date_format": "locale",
+    // The address of your Jira site, such as "https://example.atlassian.net".
+    // When set, issue keys such as ABC-123 in commit messages open the issue.
+    "jira_url": null,
     // Global switch to enable or disable all git integration features.
     // If set to true, disables all git integration features.
     // If set to false, individual git integration features below will be independently enabled or disabled.
