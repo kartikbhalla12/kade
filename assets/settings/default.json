@@ -2061,6 +2061,16 @@
     "mercury": {
       "prediction_debounce": 0,
     },
+    // Completions through a Claude login. The accounts are the `agent_servers`
+    // that set `CLAUDE_CONFIG_DIR`, and each project asks which one to use.
+    "claude": {
+      "model": "claude-sonnet-5-6",
+      // When to request completions:
+      //   - "automatic": when typing pauses.
+      //   - "manual": only with `editor::ShowEditPrediction`.
+      "trigger": "automatic",
+      "prediction_debounce": 300,
+    },
     // Controls whether Zed may collect training data when using Zed's Edit Predictions.
     // Data is only captured when the project is detected as open source.
     // Possible values:

@@ -1,4 +1,5 @@
 use anyhow::Result;
+use claude_completion::{ClaudeAccount, ClaudeCompletionStore};
 use client::{Client, UserStore, zed_urls};
 use cloud_llm_client::UsageLimit;
 use copilot::Status;
@@ -18,7 +19,8 @@ use indoc::indoc;
 use language::{
     EditPredictionsMode, File, Language,
     language_settings::{
-        AllLanguageSettings, EditPredictionProvider, LanguageSettings, all_language_settings,
+        AllLanguageSettings, ClaudeCompletionTrigger, EditPredictionProvider, LanguageSettings,
+        all_language_settings,
     },
 };
 use project::{DisableAiSettings, Project};
@@ -255,6 +257,56 @@ impl Render for EditPredictionButton {
                                     "Edit Prediction",
                                     Some(&ToggleMenu),
                                     tooltip_meta,
+                                    cx,
+                                )
+                            },
+                        )
+                        .with_handle(self.popover_menu_handle.clone()),
+                )
+            }
+            EditPredictionProvider::Claude => {
+                let enabled = self.editor_enabled.unwrap_or(true);
+                let (problem, tooltip_meta) = match self.claude_account(cx) {
+                    Some((store, account)) => {
+                        let summary = store.read(cx).usage_summary(&account);
+                        let is_paused = summary.paused.is_some();
+                        let status = summary.paused.unwrap_or_else(|| account.name.clone());
+                        (is_paused, status)
+                    }
+                    None => (true, "Choose a Claude account for this project".into()),
+                };
+                let this = cx.weak_entity();
+                let indicator = if problem {
+                    Some(Color::Error)
+                } else if !enabled {
+                    Some(Color::Ignored)
+                } else {
+                    None
+                };
+
+                div().child(
+                    PopoverMenu::new("claude")
+                        .menu(move |window, cx| {
+                            this.update(cx, |this, cx| this.build_claude_context_menu(window, cx))
+                                .ok()
+                        })
+                        .anchor(Anchor::BottomRight)
+                        .trigger_with_tooltip(
+                            IconButton::new("claude-icon", IconName::AiClaude)
+                                .shape(IconButtonShape::Square)
+                                .tab_index(0isize)
+                                .aria_label("Edit Prediction")
+                                .when_some(indicator, |this, color| {
+                                    this.indicator(Indicator::dot().color(color))
+                                        .indicator_border_color(Some(
+                                            cx.theme().colors().status_bar_background,
+                                        ))
+                                }),
+                            move |_window, cx| {
+                                Tooltip::with_meta(
+                                    "Edit Prediction",
+                                    Some(&ToggleMenu),
+                                    tooltip_meta.clone(),
                                     cx,
                                 )
                             },
@@ -588,6 +640,9 @@ impl EditPredictionButton {
             .detach();
 
         cx.observe(&user_store, |_, _, cx| cx.notify()).detach();
+        if let Some(store) = ClaudeCompletionStore::try_global(cx) {
+            cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        }
 
         load_provider_credentials(cx);
         for key_state in [
@@ -1132,6 +1187,100 @@ impl EditPredictionButton {
         })
     }
 
+    fn claude_account(&self, cx: &App) -> Option<(Entity<ClaudeCompletionStore>, ClaudeAccount)> {
+        let store = ClaudeCompletionStore::try_global(cx)?;
+        let account = store
+            .read(cx)
+            .account_for_project(&self.project.upgrade()?, cx)?;
+        Some((store, account))
+    }
+
+    fn build_claude_context_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextMenu> {
+        ContextMenu::build(window, cx, |mut menu, window, cx| {
+            let current = self.claude_account(cx);
+
+            menu = menu.header("Claude Account for This Project");
+            let accounts = ClaudeAccount::all(cx);
+            if accounts.is_empty() {
+                menu = menu.label("Add an agent server that sets CLAUDE_CONFIG_DIR");
+            }
+            for account in accounts {
+                let is_current = current
+                    .as_ref()
+                    .is_some_and(|(_, current)| *current == account);
+                let project = self.project.clone();
+                let name = account.name;
+                menu = menu.toggleable_entry(
+                    name.clone(),
+                    is_current,
+                    IconPosition::Start,
+                    None,
+                    move |_, cx| {
+                        if let Some(project) = project.upgrade() {
+                            claude_completion::choose_account(&project, name.clone(), cx);
+                        }
+                    },
+                );
+            }
+
+            if let Some((store, account)) = current {
+                let summary = store.read(cx).usage_summary(&account);
+                menu = menu.separator().header("Usage").label(format!(
+                    "{} completions requested today",
+                    summary.requests_today
+                ));
+                if let Some(percent) = summary.five_hour_percent {
+                    menu = menu.label(format!("{percent}% of the 5-hour limit used"));
+                }
+                if let Some(percent) = summary.weekly_percent {
+                    menu = menu.label(format!("{percent}% of the weekly limit used"));
+                }
+                if let Some(paused) = summary.paused {
+                    menu = menu.label(paused);
+                }
+            }
+
+            menu = menu.separator().header("Request Completions");
+            let current_trigger = all_language_settings(None, cx)
+                .edit_predictions
+                .claude
+                .trigger;
+            for (label, trigger) in [
+                ("When Typing Pauses", ClaudeCompletionTrigger::Automatic),
+                ("Only on Shortcut", ClaudeCompletionTrigger::Manual),
+            ] {
+                let fs = self.fs.clone();
+                let action = (trigger == ClaudeCompletionTrigger::Manual)
+                    .then(|| ShowEditPrediction.boxed_clone());
+                menu = menu.toggleable_entry(
+                    label,
+                    trigger == current_trigger,
+                    IconPosition::Start,
+                    action,
+                    move |_, cx| {
+                        update_settings_file(fs.clone(), cx, move |settings, _| {
+                            settings
+                                .project
+                                .all_languages
+                                .edit_predictions
+                                .get_or_insert_default()
+                                .claude
+                                .get_or_insert_default()
+                                .trigger = Some(trigger);
+                        });
+                    },
+                );
+            }
+
+            let menu = self.build_language_settings_menu(menu.separator(), window, cx);
+            self.add_provider_switching_section(menu, EditPredictionProvider::Claude, cx)
+        })
+    }
+
     fn build_codestral_context_menu(
         &self,
         window: &mut Window,
@@ -1584,6 +1733,10 @@ pub fn get_available_providers(cx: &mut App) -> Vec<EditPredictionProvider> {
     let mut providers = Vec::new();
 
     providers.push(EditPredictionProvider::Zed);
+
+    if !ClaudeAccount::all(cx).is_empty() {
+        providers.push(EditPredictionProvider::Claude);
+    }
 
     let app_state = workspace::AppState::global(cx);
     if copilot::GlobalCopilotAuth::try_get_or_init(app_state, cx)

@@ -99,6 +99,7 @@ pub enum EditPredictionProvider {
     Ollama,
     OpenAiCompatibleApi,
     Mercury,
+    Claude,
 }
 
 impl EditPredictionProvider {
@@ -108,6 +109,7 @@ impl EditPredictionProvider {
             EditPredictionProvider::Copilot => Some("GitHub Copilot"),
             EditPredictionProvider::Codestral => Some("Codestral"),
             EditPredictionProvider::Mercury => Some("Mercury"),
+            EditPredictionProvider::Claude => Some("Claude"),
             EditPredictionProvider::None => None,
             EditPredictionProvider::Ollama => Some("Ollama"),
             EditPredictionProvider::OpenAiCompatibleApi => Some("OpenAI-Compatible API"),
@@ -163,6 +165,8 @@ pub struct EditPredictionSettingsContent {
     pub zed: Option<ZedEditPredictionSettingsContent>,
     /// Settings specific to the Mercury Edit Predictions provider.
     pub mercury: Option<MercuryEditPredictionSettingsContent>,
+    /// Settings specific to completions through a Claude login.
+    pub claude: Option<ClaudeEditPredictionSettingsContent>,
     /// Controls whether Zed may collect training data when using Zed's Edit Predictions.
     /// Data is only ever captured for files in projects that are detected as open source.
     ///
@@ -303,6 +307,37 @@ pub struct MercuryEditPredictionSettingsContent {
     ///
     /// Default: 0
     pub prediction_debounce: Option<DelayMs>,
+}
+
+/// Settings specific to completions through a Claude login.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
+pub struct ClaudeEditPredictionSettingsContent {
+    /// Model to use for completions.
+    ///
+    /// Default: "claude-sonnet-5-6"
+    pub model: Option<String>,
+    /// When to request completions.
+    ///
+    /// Default: automatic
+    pub trigger: Option<ClaudeCompletionTrigger>,
+    /// The debounce delay in milliseconds before automatically requesting a prediction
+    /// after typing stops. Set to 0 to request predictions immediately.
+    ///
+    /// Default: 300
+    pub prediction_debounce: Option<DelayMs>,
+}
+
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeCompletionTrigger {
+    /// Request completions when typing pauses.
+    #[default]
+    Automatic,
+    /// Only request completions with `editor::ShowEditPrediction`.
+    Manual,
 }
 
 /// Ollama model name for edit predictions.

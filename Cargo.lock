@@ -475,6 +475,7 @@ dependencies = [
  "base64 0.22.1",
  "buffer_diff",
  "chrono",
+ "claude_completion",
  "client",
  "clock",
  "cloud_api_types",
@@ -2831,6 +2832,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1d728cc89cf3aee9ff92b05e62b19ee65a02b5702cff7d5a377e32c6ae29d8d"
 
 [[package]]
+name = "claude_completion"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-pipe",
+ "chrono",
+ "collections",
+ "db",
+ "edit_prediction_types",
+ "futures 0.3.34",
+ "gpui",
+ "icons",
+ "language",
+ "log",
+ "paths",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "text",
+ "ui",
+ "util",
+ "which",
+ "workspace",
+]
+
+[[package]]
 name = "cli"
 version = "0.1.0"
 dependencies = [
@@ -4997,6 +5025,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "buffer_diff",
+ "claude_completion",
  "client",
  "cloud_llm_client",
  "codestral",
@@ -21712,6 +21741,7 @@ dependencies = [
  "call_hierarchy",
  "chrono",
  "clap",
+ "claude_completion",
  "cli",
  "client",
  "clock",

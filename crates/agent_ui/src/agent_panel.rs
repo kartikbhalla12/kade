@@ -15,6 +15,7 @@ use agent::{ContextServerRegistry, SharedThread, ThreadStore};
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_servers::AgentServer;
 use agent_settings::UserAgentsMd;
+use claude_completion::{AccountChosen, ClaudeCompletionStore};
 use collections::HashSet;
 use db::kvp::{Dismissable, KeyValueStore};
 use itertools::Itertools;
@@ -1246,6 +1247,7 @@ pub struct AgentPanel {
     agent_panel_menu_handle: PopoverMenuHandle<ContextMenu>,
     _extension_subscription: Option<Subscription>,
     _project_subscription: Subscription,
+    _claude_account_subscription: Option<Subscription>,
     zoomed: bool,
     pending_serialization: Option<Task<Result<()>>>,
     persist_selected_agent_task: Task<()>,
@@ -1515,7 +1517,10 @@ impl AgentPanel {
                         (info.session_id.is_some() || panel.should_restore_agent(&agent, cx))
                             .then_some(agent)
                     });
-                    let initial_agent = restored_thread_agent.or_else(|| {
+                    let project_agent = ClaudeCompletionStore::try_global(cx)
+                        .and_then(|store| store.read(cx).account_for_project(&panel.project, cx))
+                        .map(|account| clamp(AgentId(account.name).into()));
+                    let initial_agent = restored_thread_agent.or(project_agent).or_else(|| {
                         serialized_panel
                             .as_ref()
                             .and_then(|p| p.selected_agent.clone())
@@ -1568,7 +1573,7 @@ impl AgentPanel {
         })
     }
 
-    pub(crate) fn new(workspace: &Workspace, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fs = workspace.app_state().fs.clone();
         let user_store = workspace.app_state().user_store.clone();
         let project = workspace.project();
@@ -1625,6 +1630,24 @@ impl AgentPanel {
                 _ => {}
             });
 
+        let _claude_account_subscription = ClaudeCompletionStore::try_global(cx).map(|store| {
+            cx.subscribe_in(
+                &store,
+                window,
+                |this, store, event: &AccountChosen, window, cx| {
+                    if !event.applies_to(&this.project, cx) {
+                        return;
+                    }
+                    if let Some(account) = store.read(cx).account_for_project(&this.project, cx) {
+                        let agent = Agent::from(AgentId(account.name));
+                        this.set_selected_agent_and_persist(agent.clone(), cx);
+                        this.select_agent(agent, window, cx);
+                        cx.notify();
+                    }
+                },
+            )
+        });
+
         let _thread_metadata_store_subscription = cx.subscribe(
             &ThreadMetadataStore::global(cx),
             |this, _store, event, cx| {
@@ -1668,6 +1691,7 @@ impl AgentPanel {
 
             _extension_subscription: extension_subscription,
             _project_subscription,
+            _claude_account_subscription,
             zoomed: false,
             pending_serialization: None,
             new_user_onboarding: onboarding,
@@ -12654,6 +12678,78 @@ mod tests {
                 panel.selected_agent, custom_agent,
                 "new workspace should inherit the global last-used agent"
             );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_new_threads_use_the_claude_account_chosen_for_the_project(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            agent::ThreadStore::init_global(cx);
+            language_model::LanguageModelRegistry::test(cx);
+            cx.set_global(db::AppDatabase::test_new());
+            SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_user_settings(
+                        r#"{"agent_servers": {
+                            "Claude Work": {
+                                "type": "custom", "command": "npx",
+                                "env": {"CLAUDE_CONFIG_DIR": "/work"}
+                            },
+                            "Claude Personal": {
+                                "type": "custom", "command": "npx",
+                                "env": {"CLAUDE_CONFIG_DIR": "/personal"}
+                            }
+                        }}"#,
+                        cx,
+                    )
+                    .unwrap();
+            });
+            claude_completion::init(cx);
+        });
+        let kvp = cx.update(|cx| KeyValueStore::global(cx));
+        write_global_last_used_agent(kvp, Agent::from(AgentId::new("Claude Personal"))).await;
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/project", json!({ "main.rs": "" })).await;
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        let multi_workspace =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+        let cx = &mut VisualTestContext::from_window(multi_workspace.into(), cx);
+        cx.run_until_parked();
+        let notification_count = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.notification_ids().len())
+        };
+        assert_eq!(notification_count(cx), 1);
+
+        let load = |cx: &mut VisualTestContext| {
+            let async_cx = cx.update(|window, cx| window.to_async(cx));
+            AgentPanel::load(workspace.downgrade(), async_cx)
+        };
+        let panel = load(cx).await.unwrap();
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.selected_agent.label(), "Claude Personal")
+        });
+
+        cx.update(|_, cx| claude_completion::choose_account(&project, "Claude Work".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(notification_count(cx), 0);
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.selected_agent.label(), "Claude Work")
+        });
+
+        let kvp = cx.update(|_, cx| KeyValueStore::global(cx));
+        write_global_last_used_agent(kvp, Agent::from(AgentId::new("Claude Personal"))).await;
+        let panel = load(cx).await.unwrap();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.selected_agent.label(), "Claude Work")
         });
     }
 

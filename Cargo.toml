@@ -27,6 +27,7 @@ members = [
     "crates/call",
     "crates/call_hierarchy",
     "crates/channel",
+    "crates/claude_completion",
     "crates/cli",
     "crates/client",
     "crates/clock",
@@ -292,6 +293,7 @@ buffer_diff = { path = "crates/buffer_diff" }
 call = { path = "crates/call" }
 call_hierarchy = { path = "crates/call_hierarchy" }
 channel = { path = "crates/channel" }
+claude_completion = { path = "crates/claude_completion" }
 cli = { path = "crates/cli", default-features = false }
 client = { path = "crates/client" }
 clock = { path = "crates/clock" }
