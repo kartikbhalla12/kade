@@ -6652,59 +6652,77 @@ impl EditorElement {
                     ..cmp::min(range.end.row().next_row(), end_row)
             };
 
-            let highlighted_range = HighlightedRange {
-                color,
-                line_height: layout.position_map.line_height,
-                corner_radius,
-                start_y: layout.content_origin.y
-                    + Pixels::from(
-                        (row_range.start.as_f64() - layout.position_map.scroll_position.y)
-                            * ScrollOffset::from(layout.position_map.line_height),
-                    ),
-                lines: row_range
-                    .iter_rows()
-                    .map(|row| {
-                        let line_layout =
-                            &layout.position_map.line_layouts[row.minus(start_row) as usize];
-                        let alignment_offset =
-                            line_layout.alignment_offset(layout.text_align, layout.content_width);
-                        HighlightedRangeLine {
-                            start_x: if row == range.start.row() {
-                                layout.content_origin.x
-                                    + Pixels::from(
-                                        ScrollPixelOffset::from(
-                                            line_layout.x_for_index(range.start.column() as usize)
-                                                + alignment_offset,
-                                        ) - layout.position_map.scroll_pixel_position.x,
-                                    )
-                            } else {
-                                layout.content_origin.x + alignment_offset
-                                    - Pixels::from(layout.position_map.scroll_pixel_position.x)
-                            },
-                            end_x: if row == range.end.row() {
-                                layout.content_origin.x
-                                    + Pixels::from(
-                                        ScrollPixelOffset::from(
-                                            line_layout.x_for_index(range.end.column() as usize)
-                                                + alignment_offset,
-                                        ) - layout.position_map.scroll_pixel_position.x,
-                                    )
-                            } else {
-                                Pixels::from(
-                                    ScrollPixelOffset::from(
-                                        layout.content_origin.x
-                                            + line_layout.width
-                                            + alignment_offset
-                                            + line_end_overshoot,
-                                    ) - layout.position_map.scroll_pixel_position.x,
-                                )
-                            },
-                        }
-                    })
-                    .collect(),
-            };
+            // The rows of a folded file's header are covered by the header, so a
+            // highlight would only show as stray marks around it.
+            let snapshot = &layout.position_map.snapshot;
+            let row_runs = row_range
+                .iter_rows()
+                .filter(|row| !snapshot.is_folded_buffer_header(*row))
+                .fold(Vec::<Range<DisplayRow>>::new(), |mut runs, row| {
+                    match runs.last_mut() {
+                        Some(run) if run.end == row => run.end = row.next_row(),
+                        _ => runs.push(row..row.next_row()),
+                    }
+                    runs
+                });
 
-            highlighted_range.paint(fill, layout.position_map.text_hitbox.bounds, window);
+            for row_range in row_runs {
+                let highlighted_range = HighlightedRange {
+                    color,
+                    line_height: layout.position_map.line_height,
+                    corner_radius,
+                    start_y: layout.content_origin.y
+                        + Pixels::from(
+                            (row_range.start.as_f64() - layout.position_map.scroll_position.y)
+                                * ScrollOffset::from(layout.position_map.line_height),
+                        ),
+                    lines: row_range
+                        .iter_rows()
+                        .map(|row| {
+                            let line_layout =
+                                &layout.position_map.line_layouts[row.minus(start_row) as usize];
+                            let alignment_offset = line_layout
+                                .alignment_offset(layout.text_align, layout.content_width);
+                            HighlightedRangeLine {
+                                start_x: if row == range.start.row() {
+                                    layout.content_origin.x
+                                        + Pixels::from(
+                                            ScrollPixelOffset::from(
+                                                line_layout
+                                                    .x_for_index(range.start.column() as usize)
+                                                    + alignment_offset,
+                                            ) - layout.position_map.scroll_pixel_position.x,
+                                        )
+                                } else {
+                                    layout.content_origin.x + alignment_offset
+                                        - Pixels::from(layout.position_map.scroll_pixel_position.x)
+                                },
+                                end_x: if row == range.end.row() {
+                                    layout.content_origin.x
+                                        + Pixels::from(
+                                            ScrollPixelOffset::from(
+                                                line_layout
+                                                    .x_for_index(range.end.column() as usize)
+                                                    + alignment_offset,
+                                            ) - layout.position_map.scroll_pixel_position.x,
+                                        )
+                                } else {
+                                    Pixels::from(
+                                        ScrollPixelOffset::from(
+                                            layout.content_origin.x
+                                                + line_layout.width
+                                                + alignment_offset
+                                                + line_end_overshoot,
+                                        ) - layout.position_map.scroll_pixel_position.x,
+                                    )
+                                },
+                            }
+                        })
+                        .collect(),
+                };
+
+                highlighted_range.paint(fill, layout.position_map.text_hitbox.bounds, window);
+            }
         }
     }
 

@@ -412,11 +412,12 @@ impl Editor {
         } else {
             self.toggle_fold_multiple_buffers = cx.spawn_in(window, async move |editor, cx| {
                 editor
-                    .update_in(cx, |editor, _, cx| {
+                    .update_in(cx, |editor, window, cx| {
                         let snapshot = editor.buffer.read(cx).snapshot(cx);
                         for buffer_id in snapshot.all_buffer_ids() {
                             editor.fold_buffer(buffer_id, cx);
                         }
+                        editor.scroll_up_to_fill_viewport(window, cx);
                     })
                     .ok();
             });
@@ -609,6 +610,26 @@ impl Editor {
                     })
                     .ok();
             });
+        }
+    }
+
+    /// Folding every file can leave the first ones scrolled out of view while
+    /// there is empty space below the last one.
+    fn scroll_up_to_fill_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(visible_line_count) = self.visible_line_count() else {
+            return;
+        };
+        let row_count = self
+            .display_snapshot(cx)
+            .max_point()
+            .row()
+            .next_row()
+            .as_f64();
+        let max_scroll_top = (row_count - visible_line_count).max(0.);
+        let mut scroll_position = self.scroll_position(cx);
+        if scroll_position.y > max_scroll_top {
+            scroll_position.y = max_scroll_top;
+            self.set_scroll_position(scroll_position, window, cx);
         }
     }
 

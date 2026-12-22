@@ -37708,6 +37708,41 @@ async fn test_folding_buffers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn test_folding_all_buffers_keeps_first_buffer_visible(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let text = sample_text(20, 4, 'a');
+    let full_range = Point::new(0, 0)..Point::new(19, 4);
+    let multi_buffer = cx.update(|cx| {
+        MultiBuffer::build_multi(
+            [
+                (text.as_str(), vec![full_range.clone()]),
+                (text.as_str(), vec![full_range.clone()]),
+                (text.as_str(), vec![full_range]),
+            ],
+            cx,
+        )
+    });
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        Editor::new(EditorMode::full(), multi_buffer, None, window, cx)
+    });
+    cx.run_until_parked();
+
+    editor.update_in(cx, |editor, window, cx| {
+        assert!(editor.visible_line_count().is_some());
+        editor.set_scroll_position(gpui::point(0., 30.), window, cx);
+        assert_eq!(editor.scroll_position(cx).y, 30.);
+        editor.fold_all(&FoldAll, window, cx);
+    });
+    cx.run_until_parked();
+
+    editor.update_in(cx, |editor, _, cx| {
+        assert!(editor.has_any_buffer_folded(cx));
+        assert_eq!(editor.scroll_position(cx).y, 0.);
+    });
+}
+
+#[gpui::test]
 async fn test_folded_buffers_cleared_on_excerpts_removed(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
