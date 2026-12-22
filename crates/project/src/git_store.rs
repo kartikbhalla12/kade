@@ -11620,6 +11620,11 @@ fn log_source_to_proto(log_source: &LogSource) -> proto::GitLogSource {
             LogSource::All => proto::git_log_source::Source::All(proto::GitLogSourceAll {}),
             LogSource::Branch(branch) => proto::git_log_source::Source::Branch(branch.to_string()),
             LogSource::Sha(sha) => proto::git_log_source::Source::Sha(sha.to_string()),
+            // The protocol has no equivalent. This fork cannot open remote
+            // projects, so showing only the first ref there is enough.
+            LogSource::Refs(refs) => proto::git_log_source::Source::Branch(
+                refs.first().map(ToString::to_string).unwrap_or_default(),
+            ),
             LogSource::Path(path) => {
                 proto::git_log_source::Source::Path(path.as_unix_str().to_owned())
             }

@@ -730,6 +730,8 @@ pub enum LogSource {
     Branch(SharedString),
     Sha(Oid),
     Path(RepoPath),
+    /// Every commit reachable from any of these refs. Missing refs are skipped.
+    Refs(Vec<SharedString>),
 }
 
 impl LogSource {
@@ -747,6 +749,14 @@ impl LogSource {
                 vec![Cow::Borrowed(branch.as_str())]
             }
             LogSource::Sha(oid) => vec![Cow::Owned(oid.to_string())],
+            LogSource::Refs(refs) => {
+                let mut args = vec![Cow::Borrowed("--ignore-missing")];
+                for name in refs {
+                    ensure_revision_is_not_an_option(name)?;
+                    args.push(Cow::Borrowed(name.as_str()));
+                }
+                args
+            }
             LogSource::Path(path) => vec![
                 Cow::Borrowed("--follow"),
                 Cow::Borrowed("--"),
@@ -6053,6 +6063,7 @@ mod tests {
             LogSource::All,
             LogSource::Branch("docs/rewrite".into()),
             LogSource::Sha(Oid::from_str("0000000000000000000000000000000000000000").unwrap()),
+            LogSource::Refs(vec!["HEAD".into(), "docs/rewrite".into()]),
         ] {
             let args = source.get_args().unwrap();
             assert_eq!(
@@ -6061,6 +6072,13 @@ mod tests {
                 "{source:?} must terminate its revisions"
             );
         }
+
+        assert!(
+            LogSource::Refs(vec!["HEAD".into(), "--output=victim".into()])
+                .get_args()
+                .is_err(),
+            "a ref must not be able to pass an option to git"
+        );
 
         let path_source = LogSource::Path(RepoPath::new("docs/rewrite").unwrap());
         let path_args = path_source.get_args().unwrap();

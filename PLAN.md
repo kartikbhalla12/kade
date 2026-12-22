@@ -34,7 +34,7 @@ flow much better than Zed's, and relies on two views: Source Control's **Graph**
 | Slice | Status |
 |---|---|
 | 1. Staging like VS Code | Done, confirmed by the user |
-| 2. Graph section inside the git panel | In progress |
+| 2. Graph section inside the git panel | Done, confirmed by the user |
 | 3. GitLens Commits view: commits that expand to their files | To do |
 | 4. Commit & Push, and Sync | To do |
 | 5. File history that opens only that file, with previous and next revision | To do |
@@ -50,9 +50,12 @@ old behaviour is still there through `git_panel.status_style`, `git_panel.group_
 A file with nothing in the diff base, such as a new file, opens in a single pane at any width, and
 split diffs no longer flash the wrong layout while the pane is being measured (`split.rs`).
 
-Slice 2, from the user's screenshot: a collapsible section under the changes list, one line per
-commit (graph lane, subject, author), branch chips on the right, the current commit in bold, an
-"open changes" button on hover, and fetch, pull, push and refresh in its header.
+Slice 2, from the user's screenshot: a collapsible, resizable section at the bottom of the panel
+(`git_graph/graph_section.rs`), one line per commit with its lanes, subject, author and first branch
+chip. "Auto" shows the current branch, its upstream and the default branch; "All" shows everything.
+Its header has go to current commit, fetch, pull, push and open full graph. A click previews the
+commit's changes and a double click keeps the tab. It reuses the full graph's lane code. Not done:
+the base a branch was really created from (such as a release branch), and keyboard navigation.
 
 Slice 3, from the user's screenshot: a missing-upstream warning, "Compare <branch> with <base>",
 then commits with avatars. Each expands to a tree of its changed files, and a file opens its diff in

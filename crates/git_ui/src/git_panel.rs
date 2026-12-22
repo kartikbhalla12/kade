@@ -11,6 +11,7 @@ use crate::commit_context_menu::{
 use crate::commit_modal::CommitModal;
 use crate::commit_tooltip::{CommitAvatar, CommitTooltip};
 use crate::commit_view::CommitView;
+use crate::git_graph::{GraphSection, GraphSectionEvent, GraphSectionState};
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{Diff, ProjectDiff};
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
@@ -626,6 +627,8 @@ struct SerializedGitPanel {
     /// `None` means the user never toggled it, so the setting decides.
     #[serde(default)]
     commit_editor_collapsed: Option<bool>,
+    #[serde(default)]
+    graph: GraphSectionState,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1392,6 +1395,7 @@ pub struct GitPanel {
     git_access: Option<Result<GitAccess, SharedString>>,
     git_access_task: Option<Task<()>>,
     open_clicked_diff_task: Option<Task<()>>,
+    graph_section: Entity<GraphSection>,
     commit_menu_handle: PopoverMenuHandle<ContextMenu>,
     changes_actions_menu_handle: PopoverMenuHandle<ContextMenu>,
     remote_action_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -1535,6 +1539,10 @@ impl GitPanel {
         let signoff_enabled = serialized_panel
             .as_ref()
             .is_some_and(|panel| panel.signoff_enabled);
+        let graph_section_state = serialized_panel
+            .as_ref()
+            .map(|panel| panel.graph.clone())
+            .unwrap_or_default();
         let commit_editor_was_serialized = serialized_panel
             .as_ref()
             .is_some_and(|panel| panel.commit_editor_collapsed.is_some());
@@ -1730,6 +1738,13 @@ impl GitPanel {
             )
             .detach();
 
+            let graph_section =
+                cx.new(|cx| GraphSection::new(graph_section_state, workspace.weak_handle(), cx));
+            cx.subscribe(&graph_section, |this, _, event, cx| match event {
+                GraphSectionEvent::StateChanged => this.serialize(cx),
+            })
+            .detach();
+
             let mut this = Self {
                 active_repository,
                 commit_editor,
@@ -1799,6 +1814,7 @@ impl GitPanel {
                 git_access: None,
                 git_access_task: None,
                 open_clicked_diff_task: None,
+                graph_section,
                 commit_menu_handle: PopoverMenuHandle::default(),
                 changes_actions_menu_handle: PopoverMenuHandle::default(),
                 remote_action_menu_handle: PopoverMenuHandle::default(),
@@ -2315,6 +2331,7 @@ impl GitPanel {
             .commit_editor_toggled
             .then_some(self.commit_editor_layout.is_collapsed());
         let commit_messages = self.serialized_commit_messages(cx);
+        let graph = self.graph_section.read(cx).state().clone();
         let kvp = KeyValueStore::global(cx);
 
         self.pending_serialization = cx.spawn(async move |git_panel, cx| {
@@ -2342,6 +2359,7 @@ impl GitPanel {
                             signoff_enabled,
                             commit_messages,
                             commit_editor_collapsed,
+                            graph,
                         })?,
                     )
                     .await?;
@@ -5919,6 +5937,9 @@ impl GitPanel {
             }
         }
         self.active_repository = new_active_repository;
+        self.graph_section.update(cx, |graph_section, cx| {
+            graph_section.set_repository(self.active_repository.clone(), cx);
+        });
         if active_repository_changed {
             self.update_active_history_sha(cx);
             self.reset_branch_state(window, cx);
@@ -10418,6 +10439,9 @@ impl Render for GitPanel {
                             })
                             .when(!self.amend_pending, |this| {
                                 this.children(self.render_previous_commit(window, cx))
+                            })
+                            .when(!self.commit_editor_layout.is_expanded(), |this| {
+                                this.child(self.graph_section.clone())
                             }),
                         GitPanelTab::History => this.child(self.render_history_tab(window, cx)),
                     })
@@ -14279,6 +14303,7 @@ mod tests {
                 signoff_enabled: false,
                 commit_messages: panel.serialized_commit_messages(cx),
                 commit_editor_collapsed: None,
+                graph: GraphSectionState::default(),
             }
         });
 
@@ -14323,6 +14348,7 @@ mod tests {
         let mismatched_serialized_panel = SerializedGitPanel {
             signoff_enabled: false,
             commit_editor_collapsed: None,
+            graph: GraphSectionState::default(),
             commit_messages: BTreeMap::from_iter([(
                 path!("/root/other-project").to_string(),
                 SerializedCommitMessage {
@@ -14422,6 +14448,7 @@ mod tests {
             signoff_enabled: false,
             commit_messages: panel.serialized_commit_messages(cx),
             commit_editor_collapsed: None,
+            graph: GraphSectionState::default(),
         });
         let buffer = repository.read_with(cx, |repository, _| {
             repository.commit_message_buffer().unwrap().clone()
@@ -14518,6 +14545,7 @@ mod tests {
             signoff_enabled: false,
             commit_messages: panel.serialized_commit_messages(cx),
             commit_editor_collapsed: None,
+            graph: GraphSectionState::default(),
         });
 
         // Simulate a restart and restore from the serialized state.
