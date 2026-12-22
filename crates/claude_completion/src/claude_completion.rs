@@ -21,7 +21,7 @@ use language::{
     language_settings::{ClaudeCompletionTrigger, EditPredictionProvider, all_language_settings},
 };
 use project::{DisableAiSettings, Project, agent_server_store::AllAgentServersSettings};
-use session::{RateLimits, Reply, Request};
+use session::{Purpose, RateLimits, Reply, Request};
 use settings::{Settings as _, SettingsStore};
 use ui::{Button, ButtonStyle, prelude::*};
 use util::ResultExt as _;
@@ -352,6 +352,7 @@ impl ClaudeCompletionStore {
             cx.background_spawn(session::run(
                 account.config_dir.clone(),
                 model.to_string(),
+                Purpose::Completion,
                 receiver,
                 cx.background_executor().clone(),
             ))
@@ -397,8 +398,53 @@ impl ClaudeCompletionStore {
             return Task::ready(Err(anyhow!("Claude stopped unexpectedly")));
         }
         session.sent += 1;
-        self.count_request(&account.name, cx);
+        self.receive_reply(account, receiver, cx)
+    }
 
+    /// Dropping the returned task cancels the request.
+    pub fn generate_commit_message(
+        &mut self,
+        project: &Entity<Project>,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        let Some(account) = self.account_for_project(project, cx) else {
+            return Task::ready(Err(anyhow!("No Claude account is chosen for this project")));
+        };
+        if let Some(pause) = self.active_pause(&account.name)
+            && pause.is_limit
+        {
+            return Task::ready(Err(anyhow!("{}", pause.message)));
+        }
+        let model = all_language_settings(None, cx)
+            .edit_predictions
+            .claude
+            .model
+            .clone();
+        let (reply, receiver) = oneshot::channel();
+        let (sender, requests) = mpsc::unbounded();
+        if sender.unbounded_send(Request { prompt, reply }).is_err() {
+            return Task::ready(Err(anyhow!("Claude stopped unexpectedly")));
+        }
+        // The process exits after this request, because its only sender is dropped here.
+        cx.background_spawn(session::run(
+            account.config_dir.clone(),
+            model,
+            Purpose::CommitMessage,
+            requests,
+            cx.background_executor().clone(),
+        ))
+        .detach();
+        self.receive_reply(account, receiver, cx)
+    }
+
+    fn receive_reply(
+        &mut self,
+        account: ClaudeAccount,
+        receiver: oneshot::Receiver<Reply>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        self.count_request(&account.name, cx);
         cx.spawn(async move |this, cx| {
             let reply = receiver.await.unwrap_or_else(|_| Reply {
                 text: Err(anyhow!("Claude stopped unexpectedly")),

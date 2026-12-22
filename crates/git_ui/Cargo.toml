@@ -24,6 +24,7 @@ askpass.workspace = true
 async-channel.workspace = true
 buffer_diff.workspace = true
 call = { workspace = true, optional = true }
+claude_completion.workspace = true
 client.workspace = true
 collections.workspace = true
 component.workspace = true
@@ -38,8 +39,6 @@ git.workspace = true
 gpui.workspace = true
 itertools.workspace = true
 language.workspace = true
-language_model.workspace = true
-language_model_selector.workspace = true
 log.workspace = true
 markdown.workspace = true
 menu.workspace = true

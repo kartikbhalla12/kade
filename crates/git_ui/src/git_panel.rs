@@ -1,8 +1,8 @@
 mod branch_mode;
 
+use claude_completion::ClaudeCompletionStore;
 use git_ui_core::askpass_modal::AskPassModal;
 pub(crate) use git_ui_core::notifications::{open_output, show_error_toast};
-use language_model_selector::{LanguageModelSelector, language_model_picker, toggle_in_settings};
 
 use crate::branch_diff::BranchDiff;
 use crate::commit_context_menu::{
@@ -25,13 +25,11 @@ use agent_settings::{AgentSettings, UserAgentsMd};
 use anyhow::Context as _;
 use askpass::AskPassDelegate;
 use branch_mode::{BranchBase, ChangesMode};
-use client::zed_urls;
 use collections::{BTreeMap, HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorElement, EditorMode, MultiBuffer, MultiBufferOffset, SizingBehavior};
 use editor::{EditorStyle, RewrapOptions};
 use file_icons::FileIcons;
-use futures::StreamExt as _;
 use git::Oid;
 use git::commit::ParsedCommitMessage;
 use git::repository::{
@@ -54,16 +52,12 @@ use git::{
 use gpui::{
     AbsoluteLength, Action, Anchor, AnyElement, AsyncApp, AsyncWindowContext, ClickEvent,
     ClipboardItem, DismissEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext,
-    MouseButton, MouseDownEvent, Pixels, Point, PromptLevel, ReadGlobal, ScrollStrategy,
-    Subscription, Task, TaskExt, TextStyle, UniformListScrollHandle, WeakEntity, actions, anchored,
-    deferred, uniform_list,
+    MouseButton, MouseDownEvent, Pixels, Point, PromptLevel, ScrollStrategy, Subscription, Task,
+    TaskExt, TextStyle, UniformListScrollHandle, WeakEntity, actions, anchored, deferred,
+    uniform_list,
 };
 use itertools::Itertools;
 use language::{Buffer, BufferEvent, File};
-use language_model::{
-    CompletionIntent, Event as LanguageModelEvent, LanguageModelRegistry, LanguageModelRequest,
-    LanguageModelRequestMessage, Role,
-};
 use menu;
 use multi_buffer::ExcerptBoundaryInfo;
 use notifications::status_toast::StatusToast;
@@ -1368,7 +1362,6 @@ pub struct GitPanel {
     git_access_task: Option<Task<()>>,
     commit_menu_handle: PopoverMenuHandle<ContextMenu>,
     changes_actions_menu_handle: PopoverMenuHandle<ContextMenu>,
-    commit_message_model_selector: Entity<LanguageModelSelector>,
     remote_action_menu_handle: PopoverMenuHandle<ContextMenu>,
     changes_mode: ChangesMode,
     changes_mode_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -1661,18 +1654,9 @@ impl GitPanel {
                 }
             });
 
-            let registry = LanguageModelRegistry::global(cx);
-            cx.subscribe(&registry, |_, _, event, cx| match event {
-                LanguageModelEvent::CommitMessageModelChanged
-                | LanguageModelEvent::DefaultModelChanged
-                | LanguageModelEvent::ProviderStateChanged(_)
-                | LanguageModelEvent::AddedProvider(_)
-                | LanguageModelEvent::RemovedProvider(_) => {
-                    cx.notify();
-                }
-                _ => {}
-            })
-            .detach();
+            if let Some(store) = ClaudeCompletionStore::try_global(cx) {
+                cx.observe(&store, |_, _, cx| cx.notify()).detach();
+            }
 
             cx.subscribe_in(
                 &git_store,
@@ -1713,40 +1697,6 @@ impl GitPanel {
                 },
             )
             .detach();
-
-            let picker = cx.new(|cx| {
-                language_model_picker(
-                    |cx| LanguageModelRegistry::read_global(cx).commit_message_model(cx),
-                    {
-                        let fs = fs.clone();
-
-                        move |model, cx| {
-                            let provider = model.provider_id().0.to_string();
-                            let model_id = model.id().0.to_string();
-
-                            update_settings_file(fs.clone(), cx, move |settings, _cx| {
-                                settings
-                                    .agent
-                                    .get_or_insert_default()
-                                    .set_commit_message_model(provider, model_id);
-                            });
-                        }
-                    },
-                    {
-                        let fs = fs.clone();
-
-                        move |model, should_be_favorite, cx| {
-                            toggle_in_settings(model, should_be_favorite, fs.clone(), cx)
-                        }
-                    },
-                    true,
-                    focus_handle.clone(),
-                    window,
-                    cx,
-                )
-            });
-            let model_selector =
-                cx.new(|_| LanguageModelSelector::new(picker).cycle_favorite_models_enabled(false));
 
             let mut this = Self {
                 active_repository,
@@ -1818,7 +1768,6 @@ impl GitPanel {
                 git_access_task: None,
                 commit_menu_handle: PopoverMenuHandle::default(),
                 changes_actions_menu_handle: PopoverMenuHandle::default(),
-                commit_message_model_selector: model_selector,
                 remote_action_menu_handle: PopoverMenuHandle::default(),
                 changes_mode: ChangesMode::Uncommitted,
                 changes_mode_menu_handle: PopoverMenuHandle::default(),
@@ -4832,21 +4781,8 @@ impl GitPanel {
             return;
         }
 
-        let registry = LanguageModelRegistry::read_global(cx);
-        let Some(model) = registry.commit_message_model(cx) else {
+        let Some(store) = ClaudeCompletionStore::try_global(cx) else {
             return;
-        };
-        let provider = match registry.provider_for_model(&model) {
-            Ok(provider) => provider,
-            Err(error) => {
-                if let Some(workspace) = self.workspace.upgrade() {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace
-                            .show_error(format!("Failed to generate commit message: {error}"), cx);
-                    });
-                }
-                return;
-            }
         };
 
         let Some(repo) = self.active_repository.clone() else {
@@ -4876,8 +4812,6 @@ impl GitPanel {
                 .collect::<Vec<_>>()
         });
 
-        let temperature = AgentSettings::temperature_for_model(&model, cx);
-
         let include_project_rules =
             AgentSettings::get_global(cx).commit_message_include_project_rules;
 
@@ -4892,12 +4826,6 @@ impl GitPanel {
                 let _defer = cx.on_drop(&this, |this, _cx| {
                     this.generate_commit_message_task.take();
                 });
-
-                if let Some(task) = cx.update(|cx| {
-                    (!provider.is_authenticated(cx)).then(|| provider.authenticate(cx))
-                }) {
-                    task.await.log_err();
-                }
 
                 let mut diff_text = match diff.await {
                     Ok(result) => match result {
@@ -4973,64 +4901,16 @@ impl GitPanel {
                     &diff_text,
                 );
 
-                let request = LanguageModelRequest {
-                    thread_id: None,
-                    prompt_cache_key: None,
-                    prompt_id: None,
-                    intent: Some(CompletionIntent::GenerateGitCommitMessage),
-                    messages: vec![LanguageModelRequestMessage {
-                        role: Role::User,
-                        content: vec![content.into()],
-                        cache: false,
-                        reasoning_details: None,
-                    }],
-                    tools: Vec::new(),
-                    tool_choice: None,
-                    stop: Vec::new(),
-                    temperature,
-                    thinking_allowed: false,
-                    thinking_effort: None,
-                    speed: None,
-                    compact_at_tokens: None,
-                    max_output_tokens: None,
-                };
-
-                let stream = provider.stream_completion_text(&model, request, cx);
-                match stream.await {
-                    Ok(mut messages) => {
-                        let mut is_first_chunk = true;
-                        while let Some(message) = messages.stream.next().await {
-                            match message {
-                                Ok(mut text) => {
-                                    if text.is_empty() {
-                                        continue;
-                                    }
-                                    this.update(cx, |this, cx| {
-                                        this.commit_message_buffer(cx).update(cx, |buffer, cx| {
-                                            if is_first_chunk && !buffer.is_line_blank(0) {
-                                                text.insert(0, '\n');
-                                            }
-                                            let insert_position =
-                                                buffer.anchor_before(buffer.len());
-                                            buffer.edit(
-                                                [(insert_position..insert_position, text)],
-                                                None,
-                                                cx,
-                                            );
-                                        });
-                                    })?;
-                                    is_first_chunk = false;
-                                }
-                                Err(e) => {
-                                    Self::show_commit_message_error(&this, &e, cx);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        Self::show_commit_message_error(&this, &e, cx);
-                    }
+                let message = store
+                    .update(cx, |store, cx| {
+                        store.generate_commit_message(&project, content, cx)
+                    })
+                    .await;
+                match message {
+                    Ok(message) => this.update(cx, |this, cx| {
+                        this.append_generated_commit_message(message.trim(), cx)
+                    })?,
+                    Err(error) => Self::show_commit_message_error(&this, &error, cx),
                 }
 
                 anyhow::Ok(())
@@ -5038,6 +4918,24 @@ impl GitPanel {
             .log_err()
             .await
         }));
+    }
+
+    fn append_generated_commit_message(&mut self, message: &str, cx: &mut Context<Self>) {
+        if message.is_empty() {
+            return;
+        }
+        self.commit_message_buffer(cx).update(cx, |buffer, cx| {
+            let separator = if buffer.is_line_blank(0) { "" } else { "\n" };
+            let insert_position = buffer.anchor_before(buffer.len());
+            buffer.edit(
+                [(
+                    insert_position..insert_position,
+                    format!("{separator}{message}"),
+                )],
+                None,
+                cx,
+            );
+        });
     }
 
     fn get_fetch_options(
@@ -6968,7 +6866,6 @@ impl GitPanel {
 
     pub(crate) fn render_generate_commit_message_button(
         &self,
-        model_selector_enabled: bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         if !agent_settings::AgentSettings::get_global(cx).enabled(cx) {
@@ -6999,56 +6896,44 @@ impl GitPanel {
             );
         }
 
-        let model_registry = LanguageModelRegistry::read_global(cx);
-        let has_commit_model_configuration_error = model_registry
-            .configuration_error(model_registry.commit_message_model(cx), cx)
-            .is_some();
+        let has_account = ClaudeCompletionStore::try_global(cx).is_some_and(|store| {
+            store
+                .read(cx)
+                .account_for_project(&self.project, cx)
+                .is_some()
+        });
         let can_commit = self.can_commit();
-
         let editor_focus_handle = self.commit_editor.focus_handle(cx);
 
-        let button = IconButton::new("generate-commit-message", IconName::AiEdit)
-            .shape(ui::IconButtonShape::Square)
-            .icon_color(if has_commit_model_configuration_error {
-                Color::Disabled
-            } else {
-                Color::Muted
-            })
-            .disabled(!can_commit || has_commit_model_configuration_error)
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.generate_commit_message(cx);
-            }));
-
-        let button = if can_commit && has_commit_model_configuration_error {
-            button.hoverable_tooltip(move |_window, cx| {
-                cx.new(|cx| GenerateCommitMessageConfigurationTooltip::new(cx))
-                    .into()
-            })
-        } else {
-            button.tooltip(move |_window, cx| {
-                if !can_commit {
-                    Tooltip::simple("No Changes to Commit", cx)
-                } else {
-                    Tooltip::for_action_in(
-                        "Generate Commit Message",
-                        &git::GenerateCommitMessage,
-                        &editor_focus_handle,
-                        cx,
-                    )
-                }
-            })
-        };
-
-        if !model_selector_enabled {
-            return Some(button.into_any_element());
-        }
-
         Some(
-            h_flex()
-                .gap_0p5()
-                .child(button)
-                .child(Divider::vertical())
-                .child(self.commit_message_model_selector.clone())
+            IconButton::new("generate-commit-message", IconName::AiEdit)
+                .shape(ui::IconButtonShape::Square)
+                .icon_color(if has_account {
+                    Color::Muted
+                } else {
+                    Color::Disabled
+                })
+                .disabled(!can_commit || !has_account)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.generate_commit_message(cx);
+                }))
+                .tooltip(move |_window, cx| {
+                    if !can_commit {
+                        Tooltip::simple("No Changes to Commit", cx)
+                    } else if !has_account {
+                        Tooltip::simple(
+                            "Choose a Claude account for this project in the status bar",
+                            cx,
+                        )
+                    } else {
+                        Tooltip::for_action_in(
+                            "Generate Commit Message",
+                            &git::GenerateCommitMessage,
+                            &editor_focus_handle,
+                            cx,
+                        )
+                    }
+                })
                 .into_any_element(),
         )
     }
@@ -7663,7 +7548,7 @@ impl GitPanel {
                                 h_flex()
                                     .gap_0p5()
                                     .child(toggle_commit_editor_button)
-                                    .children(self.render_generate_commit_message_button(true, cx)),
+                                    .children(self.render_generate_commit_message_button(cx)),
                             )
                             .child(
                                 h_flex()
@@ -10067,100 +9952,6 @@ impl GitPanel {
     }
 }
 
-enum GenerateCommitMessageConfigurationTooltip {
-    ConfigureProvider,
-    SavedModelUnavailable,
-}
-
-impl GenerateCommitMessageConfigurationTooltip {
-    fn new(cx: &App) -> Self {
-        let registry = LanguageModelRegistry::read_global(cx);
-        if registry.commit_message_model(cx).is_some() {
-            return Self::ConfigureProvider;
-        }
-        let Some(agent) = SettingsStore::global(cx)
-            .raw_user_settings()
-            .and_then(|settings| settings.content.agent.as_ref())
-        else {
-            return Self::ConfigureProvider;
-        };
-
-        let mut saved_model_unavailable = false;
-        for selection in [
-            agent.commit_message_model.as_ref(),
-            agent.default_model.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let provider_id =
-                language_model::LanguageModelProviderId(selection.provider.0.clone().into());
-            let Some(provider) = registry.provider(&provider_id) else {
-                return Self::ConfigureProvider;
-            };
-            if !provider.is_authenticated(cx) {
-                return Self::ConfigureProvider;
-            }
-            saved_model_unavailable |= !provider
-                .provided_models(cx)
-                .iter()
-                .any(|model| model.id().0.as_ref() == selection.model.as_str());
-        }
-
-        if saved_model_unavailable {
-            Self::SavedModelUnavailable
-        } else {
-            Self::ConfigureProvider
-        }
-    }
-}
-
-impl Render for GenerateCommitMessageConfigurationTooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let description = match self {
-            Self::ConfigureProvider => "Configure an LLM provider to generate commit messages.",
-            Self::SavedModelUnavailable => {
-                "Your saved model is unavailable. Choose another model in the Agent panel."
-            }
-        };
-        ui::tooltip_container(cx, move |container, _cx| {
-            container.gap_1p5().child(Label::new(description)).child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("configure-commit-message-provider", "Configure Provider")
-                            .style(ButtonStyle::Filled)
-                            .layer(ElevationIndex::ModalSurface)
-                            .label_size(LabelSize::Small)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(
-                                    zed_actions::OpenSettingsAt {
-                                        path: "llm_providers".to_string(),
-                                        target: None,
-                                    }
-                                    .boxed_clone(),
-                                    cx,
-                                );
-                            }),
-                    )
-                    .child(
-                        Button::new("llm-provider-docs", "See Docs")
-                            .style(ButtonStyle::OutlinedGhost)
-                            .end_icon(
-                                Icon::new(IconName::ArrowUpRight)
-                                    .color(Color::Muted)
-                                    .size(IconSize::Small),
-                            )
-                            .label_size(LabelSize::Small)
-                            .on_click(move |_, _, cx| {
-                                cx.open_url(&zed_urls::llm_provider_docs(cx))
-                            }),
-                    ),
-            )
-        })
-    }
-}
-
 impl GitPanel {
     pub fn selected_file_history_target(&self) -> Option<(Entity<Repository>, RepoPath)> {
         let entry = self.get_selected_entry()?.status_entry()?;
@@ -11018,78 +10809,6 @@ mod tests {
             language_model::init(cx);
             editor::init(cx);
             crate::init(cx);
-        });
-    }
-
-    #[gpui::test]
-    fn test_commit_generation_hint_distinguishes_unavailable_saved_model(cx: &mut TestAppContext) {
-        use language_model::{
-            ZED_CLOUD_PROVIDER_ID, ZED_CLOUD_PROVIDER_NAME,
-            fake_provider::FakeLanguageModelProvider,
-        };
-
-        init_test(cx);
-        cx.update(|cx| {
-            assert!(matches!(
-                GenerateCommitMessageConfigurationTooltip::new(cx),
-                GenerateCommitMessageConfigurationTooltip::ConfigureProvider,
-            ));
-            SettingsStore::update_global(cx, |store, cx| {
-                store.set_user_settings(
-                    r#"{"agent":{"default_model":{"provider":"zed.dev","model":"claude-opus-4-6"}}}"#,
-                    cx,
-                ).unwrap();
-            });
-            assert!(matches!(
-                GenerateCommitMessageConfigurationTooltip::new(cx),
-                GenerateCommitMessageConfigurationTooltip::ConfigureProvider,
-            ), "a missing provider still needs provider setup");
-
-            let provider = Arc::new(FakeLanguageModelProvider::new(
-                ZED_CLOUD_PROVIDER_ID, ZED_CLOUD_PROVIDER_NAME,
-            ));
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(provider, cx);
-            });
-        });
-        cx.run_until_parked();
-        cx.update(|cx| {
-            assert!(LanguageModelRegistry::read_global(cx).commit_message_model(cx).is_none());
-            assert!(matches!(
-                GenerateCommitMessageConfigurationTooltip::new(cx),
-                GenerateCommitMessageConfigurationTooltip::SavedModelUnavailable,
-            ), "an authenticated provider with a removed saved model needs model recovery, not setup");
-
-            SettingsStore::update_global(cx, |store, cx| {
-                store.set_user_settings(
-                    r#"{"agent":{"commit_message_model":{"provider":"zed.dev","model":"claude-opus-4-6"}}}"#,
-                    cx,
-                ).unwrap();
-            });
-            assert!(matches!(
-                GenerateCommitMessageConfigurationTooltip::new(cx),
-                GenerateCommitMessageConfigurationTooltip::SavedModelUnavailable,
-            ));
-
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                let available = registry.provider(&ZED_CLOUD_PROVIDER_ID).unwrap().default_model(cx);
-                registry.set_commit_message_model(available, cx);
-            });
-            assert!(matches!(
-                GenerateCommitMessageConfigurationTooltip::new(cx),
-                GenerateCommitMessageConfigurationTooltip::ConfigureProvider,
-            ), "a working background fallback must not be described as unavailable");
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.set_commit_message_model(None, cx);
-            });
-
-            SettingsStore::update_global(cx, |store, cx| {
-                store.set_user_settings("{}", cx).unwrap();
-            });
-            assert!(matches!(
-                GenerateCommitMessageConfigurationTooltip::new(cx),
-                GenerateCommitMessageConfigurationTooltip::ConfigureProvider,
-            ), "without a saved selection the normal setup hint must remain");
         });
     }
 
@@ -15386,11 +15105,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_generate_commit_message_preserves_draft_until_first_text(
-        cx: &mut TestAppContext,
-    ) {
-        use language_model::fake_provider::FakeLanguageModelProvider;
-
+    async fn test_generated_commit_message_keeps_draft(cx: &mut TestAppContext) {
         init_test(cx);
         let (_, _, _workspace, panel, mut cx) = setup_git_panel_with_changes(
             cx,
@@ -15398,51 +15113,17 @@ mod tests {
             &[("file", StatusCode::Modified)],
         )
         .await;
-        let provider = Arc::new(FakeLanguageModelProvider::default());
-        let model = provider.model("fake");
-        cx.update(|_, cx| {
-            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(provider.clone(), cx);
-                registry.set_commit_message_model(Some(model.clone()), cx);
-            });
-        });
         let buffer = panel.read_with(&cx, |panel, cx| panel.commit_message_buffer(cx));
-        buffer.update(&mut cx, |buffer, cx| buffer.set_text("Draft subject", cx));
 
-        panel.update(&mut cx, |panel, cx| panel.generate_commit_message(cx));
-        cx.executor().run_until_parked();
-        provider.send_last_error(&model, anyhow::anyhow!("provider unavailable"));
-        provider.end_last(&model);
-        cx.executor().run_until_parked();
-        assert_eq!(
-            buffer.read_with(&cx, |buffer, _| buffer.text()),
-            "Draft subject"
-        );
-
-        for (initial_draft, current_draft, expected) in [
-            (
-                "Draft subject",
-                "Draft subject",
-                "Draft subject\nFirst line",
-            ),
-            ("Draft subject", "", "First line"),
-            ("", "New subject", "New subject\nFirst line"),
+        for (draft, message, expected) in [
+            ("Draft subject", "Body", "Draft subject\nBody"),
+            ("Draft subject", "", "Draft subject"),
+            ("", "Subject", "Subject"),
         ] {
-            buffer.update(&mut cx, |buffer, cx| buffer.set_text(initial_draft, cx));
-            panel.update(&mut cx, |panel, cx| panel.generate_commit_message(cx));
-            cx.executor().run_until_parked();
-            provider.send_last_text(&model, "");
-            cx.executor().run_until_parked();
-            assert_eq!(
-                buffer.read_with(&cx, |buffer, _| buffer.text()),
-                initial_draft
-            );
-
-            buffer.update(&mut cx, |buffer, cx| buffer.set_text(current_draft, cx));
-            provider.send_last_text(&model, "First");
-            provider.send_last_text(&model, " line");
-            provider.end_last(&model);
-            cx.executor().run_until_parked();
+            buffer.update(&mut cx, |buffer, cx| buffer.set_text(draft, cx));
+            panel.update(&mut cx, |panel, cx| {
+                panel.append_generated_commit_message(message, cx)
+            });
             assert_eq!(buffer.read_with(&cx, |buffer, _| buffer.text()), expected);
         }
     }
@@ -16517,141 +16198,6 @@ mod tests {
         panel.update_in(cx, |panel, window, _| {
             assert!(panel.list_focus_handle.is_focused(window));
         });
-    }
-
-    #[gpui::test]
-    async fn test_model_picker_input_isolated_from_list_shortcuts(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        for custom_binding in [false, true] {
-            for empty_changes in [true, false] {
-                let status_entries: &[(&str, StatusCode)] = if empty_changes {
-                    &[]
-                } else {
-                    &[("tracked", StatusCode::Modified)]
-                };
-                let captured_picker = Rc::new(std::cell::RefCell::new(None));
-                let _observe = cx.update({
-                    let captured_picker = captured_picker.clone();
-                    move |cx| {
-                        cx.observe_new::<language_model_selector::LanguageModelPicker>(
-                            move |_, _, cx| {
-                                *captured_picker.borrow_mut() = Some(cx.entity());
-                            },
-                        )
-                    }
-                });
-                let (_, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
-                    cx,
-                    json!({
-                        ".git": {},
-                        "tracked": "modified\n",
-                    }),
-                    status_entries,
-                )
-                .await;
-
-                let model_picker = captured_picker
-                    .borrow()
-                    .clone()
-                    .expect("GitPanel should construct a LanguageModelPicker");
-
-                let dismissals = Rc::new(Cell::new(0usize));
-                let _dismiss_sub = cx.update({
-                    let dismissals = dismissals.clone();
-                    let model_picker = model_picker.clone();
-                    move |_, cx| {
-                        cx.subscribe(&model_picker, move |_, _: &gpui::DismissEvent, _| {
-                            dismissals.set(dismissals.get() + 1);
-                        })
-                    }
-                });
-
-                cx.update(|_, cx| {
-                    load_default_and_vim_keymaps(cx);
-                    if custom_binding {
-                        cx.bind_keys([gpui::KeyBinding::new(
-                            "i",
-                            FocusEditor,
-                            Some("GitPanel && ChangesList"),
-                        )]);
-                    }
-                });
-
-                mount_git_panel(&workspace, &panel, &mut cx);
-
-                panel.update_in(&mut cx, |panel, window, cx| {
-                    panel
-                        .commit_message_model_selector
-                        .update(cx, |selector, cx| selector.toggle(window, cx));
-                });
-                draw_panel_frames(&mut cx);
-
-                cx.update(|window, cx| {
-                    assert!(
-                        model_picker.focus_handle(cx).is_focused(window),
-                        "opening the model selector should focus the picker (empty_changes={empty_changes}, custom_binding={custom_binding})"
-                    );
-                    let stack = window.context_stack();
-                    assert!(stack.iter().any(|ctx| ctx.contains("Picker")));
-                    assert!(
-                        !stack.iter().any(|ctx| ctx.contains("ChangesList")),
-                        "picker dispatch stack must not contain ChangesList: {stack:?}"
-                    );
-                });
-
-                let window_handle = cx.update(|window, _| window.window_handle());
-                // Each key also has a list binding, so the query exercises input isolation.
-                for key in ["shift-g", "i", "j", "k", "x", "space", "h", "l"] {
-                    cx.dispatch_keystroke(
-                        window_handle,
-                        gpui::Keystroke::parse(key).unwrap().with_simulated_ime(),
-                    );
-                    cx.run_until_parked();
-                }
-
-                cx.update(|window, cx| {
-                    assert_eq!(
-                        model_picker.read(cx).query(cx),
-                        "Gijkx hl",
-                        "empty_changes={empty_changes}, custom_binding={custom_binding}"
-                    );
-                    assert!(
-                        model_picker.focus_handle(cx).is_focused(window),
-                        "picker should retain focus while typing keys bound to list actions"
-                    );
-                    assert_eq!(dismissals.get(), 0, "picker should stay deployed");
-                    assert!(
-                        window
-                            .context_stack()
-                            .iter()
-                            .any(|ctx| ctx.contains("Picker")),
-                        "dropdown should remain deployed in the rendered tree"
-                    );
-                    assert!(!panel.read(cx).commit_editor.read(cx).is_focused(window));
-                });
-
-                if !empty_changes && custom_binding {
-                    cx.dispatch_action(menu::Cancel);
-                    draw_panel_frames(&mut cx);
-
-                    panel.update_in(&mut cx, |panel, window, cx| {
-                        panel.list_focus_handle.focus(window, cx);
-                    });
-                    draw_panel_frames(&mut cx);
-
-                    cx.simulate_keystrokes("i");
-                    cx.run_until_parked();
-
-                    panel.update_in(&mut cx, |panel, window, cx| {
-                        assert!(
-                            panel.commit_editor.read(cx).is_focused(window),
-                            "custom GitPanel && ChangesList binding must still focus commit editor from the list"
-                        );
-                    });
-                }
-            }
-        }
     }
 
     #[gpui::test]
