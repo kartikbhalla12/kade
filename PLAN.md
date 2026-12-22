@@ -35,8 +35,8 @@ flow much better than Zed's, and relies on two views: Source Control's **Graph**
 |---|---|
 | 1. Staging like VS Code | Done, confirmed by the user |
 | 2. Graph section inside the git panel | Done, confirmed by the user |
-| 3. GitLens Commits view: commits that expand to their files | To do |
-| 4. Commit & Push, and Sync | To do |
+| 3. GitLens Commits view: commits that expand to their files | Done, confirmed by the user |
+| 4. Commit & Push, and Sync | In progress |
 | 5. File history that opens only that file, with previous and next revision | To do |
 | 6. Stage only the selected lines | To do |
 | 7. History of a line or selection | To do |
@@ -52,17 +52,20 @@ split diffs no longer flash the wrong layout while the pane is being measured (`
 
 Slice 2, from the user's screenshot: a collapsible, resizable section at the bottom of the panel
 (`git_graph/graph_section.rs`), one line per commit with its lanes, subject, author and first branch
-chip. "Auto" shows the current branch, its upstream and the default branch; "All" shows everything.
+chip. "Auto" shows the current branch, its upstream and the branch it was created from; "All" shows everything.
 Its header has go to current commit, fetch, pull, push and open full graph. A click previews the
 commit's changes and a double click keeps the tab. It reuses the full graph's lane code. Not done:
-the base a branch was really created from (such as a release branch), and keyboard navigation.
+keyboard navigation. The base comes from `Repository::base_branch`: what GitLens or VS Code saved in
+the git config, then the reflog, then the default branch.
 
 Jira keys in commit messages open the issue (`issue_links.rs`), using the `git.jira_url` setting.
 The user's address belongs in their own settings file, never in the repo.
 
-Slice 3, from the user's screenshot: a missing-upstream warning, "Compare <branch> with <base>",
-then commits with avatars. Each expands to a tree of its changed files, and a file opens its diff in
-that commit. Hover buttons: open changes, compare, copy SHA, open on GitHub.
+Slice 3, from the user's screenshot: a "Commits" section below the graph, collapsed by default
+(`git_graph/commits_section.rs`). It shows the upstream's state, "Compare with <base>", then the
+branch's commits, each of which expands to a tree of its changed files. A file opens its diff in that
+commit. Hover buttons: open changes, compare with the working tree, copy SHA, open on the remote.
+Not done: expanding the comparison in place, and renamed files (they show as deleted plus added).
 
 Much of this exists already, so compare before building. In `crates/git_ui/src`:
 

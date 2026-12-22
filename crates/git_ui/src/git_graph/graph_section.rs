@@ -11,15 +11,15 @@ const SECTION_LANES: LaneGeometry = LaneGeometry {
 const MAX_VISIBLE_LANES: usize = 12;
 const NODE_RADIUS: Pixels = px(4.0);
 const HEAD_NODE_RADIUS: Pixels = px(5.0);
-const MIN_HEIGHT: Pixels = px(96.0);
+pub(super) const MIN_HEIGHT: Pixels = px(96.0);
 const DEFAULT_HEIGHT: Pixels = px(280.0);
 /// Keeps the changes list and commit box usable however far the section is dragged.
-const MAX_WINDOW_FRACTION: f32 = 0.7;
+pub(super) const MAX_WINDOW_FRACTION: f32 = 0.7;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum GraphScope {
-    /// The current branch, its upstream and the default branch.
+    /// The current branch, its upstream and the branch it was created from.
     #[default]
     Auto,
     AllBranches,
@@ -49,7 +49,7 @@ pub(crate) enum GraphSectionEvent {
 
 struct DraggedGraphSectionEdge;
 
-enum DefaultBranch {
+enum BaseBranch {
     Resolving,
     Resolved(Option<SharedString>),
 }
@@ -57,9 +57,10 @@ enum DefaultBranch {
 /// The commit graph shown below the changes in the git panel.
 pub(crate) struct GraphSection {
     state: GraphSectionState,
+    max_window_fraction: f32,
     workspace: WeakEntity<Workspace>,
     repository: Option<Entity<Repository>>,
-    default_branch: DefaultBranch,
+    base_branch: BaseBranch,
     graph_data: GraphData,
     /// The source `graph_data` was loaded from. `None` once it is outdated, in
     /// which case the old rows stay visible until new ones arrive.
@@ -71,7 +72,7 @@ pub(crate) struct GraphSection {
     scroll_handle: UniformListScrollHandle,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     open_commit_task: Option<Task<Option<()>>>,
-    _default_branch_task: Option<Task<()>>,
+    _base_branch_task: Option<Task<()>>,
     _repository_subscription: Option<Subscription>,
 }
 
@@ -85,9 +86,10 @@ impl GraphSection {
     ) -> Self {
         Self {
             state,
+            max_window_fraction: MAX_WINDOW_FRACTION,
             workspace,
             repository: None,
-            default_branch: DefaultBranch::Resolving,
+            base_branch: BaseBranch::Resolving,
             graph_data: GraphData::new(accent_colors_count(cx.theme().accents())),
             loaded_source: None,
             is_loading: true,
@@ -97,9 +99,22 @@ impl GraphSection {
             scroll_handle: UniformListScrollHandle::new(),
             context_menu: None,
             open_commit_task: None,
-            _default_branch_task: None,
+            _base_branch_task: None,
             _repository_subscription: None,
         }
+    }
+
+    /// The branch the current one was created from, once it is known.
+    pub(crate) fn base_branch(&self) -> Option<&SharedString> {
+        match &self.base_branch {
+            BaseBranch::Resolving => None,
+            BaseBranch::Resolved(base_branch) => base_branch.as_ref(),
+        }
+    }
+
+    pub(crate) fn set_max_window_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        self.max_window_fraction = fraction;
+        cx.notify();
     }
 
     pub(crate) fn state(&self) -> &GraphSectionState {
@@ -118,13 +133,13 @@ impl GraphSection {
             .as_ref()
             .map(|repository| cx.subscribe(repository, Self::on_repository_event));
         self.repository = repository;
-        self.default_branch = DefaultBranch::Resolving;
+        self.base_branch = BaseBranch::Resolving;
         self.graph_data.clear();
         self.loaded_source = None;
         self.selected_sha = None;
         self.context_menu = None;
         self.open_commit_task = None;
-        self.resolve_default_branch(cx);
+        self.resolve_base_branch(cx);
         cx.notify();
     }
 
@@ -144,14 +159,12 @@ impl GraphSection {
                     cx.notify();
                 }
             }
-            RepositoryEvent::BranchListChanged => {
+            RepositoryEvent::HeadChanged | RepositoryEvent::BranchListChanged => {
                 self.loaded_source = None;
-                self.resolve_default_branch(cx);
+                self.resolve_base_branch(cx);
                 cx.notify();
             }
-            RepositoryEvent::HeadChanged
-            | RepositoryEvent::TagsChanged
-            | RepositoryEvent::StashEntriesChanged => {
+            RepositoryEvent::TagsChanged | RepositoryEvent::StashEntriesChanged => {
                 self.loaded_source = None;
                 cx.notify();
             }
@@ -159,20 +172,20 @@ impl GraphSection {
         }
     }
 
-    fn resolve_default_branch(&mut self, cx: &mut Context<Self>) {
+    fn resolve_base_branch(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.as_ref() else {
-            self._default_branch_task = None;
+            self._base_branch_task = None;
             return;
         };
-        let default_branch = repository.update(cx, |repository, _| repository.default_branch(true));
-        self._default_branch_task = Some(cx.spawn(async move |this, cx| {
-            let default_branch = default_branch
+        let base_branch = repository.update(cx, |repository, _| repository.base_branch());
+        self._base_branch_task = Some(cx.spawn(async move |this, cx| {
+            let base_branch = base_branch
                 .await
                 .ok()
                 .and_then(ResultExt::log_err)
                 .flatten();
             this.update(cx, |this, cx| {
-                this.default_branch = DefaultBranch::Resolved(default_branch);
+                this.base_branch = BaseBranch::Resolved(base_branch);
                 cx.notify();
             })
             .ok();
@@ -187,7 +200,7 @@ impl GraphSection {
         match self.state.scope {
             GraphScope::AllBranches => Some(LogSource::All),
             GraphScope::Auto => {
-                let DefaultBranch::Resolved(default_branch) = &self.default_branch else {
+                let BaseBranch::Resolved(base_branch) = &self.base_branch else {
                     return None;
                 };
                 let upstream = repository
@@ -197,7 +210,7 @@ impl GraphSection {
                     .map(|upstream| upstream.ref_name.clone());
                 let mut refs = vec![SharedString::from("HEAD")];
                 refs.extend(upstream);
-                refs.extend(default_branch.clone());
+                refs.extend(base_branch.clone());
                 Some(LogSource::Refs(refs))
             }
         }
@@ -439,7 +452,7 @@ impl GraphSection {
                 let this = this.clone();
                 Some(ContextMenu::build(window, cx, move |menu, _, _| {
                     [
-                        (GraphScope::Auto, "Current, Upstream and Default Branch"),
+                        (GraphScope::Auto, "Current, Upstream and Base Branch"),
                         (GraphScope::AllBranches, "All Branches"),
                     ]
                     .into_iter()
@@ -667,7 +680,7 @@ impl GraphSection {
 
     fn resize(&mut self, event: &DragMoveEvent<DraggedGraphSectionEdge>, window: &Window) {
         let height = event.bounds.bottom() - event.event.position.y;
-        let max_height = (window.viewport_size().height * MAX_WINDOW_FRACTION).max(MIN_HEIGHT);
+        let max_height = (window.viewport_size().height * self.max_window_fraction).max(MIN_HEIGHT);
         self.state.height = height.clamp(MIN_HEIGHT, max_height).into();
     }
 }
@@ -695,7 +708,7 @@ impl Render for GraphSection {
             .track_focus(&self.focus_handle)
             .when(expanded, |this| {
                 this.h(px(self.state.height))
-                    .max_h(window.viewport_size().height * MAX_WINDOW_FRACTION)
+                    .max_h(window.viewport_size().height * self.max_window_fraction)
                     .on_drag_move::<DraggedGraphSectionEdge>(cx.listener(
                         |this, event, window, cx| {
                             this.resize(event, window);

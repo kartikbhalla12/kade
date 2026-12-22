@@ -619,6 +619,43 @@ async fn read_shallow_file(shallow_file_path: &Path) -> Result<Option<String>> {
 }
 
 /// Git parses an argument that starts with `-` as an option, even where it expects a revision.
+/// Turns a recorded base into the name of an existing branch, preferring what a
+/// local branch tracks because the local copy is often out of date.
+async fn resolve_branch_base(
+    git: &GitBinary,
+    candidate: &str,
+    branch: &str,
+) -> Option<SharedString> {
+    ensure_revision_is_not_an_option(candidate).ok()?;
+    let mut base_ref = git
+        .run(&["rev-parse", "--symbolic-full-name", candidate])
+        .await
+        .ok()?;
+    if base_ref == format!("refs/heads/{branch}") {
+        return None;
+    }
+    if base_ref.starts_with("refs/heads/") {
+        let upstream = git
+            .run(&["for-each-ref", "--format=%(upstream)", &base_ref])
+            .await
+            .unwrap_or_default();
+        if !upstream.is_empty()
+            && git
+                .run(&["rev-parse", "--verify", "--quiet", &upstream])
+                .await
+                .is_ok()
+        {
+            base_ref = upstream;
+        }
+    }
+    if let Some(remote_branch) = base_ref.strip_prefix("refs/remotes/") {
+        let (_, name) = remote_branch.split_once('/')?;
+        return (name != branch).then(|| remote_branch.to_string().into());
+    }
+    let local_branch = base_ref.strip_prefix("refs/heads/")?;
+    Some(local_branch.to_string().into())
+}
+
 fn ensure_revision_is_not_an_option(revision: &str) -> Result<()> {
     anyhow::ensure!(
         !revision.starts_with('-'),
@@ -1119,6 +1156,12 @@ pub trait GitRepository: Send + Sync {
         &self,
         include_remote_name: bool,
     ) -> BoxFuture<'_, Result<Option<SharedString>>>;
+
+    /// The branch the checked out branch was created from, if git or another
+    /// editor recorded it. Remote branches keep their remote's name.
+    fn branch_base(&self) -> BoxFuture<'_, Result<Option<SharedString>>> {
+        async { Ok(None) }.boxed()
+    }
 
     /// Runs `git rev-list --parents` to get the commit graph structure.
     /// Returns commit SHAs and their parent SHAs for building the graph visualization.
@@ -3312,6 +3355,65 @@ impl GitRepository for RealGitRepository {
                 }
 
                 Ok(None)
+            })
+            .boxed()
+    }
+
+    fn branch_base(&self) -> BoxFuture<'_, Result<Option<SharedString>>> {
+        // `HEAD` and its reflog belong to the worktree.
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                let git = git?;
+                let Ok(branch) = git.run(&["symbolic-ref", "--short", "HEAD"]).await else {
+                    return Ok(None);
+                };
+
+                // Written by GitLens and VS Code.
+                for key in [
+                    "gk-merge-target-user",
+                    "gk-merge-target",
+                    "gk-merge-base",
+                    "vscode-merge-base",
+                ] {
+                    let key = format!("branch.{branch}.{key}");
+                    if let Ok(candidate) = git.run(&["config", "--get", &key]).await
+                        && let Some(base) = resolve_branch_base(&git, &candidate, &branch).await
+                    {
+                        return Ok(Some(base));
+                    }
+                }
+
+                let branch_ref = format!("refs/heads/{branch}");
+                let reflog = git
+                    .run(&["reflog", "show", "--format=%gs", &branch_ref, "--"])
+                    .await
+                    .unwrap_or_default();
+                let Some(created_from) = reflog
+                    .lines()
+                    .last()
+                    .and_then(|line| line.strip_prefix("branch: Created from "))
+                else {
+                    return Ok(None);
+                };
+                if created_from != "HEAD" {
+                    return Ok(resolve_branch_base(&git, created_from, &branch).await);
+                }
+
+                let head_reflog = git
+                    .run(&["reflog", "show", "--format=%gs", "HEAD", "--"])
+                    .await
+                    .unwrap_or_default();
+                let previous_branch = head_reflog.lines().rev().find_map(|line| {
+                    let (from, to) = line
+                        .strip_prefix("checkout: moving from ")?
+                        .split_once(" to ")?;
+                    (to == branch).then_some(from)
+                });
+                match previous_branch {
+                    Some(candidate) => Ok(resolve_branch_base(&git, candidate, &branch).await),
+                    None => Ok(None),
+                }
             })
             .boxed()
     }
@@ -6052,6 +6154,68 @@ mod tests {
 
         let details = repo.show("docs/rewrite".to_string()).await.unwrap();
         assert_eq!(details.sha.as_ref(), commit_sha.to_string());
+    }
+
+    #[gpui::test]
+    async fn test_branch_base(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let repo_dir = tempfile::tempdir().expect("failed to create a directory");
+        let path = repo_dir.path();
+        git_init_repo(path);
+        git_command(path, ["commit", "--allow-empty", "-m", "Initial commit"]);
+        let repo =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .expect("failed to open repository");
+        let base = async || repo.branch_base().await.expect("lookup should succeed");
+
+        assert_eq!(base().await, None, "the first branch has no base");
+
+        git_command(path, ["checkout", "-b", "release/1.0"]);
+        git_command(path, ["checkout", "-b", "from-head"]);
+        assert_eq!(base().await, Some("release/1.0".into()));
+
+        git_command(path, ["checkout", "-b", "from-name", "main"]);
+        assert_eq!(base().await, Some("main".into()));
+
+        // A remote branch, whose copy pushed under the same name is not a base.
+        for name in ["release/2.0", "from-remote"] {
+            let remote_ref = format!("refs/remotes/origin/{name}");
+            git_command(path, ["update-ref", &remote_ref, "HEAD"]);
+        }
+        git_command(
+            path,
+            [
+                "checkout",
+                "--no-track",
+                "-b",
+                "from-remote",
+                "origin/release/2.0",
+            ],
+        );
+        assert_eq!(base().await, Some("origin/release/2.0".into()));
+
+        git_command(
+            path,
+            [
+                "config",
+                "branch.from-remote.vscode-merge-base",
+                "origin/from-remote",
+            ],
+        );
+        assert_eq!(base().await, Some("origin/release/2.0".into()));
+        git_command(
+            path,
+            [
+                "config",
+                "branch.from-remote.vscode-merge-base",
+                "release/1.0",
+            ],
+        );
+        assert_eq!(base().await, Some("release/1.0".into()));
+
+        git_command(path, ["checkout", "--detach"]);
+        assert_eq!(base().await, None);
     }
 
     #[test]

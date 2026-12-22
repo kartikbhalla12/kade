@@ -9950,6 +9950,22 @@ impl Repository {
         )
     }
 
+    /// The branch the current branch was created from, or the default branch
+    /// when that is not known.
+    pub fn base_branch(&mut self) -> oneshot::Receiver<Result<Option<SharedString>>> {
+        self.send_job("base_branch", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    match backend.branch_base().await.log_err().flatten() {
+                        Some(base) => Ok(Some(base)),
+                        None => backend.default_branch(true).await,
+                    }
+                }
+                RepositoryState::Remote(_) => Ok(None),
+            }
+        })
+    }
+
     pub fn default_branch(
         &mut self,
         include_remote_name: bool,

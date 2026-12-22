@@ -70,8 +70,10 @@ use workspace::{
     item::{Item, ItemEvent, TabTooltipContent},
 };
 
+mod commits_section;
 mod graph_section;
 
+pub(crate) use commits_section::{CommitsSection, CommitsSectionEvent, CommitsSectionState};
 pub(crate) use graph_section::{GraphSection, GraphSectionEvent, GraphSectionState};
 
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.5);
@@ -272,24 +274,25 @@ struct ChangedFileEntry {
 
 impl ChangedFileEntry {
     fn from_commit_file(file: &CommitFile, _cx: &App) -> Self {
-        let file_name: SharedString = file
-            .path
-            .file_name()
-            .map(|n| n.to_string())
-            .unwrap_or_default()
-            .into();
-        let dir_path: SharedString = file
-            .path
-            .parent()
-            .map(|p| p.as_unix_str().to_string())
-            .unwrap_or_default()
-            .into();
-
         let status_code = match (&file.old_text, &file.new_text) {
             (None, Some(_)) => StatusCode::Added,
             (Some(_), None) => StatusCode::Deleted,
             _ => StatusCode::Modified,
         };
+        Self::new(file.path.clone(), status_code)
+    }
+
+    fn new(repo_path: RepoPath, status_code: StatusCode) -> Self {
+        let file_name: SharedString = repo_path
+            .file_name()
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+            .into();
+        let dir_path: SharedString = repo_path
+            .parent()
+            .map(|p| p.as_unix_str().to_string())
+            .unwrap_or_default()
+            .into();
 
         let status = FileStatus::Tracked(TrackedStatus {
             index_status: status_code,
@@ -300,7 +303,7 @@ impl ChangedFileEntry {
             status,
             file_name,
             dir_path,
-            repo_path: file.path.clone(),
+            repo_path,
         }
     }
 

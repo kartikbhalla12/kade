@@ -254,7 +254,9 @@ impl CommitView {
                 .filter_map(|item| item.downcast::<CommitView>())
                 .find(|view| {
                     let view = view.read(cx);
-                    view.commit.sha == commit_sha && view.stash.is_none()
+                    view.commit.sha == commit_sha
+                        && view.stash.is_none()
+                        && view.file_filter == options.file_filter
                 });
             if let Some(existing) = existing {
                 workspace.update(cx, |workspace, cx| {
@@ -264,6 +266,7 @@ impl CommitView {
             }
         }
         let preview = options.preview;
+        let file_filter = options.file_filter.clone();
         let commit_diff = repo
             .update(cx, |repo, cx| {
                 repo.load_commit_diff(commit_sha.clone(), ignore_shallow_boundary, cx)
@@ -307,14 +310,25 @@ impl CommitView {
                     let pane = workspace.active_pane();
                     pane.update(cx, |pane, cx| {
                         let ix = pane.items().position(|item| {
+                            // A preview only replaces the preview tab, never a tab
+                            // that shows other files of the same commit.
+                            if preview {
+                                return false;
+                            }
                             let commit_view = item.downcast::<CommitView>();
-                            commit_view.is_some_and(|view| view.read(cx).commit.sha == commit_sha)
+                            commit_view.is_some_and(|view| {
+                                let view = view.read(cx);
+                                view.commit.sha == commit_sha && view.file_filter == file_filter
+                            })
                         });
                         if let Some(ix) = ix {
                             let existing = pane
                                 .items()
                                 .filter_map(|item| item.downcast::<CommitView>())
-                                .find(|view| view.read(cx).commit.sha == commit_sha)
+                                .find(|view| {
+                                    let view = view.read(cx);
+                                    view.commit.sha == commit_sha && view.file_filter == file_filter
+                                })
                                 .unwrap();
 
                             pane.remove_item(existing.item_id(), false, false, window, cx);

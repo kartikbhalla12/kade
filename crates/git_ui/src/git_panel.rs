@@ -11,7 +11,10 @@ use crate::commit_context_menu::{
 use crate::commit_modal::CommitModal;
 use crate::commit_tooltip::{CommitAvatar, CommitTooltip};
 use crate::commit_view::CommitView;
-use crate::git_graph::{GraphSection, GraphSectionEvent, GraphSectionState};
+use crate::git_graph::{
+    CommitsSection, CommitsSectionEvent, CommitsSectionState, GraphSection, GraphSectionEvent,
+    GraphSectionState,
+};
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::issue_links::linked_subject;
 use crate::project_diff::{Diff, ProjectDiff};
@@ -630,6 +633,8 @@ struct SerializedGitPanel {
     commit_editor_collapsed: Option<bool>,
     #[serde(default)]
     graph: GraphSectionState,
+    #[serde(default)]
+    commits: CommitsSectionState,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -682,7 +687,7 @@ fn commit_history_from_response(
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
-enum Section {
+pub(crate) enum Section {
     Conflict,
     Tracked,
     New,
@@ -786,12 +791,39 @@ impl StageIntent {
     }
 }
 
+pub(crate) fn commit_history_log_source(
+    active_repository: &Entity<Repository>,
+    cx: &App,
+) -> Option<LogSource> {
+    let repository = active_repository.read(cx);
+    let head_commit = repository.head_commit.as_ref()?;
+    if let Some(branch) = repository.branch.as_ref() {
+        Some(LogSource::Branch(branch.name().to_string().into()))
+    } else {
+        Some(LogSource::Sha(head_commit.sha.as_ref().parse().ok()?))
+    }
+}
+
+pub(crate) fn git_remote_for_repository(
+    repository: &Entity<Repository>,
+    cx: &mut App,
+) -> Option<GitRemote> {
+    let remote_url = repository.read(cx).default_remote_url()?;
+    let provider_registry = GitHostingProviderRegistry::default_global(cx);
+    let (provider, parsed) = parse_git_remote_url(provider_registry, &remote_url)?;
+    Some(GitRemote {
+        host: provider,
+        owner: parsed.owner.into(),
+        repo: parsed.repo.into(),
+    })
+}
+
 const STATUS_LETTER_WIDTH: Rems = rems(1.);
 
 /// The letter, description and color for a file's status, as shown in
 /// `section`. A partially staged file can differ between its two rows, such as
 /// a new file that was modified again after being staged.
-fn status_letter(
+pub(crate) fn status_letter(
     status: FileStatus,
     section: Option<Section>,
 ) -> (&'static str, &'static str, Color) {
@@ -1397,6 +1429,7 @@ pub struct GitPanel {
     git_access_task: Option<Task<()>>,
     open_clicked_diff_task: Option<Task<()>>,
     graph_section: Entity<GraphSection>,
+    commits_section: Entity<CommitsSection>,
     commit_menu_handle: PopoverMenuHandle<ContextMenu>,
     changes_actions_menu_handle: PopoverMenuHandle<ContextMenu>,
     remote_action_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -1543,6 +1576,10 @@ impl GitPanel {
         let graph_section_state = serialized_panel
             .as_ref()
             .map(|panel| panel.graph.clone())
+            .unwrap_or_default();
+        let commits_section_state = serialized_panel
+            .as_ref()
+            .map(|panel| panel.commits.clone())
             .unwrap_or_default();
         let commit_editor_was_serialized = serialized_panel
             .as_ref()
@@ -1742,7 +1779,19 @@ impl GitPanel {
             let graph_section =
                 cx.new(|cx| GraphSection::new(graph_section_state, workspace.weak_handle(), cx));
             cx.subscribe(&graph_section, |this, _, event, cx| match event {
-                GraphSectionEvent::StateChanged => this.serialize(cx),
+                GraphSectionEvent::StateChanged => this.commit_sections_changed(cx),
+            })
+            .detach();
+            let commits_section = cx.new(|cx| {
+                CommitsSection::new(
+                    commits_section_state,
+                    workspace.weak_handle(),
+                    graph_section.clone(),
+                    cx,
+                )
+            });
+            cx.subscribe(&commits_section, |this, _, event, cx| match event {
+                CommitsSectionEvent::StateChanged => this.commit_sections_changed(cx),
             })
             .detach();
 
@@ -1816,6 +1865,7 @@ impl GitPanel {
                 git_access_task: None,
                 open_clicked_diff_task: None,
                 graph_section,
+                commits_section,
                 commit_menu_handle: PopoverMenuHandle::default(),
                 changes_actions_menu_handle: PopoverMenuHandle::default(),
                 remote_action_menu_handle: PopoverMenuHandle::default(),
@@ -1826,6 +1876,7 @@ impl GitPanel {
                 change_entry_indices: HashMap::default(),
             };
 
+            this.balance_commit_sections(cx);
             this.schedule_update(window, cx);
             this
         })
@@ -2326,6 +2377,25 @@ impl GitPanel {
             .map(|id| format!("{}-{:?}", GIT_PANEL_KEY, id))
     }
 
+    fn commit_sections_changed(&mut self, cx: &mut Context<Self>) {
+        self.balance_commit_sections(cx);
+        self.serialize(cx);
+    }
+
+    /// Makes the graph and commits sections share the panel when both are open,
+    /// so the changes above them stay reachable.
+    fn balance_commit_sections(&mut self, cx: &mut Context<Self>) {
+        let both_expanded = self.graph_section.read(cx).state().expanded
+            && self.commits_section.read(cx).state().expanded;
+        let max_window_fraction = if both_expanded { 0.35 } else { 0.7 };
+        self.graph_section.update(cx, |section, cx| {
+            section.set_max_window_fraction(max_window_fraction, cx);
+        });
+        self.commits_section.update(cx, |section, cx| {
+            section.set_max_window_fraction(max_window_fraction, cx);
+        });
+    }
+
     fn serialize(&mut self, cx: &mut Context<Self>) {
         let signoff_enabled = self.signoff_enabled;
         let commit_editor_collapsed = self
@@ -2333,6 +2403,7 @@ impl GitPanel {
             .then_some(self.commit_editor_layout.is_collapsed());
         let commit_messages = self.serialized_commit_messages(cx);
         let graph = self.graph_section.read(cx).state().clone();
+        let commits = self.commits_section.read(cx).state().clone();
         let kvp = KeyValueStore::global(cx);
 
         self.pending_serialization = cx.spawn(async move |git_panel, cx| {
@@ -2361,6 +2432,7 @@ impl GitPanel {
                             commit_messages,
                             commit_editor_collapsed,
                             graph,
+                            commits,
                         })?,
                     )
                     .await?;
@@ -5941,6 +6013,9 @@ impl GitPanel {
         self.graph_section.update(cx, |graph_section, cx| {
             graph_section.set_repository(self.active_repository.clone(), cx);
         });
+        self.commits_section.update(cx, |commits_section, cx| {
+            commits_section.set_repository(self.active_repository.clone(), cx);
+        });
         if active_repository_changed {
             self.update_active_history_sha(cx);
             self.reset_branch_state(window, cx);
@@ -8154,7 +8229,7 @@ impl GitPanel {
             return;
         };
 
-        let Some(log_source) = Self::commit_history_log_source(active_repository, cx) else {
+        let Some(log_source) = commit_history_log_source(active_repository, cx) else {
             return;
         };
         let log_order = LogOrder::DateOrder;
@@ -8199,7 +8274,7 @@ impl GitPanel {
             return;
         };
 
-        let Some(log_source) = Self::commit_history_log_source(&active_repository, cx) else {
+        let Some(log_source) = commit_history_log_source(&active_repository, cx) else {
             // No HEAD commit at all (unborn/empty repository).
             self.set_commit_history(CommitHistory::Loaded(Rc::from([])), cx);
             return;
@@ -8235,29 +8310,8 @@ impl GitPanel {
         }
     }
 
-    fn commit_history_log_source(
-        active_repository: &Entity<Repository>,
-        cx: &App,
-    ) -> Option<LogSource> {
-        let repository = active_repository.read(cx);
-        let head_commit = repository.head_commit.as_ref()?;
-        if let Some(branch) = repository.branch.as_ref() {
-            Some(LogSource::Branch(branch.name().to_string().into()))
-        } else {
-            Some(LogSource::Sha(head_commit.sha.as_ref().parse().ok()?))
-        }
-    }
-
     fn git_remote(&self, cx: &mut App) -> Option<GitRemote> {
-        let repo = self.active_repository.as_ref()?;
-        let remote_url = repo.read(cx).default_remote_url()?;
-        let provider_registry = GitHostingProviderRegistry::default_global(cx);
-        let (provider, parsed) = parse_git_remote_url(provider_registry, &remote_url)?;
-        Some(GitRemote {
-            host: provider,
-            owner: parsed.owner.into(),
-            repo: parsed.repo.into(),
-        })
+        git_remote_for_repository(self.active_repository.as_ref()?, cx)
     }
 
     fn render_commit_history(
@@ -10449,6 +10503,7 @@ impl Render for GitPanel {
                             })
                             .when(!self.commit_editor_layout.is_expanded(), |this| {
                                 this.child(self.graph_section.clone())
+                                    .child(self.commits_section.clone())
                             }),
                         GitPanelTab::History => this.child(self.render_history_tab(window, cx)),
                     })
@@ -14311,6 +14366,7 @@ mod tests {
                 commit_messages: panel.serialized_commit_messages(cx),
                 commit_editor_collapsed: None,
                 graph: GraphSectionState::default(),
+                commits: CommitsSectionState::default(),
             }
         });
 
@@ -14356,6 +14412,7 @@ mod tests {
             signoff_enabled: false,
             commit_editor_collapsed: None,
             graph: GraphSectionState::default(),
+            commits: CommitsSectionState::default(),
             commit_messages: BTreeMap::from_iter([(
                 path!("/root/other-project").to_string(),
                 SerializedCommitMessage {
@@ -14456,6 +14513,7 @@ mod tests {
             commit_messages: panel.serialized_commit_messages(cx),
             commit_editor_collapsed: None,
             graph: GraphSectionState::default(),
+            commits: CommitsSectionState::default(),
         });
         let buffer = repository.read_with(cx, |repository, _| {
             repository.commit_message_buffer().unwrap().clone()
@@ -14553,6 +14611,7 @@ mod tests {
             commit_messages: panel.serialized_commit_messages(cx),
             commit_editor_collapsed: None,
             graph: GraphSectionState::default(),
+            commits: CommitsSectionState::default(),
         });
 
         // Simulate a restart and restore from the serialized state.
