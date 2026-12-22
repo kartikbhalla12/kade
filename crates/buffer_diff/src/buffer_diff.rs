@@ -17,6 +17,12 @@ use text::{
 };
 use util::{ResultExt, debug_panic};
 
+mod line_selection;
+pub use line_selection::{
+    SelectedDiffLines, affected_rows, apply_selected_lines, base_rows_for_rows, line_edits,
+    map_unchanged_rows,
+};
+
 pub const MAX_WORD_DIFF_LINE_COUNT: usize = 5;
 
 pub struct BufferDiff {
@@ -45,6 +51,22 @@ pub trait DiffOperations {
         _diff: Entity<BufferDiff>,
         _buffer: Option<Entity<language::Buffer>>,
         _buffer_ranges: Vec<Range<Anchor>>,
+        _cx: &mut App,
+    ) {
+    }
+    fn stage_lines(
+        &self,
+        _diff: Entity<BufferDiff>,
+        _buffer: Option<Entity<language::Buffer>>,
+        _lines: SelectedDiffLines,
+        _cx: &mut App,
+    ) {
+    }
+    fn unstage_lines(
+        &self,
+        _diff: Entity<BufferDiff>,
+        _buffer: Option<Entity<language::Buffer>>,
+        _lines: SelectedDiffLines,
         _cx: &mut App,
     ) {
     }

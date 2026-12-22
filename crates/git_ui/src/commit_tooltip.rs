@@ -266,12 +266,13 @@ impl CommitTooltip {
         cx: &mut Context<Self>,
     ) -> Self {
         let markdown = cx.new(|cx| {
+            let message = commit
+                .message
+                .as_ref()
+                .map(|message| message.message.clone())
+                .unwrap_or_default();
             Markdown::new(
-                commit
-                    .message
-                    .as_ref()
-                    .map(|message| message.message.clone())
-                    .unwrap_or_default(),
+                crate::issue_links::link_issues_in_markdown(message, cx),
                 None,
                 None,
                 cx,

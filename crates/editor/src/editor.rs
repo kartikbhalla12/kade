@@ -2645,31 +2645,26 @@ impl Editor {
                     editor.refresh_sticky_headers(&editor.snapshot(window, cx), cx);
                 }
                 EditorEvent::Edited { .. } => {
-                    let vim_mode = vim_mode_setting::VimModeSetting::try_get(cx)
-                        .map(|vim_mode| vim_mode.0)
+                    let display_map = editor.display_snapshot(cx);
+                    let selections = editor.selections.all_adjusted_display(&display_map);
+                    let pop_state = editor
+                        .change_list
+                        .last()
+                        .map(|previous| {
+                            previous.len() == selections.len()
+                                && previous.iter().enumerate().all(|(ix, p)| {
+                                    p.to_display_point(&display_map).row()
+                                        == selections[ix].head().row()
+                                })
+                        })
                         .unwrap_or(false);
-                    if !vim_mode {
-                        let display_map = editor.display_snapshot(cx);
-                        let selections = editor.selections.all_adjusted_display(&display_map);
-                        let pop_state = editor
-                            .change_list
-                            .last()
-                            .map(|previous| {
-                                previous.len() == selections.len()
-                                    && previous.iter().enumerate().all(|(ix, p)| {
-                                        p.to_display_point(&display_map).row()
-                                            == selections[ix].head().row()
-                                    })
-                            })
-                            .unwrap_or(false);
-                        let new_positions = selections
-                            .into_iter()
-                            .map(|s| display_map.display_point_to_anchor(s.head(), Bias::Left))
-                            .collect();
-                        editor
-                            .change_list
-                            .push_to_change_list(pop_state, new_positions);
-                    }
+                    let new_positions = selections
+                        .into_iter()
+                        .map(|s| display_map.display_point_to_anchor(s.head(), Bias::Left))
+                        .collect();
+                    editor
+                        .change_list
+                        .push_to_change_list(pop_state, new_positions);
                 }
                 _ => (),
             },
@@ -2784,10 +2779,6 @@ impl Editor {
             EditorMode::Minimap { .. } => "minimap",
             EditorMode::Full { .. } => "full",
         };
-
-        if EditorSettings::jupyter_enabled(cx) {
-            key_context.add("jupyter");
-        }
 
         key_context.set("mode", mode);
         if self.pending_rename.is_some() {
@@ -4505,6 +4496,9 @@ impl Editor {
             });
 
         let run_to_cursor = window.is_action_available(&RunToCursor, cx);
+        let show_breakpoints = self
+            .show_breakpoints
+            .unwrap_or(EditorSettings::get_global(cx).gutter.breakpoints);
 
         let toggle_state_entry: Option<(&str, Box<dyn Action>)> =
             breakpoint.as_ref().map(|bp| match bp.1.state {
@@ -4564,48 +4558,67 @@ impl Editor {
                     )
                     .separator()
                 })
-                .when_some(toggle_state_entry, |this, (msg, action)| {
-                    this.entry(msg, Some(action), {
-                        let weak_editor = weak_editor.clone();
-                        let breakpoint = breakpoint.clone();
-                        move |_window, cx| {
-                            weak_editor
-                                .update(cx, |this, cx| {
-                                    this.edit_breakpoint_at_anchor(
-                                        anchor,
-                                        breakpoint.as_ref().clone(),
-                                        BreakpointEditAction::InvertState,
-                                        cx,
-                                    );
-                                })
-                                .log_err();
-                        }
+                .when(show_breakpoints, |this| {
+                    this.when_some(toggle_state_entry, |this, (msg, action)| {
+                        this.entry(msg, Some(action), {
+                            let weak_editor = weak_editor.clone();
+                            let breakpoint = breakpoint.clone();
+                            move |_window, cx| {
+                                weak_editor
+                                    .update(cx, |this, cx| {
+                                        this.edit_breakpoint_at_anchor(
+                                            anchor,
+                                            breakpoint.as_ref().clone(),
+                                            BreakpointEditAction::InvertState,
+                                            cx,
+                                        );
+                                    })
+                                    .log_err();
+                            }
+                        })
                     })
-                })
-                .entry(
-                    set_breakpoint_msg,
-                    Some(crate::actions::ToggleBreakpoint.boxed_clone()),
-                    {
-                        let weak_editor = weak_editor.clone();
-                        let breakpoint = breakpoint.clone();
-                        move |_window, cx| {
-                            weak_editor
-                                .update(cx, |this, cx| {
-                                    this.edit_breakpoint_at_anchor(
-                                        anchor,
-                                        breakpoint.as_ref().clone(),
-                                        BreakpointEditAction::Toggle,
-                                        cx,
-                                    );
-                                })
-                                .log_err();
-                        }
-                    },
-                )
-                .entry(
-                    log_breakpoint_msg,
-                    Some(crate::actions::EditLogBreakpoint.boxed_clone()),
-                    {
+                    .entry(
+                        set_breakpoint_msg,
+                        Some(crate::actions::ToggleBreakpoint.boxed_clone()),
+                        {
+                            let weak_editor = weak_editor.clone();
+                            let breakpoint = breakpoint.clone();
+                            move |_window, cx| {
+                                weak_editor
+                                    .update(cx, |this, cx| {
+                                        this.edit_breakpoint_at_anchor(
+                                            anchor,
+                                            breakpoint.as_ref().clone(),
+                                            BreakpointEditAction::Toggle,
+                                            cx,
+                                        );
+                                    })
+                                    .log_err();
+                            }
+                        },
+                    )
+                    .entry(
+                        log_breakpoint_msg,
+                        Some(crate::actions::EditLogBreakpoint.boxed_clone()),
+                        {
+                            let breakpoint = breakpoint.clone();
+                            let weak_editor = weak_editor.clone();
+                            move |window, cx| {
+                                weak_editor
+                                    .update(cx, |this, cx| {
+                                        this.add_edit_breakpoint_block(
+                                            anchor,
+                                            breakpoint.as_ref(),
+                                            BreakpointPromptEditAction::Log,
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                    .log_err();
+                            }
+                        },
+                    )
+                    .entry(condition_breakpoint_msg, None, {
                         let breakpoint = breakpoint.clone();
                         let weak_editor = weak_editor.clone();
                         move |window, cx| {
@@ -4614,50 +4627,33 @@ impl Editor {
                                     this.add_edit_breakpoint_block(
                                         anchor,
                                         breakpoint.as_ref(),
-                                        BreakpointPromptEditAction::Log,
+                                        BreakpointPromptEditAction::Condition,
                                         window,
                                         cx,
                                     );
                                 })
                                 .log_err();
                         }
-                    },
-                )
-                .entry(condition_breakpoint_msg, None, {
-                    let breakpoint = breakpoint.clone();
-                    let weak_editor = weak_editor.clone();
-                    move |window, cx| {
-                        weak_editor
-                            .update(cx, |this, cx| {
-                                this.add_edit_breakpoint_block(
-                                    anchor,
-                                    breakpoint.as_ref(),
-                                    BreakpointPromptEditAction::Condition,
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .log_err();
-                    }
+                    })
+                    .entry(hit_condition_breakpoint_msg, None, {
+                        let breakpoint = breakpoint.clone();
+                        let weak_editor = weak_editor.clone();
+                        move |window, cx| {
+                            weak_editor
+                                .update(cx, |this, cx| {
+                                    this.add_edit_breakpoint_block(
+                                        anchor,
+                                        breakpoint.as_ref(),
+                                        BreakpointPromptEditAction::HitCondition,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .log_err();
+                        }
+                    })
+                    .separator()
                 })
-                .entry(hit_condition_breakpoint_msg, None, {
-                    let breakpoint = breakpoint.clone();
-                    let weak_editor = weak_editor.clone();
-                    move |window, cx| {
-                        weak_editor
-                            .update(cx, |this, cx| {
-                                this.add_edit_breakpoint_block(
-                                    anchor,
-                                    breakpoint.as_ref(),
-                                    BreakpointPromptEditAction::HitCondition,
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .log_err();
-                    }
-                })
-                .separator()
                 .entry(git_blame_msg, Some(Blame.boxed_clone()), {
                     let weak_editor = weak_editor.clone();
                     move |window, cx| {
@@ -10838,10 +10834,6 @@ impl Editor {
             .and_then(|e| e.to_str())
             .map(|a| a.to_string()));
 
-        let vim_mode = vim_mode_setting::VimModeSetting::try_get(cx)
-            .map(|vim_mode| vim_mode.0)
-            .unwrap_or(false);
-
         let edit_predictions_provider = all_language_settings(file, cx).edit_predictions.provider;
         let copilot_enabled = edit_predictions_provider
             == language::language_settings::EditPredictionProvider::Copilot;
@@ -10859,7 +10851,6 @@ impl Editor {
                 event_type,
                 type = if auto_saved {"autosave"} else {"manual"},
                 file_extension,
-                vim_mode,
                 copilot_enabled,
                 copilot_enabled_for_language,
                 edit_predictions_provider,
@@ -10869,7 +10860,6 @@ impl Editor {
             telemetry::event!(
                 event_type,
                 file_extension,
-                vim_mode,
                 copilot_enabled,
                 copilot_enabled_for_language,
                 edit_predictions_provider,

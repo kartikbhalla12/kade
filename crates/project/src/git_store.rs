@@ -18,6 +18,7 @@ use askpass::{AskPassDelegate, EncryptedPassword, IKnowWhatIAmDoingAndIHaveReadT
 use async_lock::Semaphore;
 use buffer_diff::{
     BufferDiff, DiffHunk, DiffHunkSecondaryStatus, DiffOperations, PendingHunk, PendingSense,
+    SelectedDiffLines, apply_selected_lines, line_edits, map_unchanged_rows,
 };
 use client::ProjectId;
 use collections::HashMap;
@@ -39,11 +40,13 @@ use git::{
     blame::Blame,
     parse_git_remote_url,
     repository::{
-        Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
-        CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions, FileHistoryChangedFileSets,
-        GitAccess, GitCommitTemplate, GitRepository, InitialGraphCommitData, LogOrder, LogSource,
-        PushOptions, Remote, RemoteCommandOutput, RepoPath, ResetMode, SearchCommitArgs,
-        UpstreamTrackingStatus, Worktree as GitWorktree, delete_branch_flag, is_binary_content,
+        Branch, BranchesScanResult, CommitAction, CommitActionOutcome, CommitData, CommitDetails,
+        CommitFileStatus, CommitOptions, CreateWorktreeTarget, DiffStatType, DiffType,
+        FetchOptions, FileHistoryChangedFileSets, FileRevision, GitAccess, GitCommitTemplate,
+        GitRepository, InProgressOperation, InitialGraphCommitData, LineRange, LogOrder, LogSource,
+        PushOptions, Remote, RemoteCommandOutput, RepoPath, ResetImpact, ResetMode,
+        SearchCommitArgs, UpstreamTrackingStatus, Worktree as GitWorktree, delete_branch_flag,
+        is_binary_content,
     },
     stash::{GitStash, StashEntry},
     status::{
@@ -545,6 +548,49 @@ impl DiffOperations for GitDiffOperations {
         });
         result.and_then(|result| result).log_err();
     }
+
+    fn stage_lines(
+        &self,
+        diff: Entity<BufferDiff>,
+        buffer: Option<Entity<Buffer>>,
+        lines: SelectedDiffLines,
+        cx: &mut App,
+    ) {
+        self.change_index_lines(true, diff, buffer, lines, cx);
+    }
+
+    fn unstage_lines(
+        &self,
+        diff: Entity<BufferDiff>,
+        buffer: Option<Entity<Buffer>>,
+        lines: SelectedDiffLines,
+        cx: &mut App,
+    ) {
+        self.change_index_lines(false, diff, buffer, lines, cx);
+    }
+}
+
+impl GitDiffOperations {
+    fn change_index_lines(
+        &self,
+        stage: bool,
+        diff: Entity<BufferDiff>,
+        buffer: Option<Entity<Buffer>>,
+        lines: SelectedDiffLines,
+        cx: &mut App,
+    ) {
+        if (stage && !self.supports_staging()) || (!stage && !self.supports_unstaging()) {
+            return;
+        }
+        self.project
+            .update(cx, |project, cx| {
+                project.git_store().clone().update(cx, |git_store, cx| {
+                    git_store.change_index_lines(self.kind, stage, diff, buffer, lines, cx)
+                })
+            })
+            .and_then(|result| result)
+            .log_err();
+    }
 }
 
 struct IndexTextFile {
@@ -742,6 +788,8 @@ pub struct RepositoryId(pub u64);
 pub struct MergeDetails {
     pub merge_heads_by_conflicted_path: TreeMap<RepoPath, Vec<Option<SharedString>>>,
     pub message: Option<SharedString>,
+    /// The operation that is waiting to be continued or aborted.
+    pub operation: Option<InProgressOperation>,
 }
 
 #[derive(Clone)]
@@ -1829,6 +1877,108 @@ impl GitStore {
             diff.set_pending_hunks(&pending, &index_snapshot, cx);
         });
 
+        self.write_optimistic_index(buffer_id, cx);
+        Ok(())
+    }
+
+    pub fn is_buffer_conflicted(&self, buffer_id: BufferId, cx: &App) -> bool {
+        self.repository_and_path_for_buffer_id(buffer_id, cx)
+            .and_then(|(repository, path)| repository.read(cx).status_for_path(&path))
+            .is_some_and(|entry| entry.status.is_conflicted())
+    }
+
+    /// Stages or unstages only the selected lines of `diff`.
+    ///
+    /// The selected rows belong to the texts that `diff` compares, so they are
+    /// first moved to the index, which may already differ from what is shown
+    /// because of earlier changes that are still being written.
+    fn change_index_lines(
+        &mut self,
+        kind: DiffKind,
+        stage: bool,
+        diff: Entity<BufferDiff>,
+        worktree_buffer: Option<Entity<Buffer>>,
+        lines: SelectedDiffLines,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let main_buffer_id = diff.read(cx).buffer_id;
+        let buffer_id = match kind {
+            DiffKind::Staged => *self
+                .buffer_ids_by_index_text_buffer_id
+                .get(&main_buffer_id)
+                .context("failed to find git state for index text buffer")?,
+            DiffKind::Unstaged | DiffKind::Uncommitted => main_buffer_id,
+            DiffKind::SinceOid(_) => anyhow::bail!("this diff does not involve the index"),
+        };
+        // The index has no single version of a conflicted file. Writing one would
+        // mark the conflict as resolved with only the selected lines.
+        anyhow::ensure!(
+            !self.is_buffer_conflicted(buffer_id, cx),
+            "resolve the conflict before staging some of its lines"
+        );
+        let diff_state = self
+            .diffs
+            .get(&buffer_id)
+            .cloned()
+            .context("failed to find git state for buffer")?;
+        let shown_index = diff_state
+            .read(cx)
+            .index_text_buffer()
+            .context("index text is not loaded")?
+            .read(cx)
+            .text();
+        let index = diff_state
+            .read(cx)
+            .pending_index_text(cx)
+            .map(|text| text.to_string())
+            .unwrap_or_default();
+        let base_text = diff.read(cx).base_text_string(cx);
+
+        let new_index = if stage {
+            let worktree_buffer = worktree_buffer.context("diff has no worktree buffer")?;
+            let worktree_buffer = worktree_buffer.read(cx);
+            let file_exists = worktree_buffer
+                .file()
+                .is_some_and(|file| file.disk_state().exists());
+            // The base is the index itself, or `HEAD` for the uncommitted diff.
+            let index_rows =
+                map_unchanged_rows(&base_text.unwrap_or_default(), &index, &lines.base_rows);
+            let new_index = apply_selected_lines(
+                &index,
+                &worktree_buffer.text(),
+                &index_rows,
+                &lines.buffer_rows,
+            );
+            (file_exists || !new_index.is_empty()).then_some(new_index)
+        } else {
+            let main_text = match kind {
+                DiffKind::Staged => shown_index.clone(),
+                _ => worktree_buffer
+                    .context("diff has no worktree buffer")?
+                    .read(cx)
+                    .text(),
+            };
+            let index_rows = map_unchanged_rows(&main_text, &index, &lines.buffer_rows);
+            let new_index = apply_selected_lines(
+                &index,
+                base_text.as_deref().unwrap_or_default(),
+                &index_rows,
+                &lines.base_rows,
+            );
+            // A new file with nothing left staged goes back to being untracked.
+            (base_text.is_some() || !new_index.is_empty()).then_some(new_index)
+        };
+        if new_index.as_deref() == Some(index.as_str()) {
+            return Ok(());
+        }
+
+        diff_state.update(cx, |diff_state, _| {
+            diff_state.pending_index_edits =
+                new_index.map(|new_index| line_edits(&shown_index, &new_index));
+        });
         self.write_optimistic_index(buffer_id, cx);
         Ok(())
     }
@@ -6602,6 +6752,7 @@ impl MergeDetails {
     ) -> bool {
         log::debug!("load merge details");
         self.message = backend.merge_message().await.map(SharedString::from);
+        self.operation = backend.operation_in_progress().await;
         let heads = backend
             .revparse_batch(vec![
                 "MERGE_HEAD".into(),
@@ -7480,6 +7631,38 @@ impl Repository {
                             .collect::<Result<Vec<_>>>()?,
                         is_shallow_boundary: response.is_shallow_boundary,
                     })
+                }
+            }
+        })
+    }
+
+    pub fn file_revisions(
+        &mut self,
+        path: RepoPath,
+    ) -> oneshot::Receiver<Result<Vec<FileRevision>>> {
+        self.send_job("file_revisions", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.file_revisions(path).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("file revisions are only supported locally")
+                }
+            }
+        })
+    }
+
+    pub fn line_revisions(
+        &mut self,
+        lines: LineRange,
+    ) -> oneshot::Receiver<Result<Vec<FileRevision>>> {
+        self.send_job("line_revisions", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.line_revisions(lines).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("line revisions are only supported locally")
                 }
             }
         })
@@ -9950,6 +10133,94 @@ impl Repository {
         )
     }
 
+    pub fn run_commit_action(
+        &mut self,
+        action: CommitAction,
+        commit: String,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<CommitActionOutcome>> {
+        let receiver = self.send_job("run_commit_action", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState {
+                    backend,
+                    environment,
+                    ..
+                }) => backend.run_commit_action(action, commit, environment).await,
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("this is only supported in local projects")
+                }
+            }
+        });
+        self.schedule_scan(None, cx);
+        receiver
+    }
+
+    pub fn finish_operation(
+        &mut self,
+        operation: InProgressOperation,
+        should_continue: bool,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<CommitActionOutcome>> {
+        let receiver = self.send_job("finish_operation", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState {
+                    backend,
+                    environment,
+                    ..
+                }) => {
+                    backend
+                        .finish_operation(operation, should_continue, environment)
+                        .await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("this is only supported in local projects")
+                }
+            }
+        });
+        self.schedule_scan(None, cx);
+        receiver
+    }
+
+    pub fn unpushed_commits(&mut self) -> oneshot::Receiver<Result<Vec<Oid>>> {
+        self.send_job("unpushed_commits", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.unpushed_commits().await
+                }
+                RepositoryState::Remote(_) => Ok(Vec::new()),
+            }
+        })
+    }
+
+    pub fn reset_impact(&mut self, commit: String) -> oneshot::Receiver<Result<ResetImpact>> {
+        self.send_job("reset_impact", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.reset_impact(commit).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("this is only supported in local projects")
+                }
+            }
+        })
+    }
+
+    /// The branch the current branch was created from, or the default branch
+    /// when that is not known.
+    pub fn base_branch(&mut self) -> oneshot::Receiver<Result<Option<SharedString>>> {
+        self.send_job("base_branch", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    match backend.branch_base().await.log_err().flatten() {
+                        Some(base) => Ok(Some(base)),
+                        None => backend.default_branch(true).await,
+                    }
+                }
+                RepositoryState::Remote(_) => Ok(None),
+            }
+        })
+    }
+
     pub fn default_branch(
         &mut self,
         include_remote_name: bool,
@@ -11620,6 +11891,14 @@ fn log_source_to_proto(log_source: &LogSource) -> proto::GitLogSource {
             LogSource::All => proto::git_log_source::Source::All(proto::GitLogSourceAll {}),
             LogSource::Branch(branch) => proto::git_log_source::Source::Branch(branch.to_string()),
             LogSource::Sha(sha) => proto::git_log_source::Source::Sha(sha.to_string()),
+            LogSource::Lines(lines) => {
+                proto::git_log_source::Source::Path(lines.path.as_unix_str().to_owned())
+            }
+            // The protocol has no equivalent. This fork cannot open remote
+            // projects, so showing only the first ref there is enough.
+            LogSource::Refs(refs) => proto::git_log_source::Source::Branch(
+                refs.first().map(ToString::to_string).unwrap_or_default(),
+            ),
             LogSource::Path(path) => {
                 proto::git_log_source::Source::Path(path.as_unix_str().to_owned())
             }
@@ -14457,7 +14736,10 @@ async fn compute_snapshot(
     log::debug!("new merge details: {merge_details:?}");
 
     this.update(cx, |this, cx| {
-        if conflicts_changed || statuses_by_path != this.snapshot.statuses_by_path {
+        if conflicts_changed
+            || statuses_by_path != this.snapshot.statuses_by_path
+            || merge_details.operation != this.snapshot.merge.operation
+        {
             cx.emit(RepositoryEvent::StatusesChanged);
         }
         if stash_entries != this.snapshot.stash_entries {

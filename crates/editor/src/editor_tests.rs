@@ -33698,6 +33698,180 @@ async fn test_edits_around_expanded_insertion_hunks(
 }
 
 #[gpui::test]
+async fn test_staging_selected_lines(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text("one\ntwo\nthree\n");
+    cx.set_index_text("one\ntwo\nthree\n");
+    cx.set_state("one\ntwo\nnew 1\nn«ew ˇ»2\nnew 3\nthree\n");
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        assert_eq!(
+            editor.selected_line_operations(cx),
+            crate::git::SelectedLineOperations {
+                stage: true,
+                unstage: true,
+                restore: true,
+            }
+        );
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("one\ntwo\nnew 2\nthree\n"));
+
+    // Staging again before the first change has been written keeps both.
+    cx.set_selections_state("one\ntwo\nnew 1\nnew 2\n«new 3\nˇ»three\n");
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.set_selections_state("one\ntwo\nˇnew 1\nnew 2\nnew 3\nthree\n");
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("one\ntwo\nnew 1\nnew 2\nnew 3\nthree\n"));
+
+    cx.set_selections_state("one\ntwo\n«new 1\nnew 2ˇ»\nnew 3\nthree\n");
+    cx.update_editor(|editor, window, cx| {
+        editor.unstage_selected_lines(&::git::UnstageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("one\ntwo\nnew 3\nthree\n"));
+    cx.assert_editor_state("one\ntwo\n«new 1\nnew 2ˇ»\nnew 3\nthree\n");
+}
+
+#[gpui::test]
+async fn test_staging_selected_modified_and_deleted_lines(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    let base = "a\nb\nc\nd\ne\nf\n";
+    cx.set_head_text(base);
+    cx.set_index_text(base);
+
+    // Changed lines replace the lines they came from.
+    cx.set_state("A\nˇB\nC\nd\ne\nf\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nB\nc\nd\ne\nf\n"));
+
+    // A deletion that is not shown is staged when the selection crosses it.
+    cx.set_index_text(base);
+    cx.set_state("a\nb\n«c\nfˇ»\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nb\nc\nf\n"));
+
+    // Once shown, single deleted lines can be picked.
+    cx.set_index_text(base);
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.expand_all_diff_hunks(&Default::default(), window, cx);
+    });
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        assert_eq!(snapshot.text(), "a\nb\nc\nd\ne\nf\n");
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(4, 0)..Point::new(4, 1)]);
+        });
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nb\nc\nd\nf\n"));
+}
+
+#[gpui::test]
+async fn test_restoring_selected_lines(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text("one\ntwo\n");
+    cx.set_index_text("one\nnew 1\nnew 2\ntwo\n");
+    cx.set_state("one\nˇnew 1\nnew 2\ntwo\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.restore_selected_lines(&::git::RestoreSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_editor_state("one\nˇnew 2\ntwo\n");
+    cx.assert_index_text(Some("one\nnew 2\ntwo\n"));
+
+    cx.update_editor(|editor, window, cx| editor.undo(&Default::default(), window, cx));
+    cx.assert_editor_state("one\nˇnew 1\nnew 2\ntwo\n");
+
+    // A line that differs in the commit, the index and the file goes back to
+    // the committed version everywhere.
+    cx.set_head_text("one\ntwo\n");
+    cx.set_index_text("one\nstaged\n");
+    cx.set_state("one\nˇunstaged\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.restore_selected_lines(&::git::RestoreSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_editor_state("one\ntwo\nˇ");
+    cx.assert_index_text(Some("one\ntwo\n"));
+}
+
+#[gpui::test]
+async fn test_line_staging_leaves_unselected_and_conflicted_lines_alone(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    // The hidden deletion of `d` is below the selected line, not within it.
+    let base = "a\nb\nc\nd\ne\n";
+    cx.set_head_text(base);
+    cx.set_index_text(base);
+    cx.set_state("a\n«B\nˇ»c\ne\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nB\nc\nd\ne\n"));
+
+    // Staging lines of a conflicted file would mark it as resolved.
+    let path = cx.update_buffer(|buffer, _| {
+        let file = buffer.file().expect("buffer should have a file");
+        ::git::repository::RepoPath::from_rel_path(file.path())
+    });
+    let fs = cx.update_editor(|editor, _, cx| {
+        editor
+            .project()
+            .expect("editor should have a project")
+            .read(cx)
+            .fs()
+            .as_fake()
+    });
+    fs.set_unmerged_paths_for_repo(
+        &EditorTestContext::root_path().join(".git"),
+        &[(
+            path,
+            ::git::status::UnmergedStatus {
+                first_head: ::git::status::UnmergedStatusCode::Updated,
+                second_head: ::git::status::UnmergedStatusCode::Updated,
+            },
+        )],
+    );
+    cx.run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        assert_eq!(
+            editor.selected_line_operations(cx),
+            crate::git::SelectedLineOperations::default()
+        );
+        editor.stage_selected_lines(&::git::StageSelectedLines, window, cx);
+    });
+    cx.run_until_parked();
+    cx.assert_index_text(Some("a\nB\nc\nd\ne\n"));
+}
+
+#[gpui::test]
 async fn test_toggling_adjacent_diff_hunks(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -37705,6 +37879,41 @@ async fn test_folding_buffers(cx: &mut TestAppContext) {
         "\n\naaaa\nBbbbb\ncccc\n\nffff\ngggg\n\njjjj\n\n\nllll\nmmmm\nnnnn\n\nqqqq\nrrrr\n\nuuuu\n\n\nvvvv\nwwww\nxxxx\n\n1111\n2222\n\n5555",
         "After unfolding the all buffers, all original text should be displayed"
     );
+}
+
+#[gpui::test]
+fn test_folding_all_buffers_keeps_first_buffer_visible(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let text = sample_text(20, 4, 'a');
+    let full_range = Point::new(0, 0)..Point::new(19, 4);
+    let multi_buffer = cx.update(|cx| {
+        MultiBuffer::build_multi(
+            [
+                (text.as_str(), vec![full_range.clone()]),
+                (text.as_str(), vec![full_range.clone()]),
+                (text.as_str(), vec![full_range]),
+            ],
+            cx,
+        )
+    });
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        Editor::new(EditorMode::full(), multi_buffer, None, window, cx)
+    });
+    cx.run_until_parked();
+
+    editor.update_in(cx, |editor, window, cx| {
+        assert!(editor.visible_line_count().is_some());
+        editor.set_scroll_position(gpui::point(0., 30.), window, cx);
+        assert_eq!(editor.scroll_position(cx).y, 30.);
+        editor.fold_all(&FoldAll, window, cx);
+    });
+    cx.run_until_parked();
+
+    editor.update_in(cx, |editor, _, cx| {
+        assert!(editor.has_any_buffer_folded(cx));
+        assert_eq!(editor.scroll_position(cx).y, 0.);
+    });
 }
 
 #[gpui::test]

@@ -8,14 +8,18 @@ use crate::{
     commit_view::{CommitView, CommitViewOptions},
     git_status_icon,
     git_timestamp::format_git_timestamp,
+    issue_links::link_issues_in_markdown,
 };
+use buffer_diff::base_rows_for_rows;
 use collections::{BTreeMap, HashMap, IndexSet};
 use editor::Editor;
 use file_icons::FileIcons;
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, ParsedGitRemote,
     parse_git_remote_url,
-    repository::{InitialGraphCommitData, LogOrder, LogSource, RepoPath, SearchCommitArgs},
+    repository::{
+        InitialGraphCommitData, LineRange, LogOrder, LogSource, RepoPath, SearchCommitArgs,
+    },
     status::{FileStatus, StatusCode, TrackedStatus},
 };
 use gpui::{
@@ -68,6 +72,12 @@ use workspace::{
     ItemNavHistory, ModalView, Workspace,
     item::{Item, ItemEvent, TabTooltipContent},
 };
+
+mod commits_section;
+mod graph_section;
+
+pub(crate) use commits_section::{CommitsSection, CommitsSectionEvent, CommitsSectionState};
+pub(crate) use graph_section::{GraphSection, GraphSectionEvent, GraphSectionState};
 
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.5);
 const COMMIT_CIRCLE_STROKE_WIDTH: Pixels = px(1.5);
@@ -267,24 +277,25 @@ struct ChangedFileEntry {
 
 impl ChangedFileEntry {
     fn from_commit_file(file: &CommitFile, _cx: &App) -> Self {
-        let file_name: SharedString = file
-            .path
-            .file_name()
-            .map(|n| n.to_string())
-            .unwrap_or_default()
-            .into();
-        let dir_path: SharedString = file
-            .path
-            .parent()
-            .map(|p| p.as_unix_str().to_string())
-            .unwrap_or_default()
-            .into();
-
         let status_code = match (&file.old_text, &file.new_text) {
             (None, Some(_)) => StatusCode::Added,
             (Some(_), None) => StatusCode::Deleted,
             _ => StatusCode::Modified,
         };
+        Self::new(file.path.clone(), status_code)
+    }
+
+    fn new(repo_path: RepoPath, status_code: StatusCode) -> Self {
+        let file_name: SharedString = repo_path
+            .file_name()
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+            .into();
+        let dir_path: SharedString = repo_path
+            .parent()
+            .map(|p| p.as_unix_str().to_string())
+            .unwrap_or_default()
+            .into();
 
         let status = FileStatus::Tracked(TrackedStatus {
             index_status: status_code,
@@ -295,7 +306,7 @@ impl ChangedFileEntry {
             status,
             file_name,
             dir_path,
-            repo_path: file.path.clone(),
+            repo_path,
         }
     }
 
@@ -379,7 +390,8 @@ struct ChangedFileTreeStatusEntry {
     depth: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum ChangedFilesViewMode {
     Flat,
     #[default]
@@ -864,6 +876,8 @@ struct CommitEntry {
     data: Arc<InitialGraphCommitData>,
     lane: usize,
     color_idx: usize,
+    /// How many lanes, counted from the left, are in use on this row.
+    occupied_lanes: usize,
 }
 
 type ActiveLaneIdx = usize;
@@ -986,6 +1000,13 @@ impl GraphData {
         self.max_lanes = 0;
     }
 
+    fn occupied_lanes(&self) -> usize {
+        self.lane_states
+            .iter()
+            .rposition(|lane| !lane.is_empty())
+            .map_or(0, |index| index + 1)
+    }
+
     fn first_empty_lane_idx(&mut self) -> ActiveLaneIdx {
         self.lane_states
             .iter()
@@ -1020,6 +1041,7 @@ impl GraphData {
             let commit_lane = commit_lane.unwrap_or_else(|| self.first_empty_lane_idx());
 
             let commit_color = self.get_lane_color(commit_lane);
+            let occupied_lanes_above = self.occupied_lanes();
 
             if let Some(lanes) = self.parent_to_lanes.remove(&commit.sha) {
                 for lane_column in lanes {
@@ -1111,6 +1133,9 @@ impl GraphData {
                 data: commit.clone(),
                 lane: commit_lane,
                 color_idx: commit_color.0 as usize,
+                occupied_lanes: occupied_lanes_above
+                    .max(self.occupied_lanes())
+                    .max(commit_lane + 1),
             }));
         }
 
@@ -1122,6 +1147,9 @@ pub fn init(cx: &mut App) {
     workspace::register_serializable_item::<GitGraph>(cx);
 
     cx.observe_new(|workspace: &mut workspace::Workspace, _, _| {
+        workspace.register_action(|workspace, _: &git::LineHistory, window, cx| {
+            open_line_history(workspace, window, cx);
+        });
         workspace.register_action_renderer(|div, workspace, window, cx| {
             div.when_some(
                 resolve_file_history_target(workspace, window, cx),
@@ -1207,6 +1235,99 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The file or folder that a history is about.
+fn history_path(log_source: &LogSource) -> Option<&RepoPath> {
+    match log_source {
+        LogSource::Path(path) => Some(path),
+        LogSource::Lines(lines) => Some(&lines.path),
+        LogSource::All | LogSource::Branch(_) | LogSource::Sha(_) | LogSource::Refs(_) => None,
+    }
+}
+
+fn line_range_label(log_source: &LogSource) -> String {
+    match log_source {
+        LogSource::Lines(lines) if lines.rows.len() > 1 => {
+            format!(":{}-{}", lines.rows.start + 1, lines.rows.end)
+        }
+        LogSource::Lines(lines) => format!(":{}", lines.rows.start + 1),
+        _ => String::new(),
+    }
+}
+
+/// Opens the history of the selected lines of the active editor.
+fn open_line_history(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
+        return;
+    };
+    let project = workspace.project().clone();
+    let selected = editor.update(cx, |editor, cx| {
+        let multibuffer = editor.buffer().read(cx);
+        let snapshot = multibuffer.snapshot(cx);
+        let selection = editor.selections.newest_anchor();
+        let (start, buffer_snapshot) = snapshot.anchor_to_buffer_anchor(selection.start)?;
+        let (end, end_snapshot) = snapshot.anchor_to_buffer_anchor(selection.end)?;
+        if buffer_snapshot.remote_id() != end_snapshot.remote_id() {
+            return None;
+        }
+        let start = language::ToPoint::to_point(&start, buffer_snapshot);
+        let end = language::ToPoint::to_point(&end, buffer_snapshot);
+        let ends_before_line = end.column == 0 && end.row > start.row;
+        let rows = start.row..end.row + u32::from(!ends_before_line);
+        Some((multibuffer.buffer(buffer_snapshot.remote_id())?, rows))
+    });
+    // Older versions of a file, such as in a commit, are not project buffers.
+    let selected = selected.filter(|(buffer, _)| {
+        project
+            .read(cx)
+            .buffer_for_id(buffer.read(cx).remote_id(), cx)
+            .is_some()
+    });
+    let Some((buffer, rows)) = selected else {
+        workspace.show_error("Select lines in one file of the project".to_string(), cx);
+        return;
+    };
+    let git_store = project.read(cx).git_store().clone();
+    let Some((repository, path)) = git_store
+        .read(cx)
+        .repository_and_path_for_buffer_id(buffer.read(cx).remote_id(), cx)
+    else {
+        return;
+    };
+
+    let diff = project.update(cx, |project, cx| {
+        project.open_uncommitted_diff(buffer.clone(), cx)
+    });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let diff = diff.await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            // The history starts at the last commit, where edits made since then
+            // may have moved the lines.
+            let committed_rows = diff.read(cx).base_text_string(cx).and_then(|base_text| {
+                base_rows_for_rows(&base_text, &buffer.read(cx).text(), rows)
+            });
+            let head = repository
+                .read(cx)
+                .head_commit
+                .as_ref()
+                .and_then(|commit| commit.sha.parse().ok());
+            let Some((rows, commit)) = committed_rows.zip(head) else {
+                workspace.show_error("These lines have not been committed yet".to_string(), cx);
+                return;
+            };
+            open_or_reuse_graph(
+                workspace,
+                repository.read(cx).id,
+                git_store,
+                LogSource::Lines(LineRange { path, rows, commit }),
+                None,
+                window,
+                cx,
+            );
+        })
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Resolves a `git::FileHistory` target from a known project path (used by
@@ -1300,9 +1421,22 @@ pub fn open_or_reuse_graph(
     }
 }
 
-fn lane_center_x(bounds: Bounds<Pixels>, lane: f32) -> Pixels {
-    bounds.origin.x + LEFT_PADDING + lane * LANE_WIDTH + LANE_WIDTH / 2.0
+#[derive(Clone, Copy)]
+struct LaneGeometry {
+    left_padding: Pixels,
+    lane_width: Pixels,
 }
+
+impl LaneGeometry {
+    fn center_x(self, bounds: Bounds<Pixels>, lane: f32) -> Pixels {
+        bounds.origin.x + self.left_padding + lane * self.lane_width + self.lane_width / 2.0
+    }
+}
+
+const GRAPH_LANES: LaneGeometry = LaneGeometry {
+    left_padding: LEFT_PADDING,
+    lane_width: LANE_WIDTH,
+};
 
 fn to_row_center(
     to_row: usize,
@@ -1411,6 +1545,166 @@ fn draw_commit_circle(
         background,
         window,
     );
+}
+
+/// Paints the lines between commits, starting at `first_visible_row`, which sits
+/// `vertical_scroll_offset` above the top of `bounds`.
+fn paint_commit_lines(
+    commit_lines: Vec<Rc<CommitLine>>,
+    first_visible_row: usize,
+    row_height: Pixels,
+    vertical_scroll_offset: Pixels,
+    lanes: LaneGeometry,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &App,
+) {
+    let mut lines: BTreeMap<usize, Vec<_>> = BTreeMap::new();
+
+    for line in commit_lines {
+        let Some((start_segment_idx, start_column)) =
+            line.get_first_visible_segment_idx(first_visible_row)
+        else {
+            continue;
+        };
+
+        let line_x = lanes.center_x(bounds, start_column as f32);
+
+        let start_row = line.full_interval.start as i32 - first_visible_row as i32;
+
+        let from_y = bounds.origin.y + start_row as f32 * row_height + row_height / 2.0
+            - vertical_scroll_offset
+            + COMMIT_CIRCLE_RADIUS;
+
+        let mut current_row = from_y;
+        let mut current_column = line_x;
+
+        let mut builder = PathBuilder::stroke(LINE_WIDTH);
+        builder.move_to(point(line_x, from_y));
+
+        let segments = &line.segments[start_segment_idx..];
+        let desired_curve_height = row_height / 3.0;
+        let desired_curve_width = lanes.lane_width / 3.0;
+
+        for (segment_idx, segment) in segments.iter().enumerate() {
+            let is_last = segment_idx + 1 == segments.len();
+
+            match segment {
+                CommitLineSegment::Straight { to_row } => {
+                    let mut dest_row = to_row_center(
+                        to_row - first_visible_row,
+                        row_height,
+                        vertical_scroll_offset,
+                        bounds,
+                    );
+                    if is_last {
+                        dest_row -= COMMIT_CIRCLE_RADIUS;
+                    }
+
+                    let dest_point = point(current_column, dest_row);
+
+                    current_row = dest_point.y;
+                    builder.line_to(dest_point);
+                    builder.move_to(dest_point);
+                }
+                CommitLineSegment::Curve {
+                    to_column,
+                    on_row,
+                    curve_kind,
+                } => {
+                    let mut to_column = lanes.center_x(bounds, *to_column as f32);
+
+                    let mut to_row = to_row_center(
+                        *on_row - first_visible_row,
+                        row_height,
+                        vertical_scroll_offset,
+                        bounds,
+                    );
+
+                    // This means that this branch was a checkout
+                    let going_right = to_column > current_column;
+                    let column_shift = if going_right {
+                        COMMIT_CIRCLE_RADIUS + COMMIT_CIRCLE_STROKE_WIDTH
+                    } else {
+                        -COMMIT_CIRCLE_RADIUS - COMMIT_CIRCLE_STROKE_WIDTH
+                    };
+
+                    match curve_kind {
+                        CurveKind::Checkout => {
+                            if is_last {
+                                to_column -= column_shift;
+                            }
+
+                            let available_curve_width = (to_column - current_column).abs();
+                            let available_curve_height = (to_row - current_row).abs();
+                            let curve_width = desired_curve_width.min(available_curve_width);
+                            let curve_height = desired_curve_height.min(available_curve_height);
+                            let signed_curve_width = if going_right {
+                                curve_width
+                            } else {
+                                -curve_width
+                            };
+                            let curve_start = point(current_column, to_row - curve_height);
+                            let curve_end = point(current_column + signed_curve_width, to_row);
+                            let curve_control = point(current_column, to_row);
+
+                            builder.move_to(point(current_column, current_row));
+                            builder.line_to(curve_start);
+                            builder.move_to(curve_start);
+                            builder.curve_to(curve_end, curve_control);
+                            builder.move_to(curve_end);
+                            builder.line_to(point(to_column, to_row));
+                        }
+                        CurveKind::Merge => {
+                            if is_last {
+                                to_row -= COMMIT_CIRCLE_RADIUS;
+                            }
+
+                            let merge_start = point(
+                                current_column + column_shift,
+                                current_row - COMMIT_CIRCLE_RADIUS,
+                            );
+                            let available_curve_width = (to_column - merge_start.x).abs();
+                            let available_curve_height = (to_row - merge_start.y).abs();
+                            let curve_width = desired_curve_width.min(available_curve_width);
+                            let curve_height = desired_curve_height.min(available_curve_height);
+                            let signed_curve_width = if going_right {
+                                curve_width
+                            } else {
+                                -curve_width
+                            };
+                            let curve_start = point(to_column - signed_curve_width, merge_start.y);
+                            let curve_end = point(to_column, merge_start.y + curve_height);
+                            let curve_control = point(to_column, merge_start.y);
+
+                            builder.move_to(merge_start);
+                            builder.line_to(curve_start);
+                            builder.move_to(curve_start);
+                            builder.curve_to(curve_end, curve_control);
+                            builder.move_to(curve_end);
+                            builder.line_to(point(to_column, to_row));
+                        }
+                    }
+                    current_row = to_row;
+                    current_column = to_column;
+                    builder.move_to(point(current_column, current_row));
+                }
+            }
+        }
+
+        builder.close();
+        lines.entry(line.color_idx).or_default().push(builder);
+    }
+
+    for (color_idx, builders) in lines {
+        let line_color = cx.theme().accents().color_for_index(color_idx as u32);
+
+        for builder in builders {
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, line_color);
+            }
+        }
+    }
 }
 
 fn compute_diff_stats(diff: &CommitDiff) -> (usize, usize) {
@@ -1602,7 +1896,7 @@ impl GitGraph {
     }
 
     fn is_path_history(&self) -> bool {
-        matches!(self.log_source, LogSource::Path(_))
+        history_path(&self.log_source).is_some()
     }
 
     fn is_column_visible(&self, col_idx: usize) -> bool {
@@ -1725,7 +2019,7 @@ impl GitGraph {
             state
         });
 
-        let column_widths = if matches!(log_source, LogSource::Path(_)) {
+        let column_widths = if history_path(&log_source).is_some() {
             cx.new(|_cx| {
                 RedistributableColumnsState::new(
                     4,
@@ -1759,7 +2053,7 @@ impl GitGraph {
         };
         let column_visibility = TableRow::from_element(
             false,
-            if matches!(log_source, LogSource::Path(_)) {
+            if history_path(&log_source).is_some() {
                 TABLE_COLUMN_COUNT
             } else {
                 GRAPH_LAYOUT_TABLE_OFFSET + TABLE_COLUMN_COUNT
@@ -2656,7 +2950,10 @@ impl GitGraph {
             .log_err();
         self.selected_commit_message = Some(DetailPanelCommitMessage {
             sha,
-            message: cx.new(|cx| Markdown::new(message, languages, None, cx)),
+            message: cx.new(|cx| {
+                let message = link_issues_in_markdown(message, cx);
+                Markdown::new(message, languages, None, cx)
+            }),
             scroll_handle: ScrollHandle::new(),
         });
         self._selected_commit_message_task = None;
@@ -2768,22 +3065,55 @@ impl GitGraph {
             return;
         };
 
-        let commit_view_options = CommitViewOptions {
-            reveal_file: match &self.log_source {
-                LogSource::Path(path) => Some(path.clone()),
-                _ => None,
-            },
-            ..Default::default()
+        let sha = commit_entry.data.sha;
+        let Some(path) = history_path(&self.log_source).cloned() else {
+            CommitView::open(
+                sha.to_string(),
+                repository.downgrade(),
+                self.workspace.clone(),
+                CommitViewOptions::default(),
+                window,
+                cx,
+            );
+            return;
         };
 
-        CommitView::open(
-            commit_entry.data.sha.to_string(),
-            repository.downgrade(),
-            self.workspace.clone(),
-            commit_view_options,
-            window,
-            cx,
-        );
+        let revisions = repository.update(cx, |repository, _| match &self.log_source {
+            LogSource::Lines(lines) => repository.line_revisions(lines.clone()),
+            _ => repository.file_revisions(path.clone()),
+        });
+        let repository = repository.downgrade();
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let revisions = revisions
+                .await
+                .ok()
+                .and_then(ResultExt::log_err)
+                .unwrap_or_default();
+            // A folder's history has files inside it, which are shown together.
+            let shown_revision = revisions
+                .iter()
+                .find(|revision| revision.sha == sha)
+                .filter(|revision| revision.path == path || !revision.path.starts_with(&path))
+                .cloned();
+            let options = match shown_revision {
+                Some(revision) => CommitViewOptions {
+                    file_filter: Some(revision.path),
+                    reveal_rows: revision.rows,
+                    revisions: Some(revisions.into()),
+                    ..Default::default()
+                },
+                None => CommitViewOptions {
+                    reveal_file: Some(path),
+                    ..Default::default()
+                },
+            };
+            cx.update(|window, cx| {
+                CommitView::open(sha.to_string(), repository, workspace, options, window, cx);
+            })
+            .log_err();
+        })
+        .detach();
     }
 
     fn copy_commit_sha(&mut self, entry_index: usize, cx: &mut Context<Self>) {
@@ -3025,7 +3355,7 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_path_history = matches!(self.log_source, LogSource::Path(_));
+        let is_path_history = self.is_path_history();
         let columns: &[&str] = if is_path_history {
             &["Description", "Date", "Author", "Commit"]
         } else {
@@ -3795,8 +4125,6 @@ impl GitGraph {
             .cloned()
             .collect();
 
-        let mut lines: BTreeMap<usize, Vec<_>> = BTreeMap::new();
-
         let hovered_entry_idx = self.hovered_entry_idx;
         let selected_entry_idx = self.selected_entry_idx;
         let context_menu_target_index = self
@@ -3861,7 +4189,7 @@ impl GitGraph {
                             bounds.origin.y + row_idx as f32 * row_height + row_height / 2.0
                                 - vertical_scroll_offset;
 
-                        let commit_x = lane_center_x(bounds, row.lane as f32);
+                        let commit_x = GRAPH_LANES.center_x(bounds, row.lane as f32);
 
                         if paint_ref_connectors && !row.data.ref_names.is_empty() {
                             paint_dashed_connector(
@@ -3894,165 +4222,16 @@ impl GitGraph {
                         );
                     }
 
-                    for line in commit_lines {
-                        let Some((start_segment_idx, start_column)) =
-                            line.get_first_visible_segment_idx(first_visible_row)
-                        else {
-                            continue;
-                        };
-
-                        let line_x = lane_center_x(bounds, start_column as f32);
-
-                        let start_row = line.full_interval.start as i32 - first_visible_row as i32;
-
-                        let from_y =
-                            bounds.origin.y + start_row as f32 * row_height + row_height / 2.0
-                                - vertical_scroll_offset
-                                + COMMIT_CIRCLE_RADIUS;
-
-                        let mut current_row = from_y;
-                        let mut current_column = line_x;
-
-                        let mut builder = PathBuilder::stroke(LINE_WIDTH);
-                        builder.move_to(point(line_x, from_y));
-
-                        let segments = &line.segments[start_segment_idx..];
-                        let desired_curve_height = row_height / 3.0;
-                        let desired_curve_width = LANE_WIDTH / 3.0;
-
-                        for (segment_idx, segment) in segments.iter().enumerate() {
-                            let is_last = segment_idx + 1 == segments.len();
-
-                            match segment {
-                                CommitLineSegment::Straight { to_row } => {
-                                    let mut dest_row = to_row_center(
-                                        to_row - first_visible_row,
-                                        row_height,
-                                        vertical_scroll_offset,
-                                        bounds,
-                                    );
-                                    if is_last {
-                                        dest_row -= COMMIT_CIRCLE_RADIUS;
-                                    }
-
-                                    let dest_point = point(current_column, dest_row);
-
-                                    current_row = dest_point.y;
-                                    builder.line_to(dest_point);
-                                    builder.move_to(dest_point);
-                                }
-                                CommitLineSegment::Curve {
-                                    to_column,
-                                    on_row,
-                                    curve_kind,
-                                } => {
-                                    let mut to_column = lane_center_x(bounds, *to_column as f32);
-
-                                    let mut to_row = to_row_center(
-                                        *on_row - first_visible_row,
-                                        row_height,
-                                        vertical_scroll_offset,
-                                        bounds,
-                                    );
-
-                                    // This means that this branch was a checkout
-                                    let going_right = to_column > current_column;
-                                    let column_shift = if going_right {
-                                        COMMIT_CIRCLE_RADIUS + COMMIT_CIRCLE_STROKE_WIDTH
-                                    } else {
-                                        -COMMIT_CIRCLE_RADIUS - COMMIT_CIRCLE_STROKE_WIDTH
-                                    };
-
-                                    match curve_kind {
-                                        CurveKind::Checkout => {
-                                            if is_last {
-                                                to_column -= column_shift;
-                                            }
-
-                                            let available_curve_width =
-                                                (to_column - current_column).abs();
-                                            let available_curve_height =
-                                                (to_row - current_row).abs();
-                                            let curve_width =
-                                                desired_curve_width.min(available_curve_width);
-                                            let curve_height =
-                                                desired_curve_height.min(available_curve_height);
-                                            let signed_curve_width = if going_right {
-                                                curve_width
-                                            } else {
-                                                -curve_width
-                                            };
-                                            let curve_start =
-                                                point(current_column, to_row - curve_height);
-                                            let curve_end =
-                                                point(current_column + signed_curve_width, to_row);
-                                            let curve_control = point(current_column, to_row);
-
-                                            builder.move_to(point(current_column, current_row));
-                                            builder.line_to(curve_start);
-                                            builder.move_to(curve_start);
-                                            builder.curve_to(curve_end, curve_control);
-                                            builder.move_to(curve_end);
-                                            builder.line_to(point(to_column, to_row));
-                                        }
-                                        CurveKind::Merge => {
-                                            if is_last {
-                                                to_row -= COMMIT_CIRCLE_RADIUS;
-                                            }
-
-                                            let merge_start = point(
-                                                current_column + column_shift,
-                                                current_row - COMMIT_CIRCLE_RADIUS,
-                                            );
-                                            let available_curve_width =
-                                                (to_column - merge_start.x).abs();
-                                            let available_curve_height =
-                                                (to_row - merge_start.y).abs();
-                                            let curve_width =
-                                                desired_curve_width.min(available_curve_width);
-                                            let curve_height =
-                                                desired_curve_height.min(available_curve_height);
-                                            let signed_curve_width = if going_right {
-                                                curve_width
-                                            } else {
-                                                -curve_width
-                                            };
-                                            let curve_start = point(
-                                                to_column - signed_curve_width,
-                                                merge_start.y,
-                                            );
-                                            let curve_end =
-                                                point(to_column, merge_start.y + curve_height);
-                                            let curve_control = point(to_column, merge_start.y);
-
-                                            builder.move_to(merge_start);
-                                            builder.line_to(curve_start);
-                                            builder.move_to(curve_start);
-                                            builder.curve_to(curve_end, curve_control);
-                                            builder.move_to(curve_end);
-                                            builder.line_to(point(to_column, to_row));
-                                        }
-                                    }
-                                    current_row = to_row;
-                                    current_column = to_column;
-                                    builder.move_to(point(current_column, current_row));
-                                }
-                            }
-                        }
-
-                        builder.close();
-                        lines.entry(line.color_idx).or_default().push(builder);
-                    }
-
-                    for (color_idx, builders) in lines {
-                        let line_color = accent_colors.color_for_index(color_idx as u32);
-
-                        for builder in builders {
-                            if let Ok(path) = builder.build() {
-                                window.paint_path(path, line_color);
-                            }
-                        }
-                    }
+                    paint_commit_lines(
+                        commit_lines,
+                        first_visible_row,
+                        row_height,
+                        vertical_scroll_offset,
+                        GRAPH_LANES,
+                        bounds,
+                        window,
+                        cx,
+                    );
                 })
             },
         )
@@ -4952,10 +5131,13 @@ impl Item for GitGraph {
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
         });
-        let path_history_path = match &self.log_source {
-            LogSource::Path(path) => Some(path.as_unix_str().to_string()),
-            _ => None,
-        };
+        let path_history_path = history_path(&self.log_source).map(|path| {
+            format!(
+                "{}{}",
+                path.as_unix_str(),
+                line_range_label(&self.log_source)
+            )
+        });
 
         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
             move |_, _| {
@@ -4977,12 +5159,12 @@ impl Item for GitGraph {
     }
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
-        if let LogSource::Path(path) = &self.log_source {
-            return path
+        if let Some(path) = history_path(&self.log_source) {
+            let name = path
                 .as_ref()
                 .file_name()
-                .map(|name| SharedString::from(name.to_string()))
-                .unwrap_or_else(|| SharedString::from(path.as_unix_str().to_string()));
+                .unwrap_or_else(|| path.as_unix_str());
+            return format!("{name}{}", line_range_label(&self.log_source)).into();
         }
 
         self.get_repository(cx)
@@ -5272,16 +5454,21 @@ mod persistence {
             LogSource::All => LOG_SOURCE_ALL,
             LogSource::Branch(_) => LOG_SOURCE_BRANCH,
             LogSource::Sha(_) => LOG_SOURCE_SHA,
-            LogSource::Path(_) => LOG_SOURCE_PATH,
+            // Line numbers would be out of date by the next session, so the tab
+            // comes back as the history of the whole file.
+            LogSource::Path(_) | LogSource::Lines(_) => LOG_SOURCE_PATH,
+            // Only the git panel shows these, and it does not save graph tabs.
+            LogSource::Refs(_) => LOG_SOURCE_ALL,
         }
     }
 
     pub fn serialize_log_source_value(log_source: &LogSource) -> Option<String> {
         match log_source {
-            LogSource::All => None,
+            LogSource::All | LogSource::Refs(_) => None,
             LogSource::Branch(branch) => Some(branch.to_string()),
             LogSource::Sha(oid) => Some(oid.to_string()),
             LogSource::Path(path) => Some(path.as_unix_str().to_string()),
+            LogSource::Lines(lines) => Some(lines.path.as_unix_str().to_string()),
         }
     }
 
@@ -5332,7 +5519,7 @@ mod persistence {
     /// The refs column uses bit 5 for backward compatibility with previously saved masks.
     pub fn hidden_column_bits(log_source: &LogSource) -> &'static [usize] {
         match log_source {
-            LogSource::Path(_) => &[0, 1, 2, 3],
+            LogSource::Path(_) | LogSource::Lines(_) => &[0, 1, 2, 3],
             _ => &[5, 0, 1, 2, 3, 4],
         }
     }
@@ -7288,6 +7475,77 @@ mod tests {
                 LogSource::Path(tracked2_repo_path)
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_line_history_uses_committed_line_numbers(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new("/project"),
+            serde_json::json!({ ".git": {}, "a.txt": "new 1\nnew 2\none\ntwo\nTHREE\nfour\n" }),
+        )
+        .await;
+        let sha = "1".repeat(40);
+        fs.set_head_and_index_for_repo(
+            Path::new("/project/.git"),
+            &[("a.txt", "one\ntwo\nthree\nfour\n".into())],
+        );
+        fs.set_head_for_repo(
+            Path::new("/project/.git"),
+            &[("a.txt", "one\ntwo\nthree\nfour\n".into())],
+            sha.clone(),
+        );
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        cx.run_until_parked();
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().clone());
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    std::path::PathBuf::from("/project/a.txt"),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("file should open")
+            .downcast::<Editor>()
+            .expect("file should open in an editor");
+        cx.run_until_parked();
+
+        let mut open_history = |start: u32, end: u32| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.activate_item(&editor, true, true, window, cx);
+                editor.update(cx, |editor, cx| {
+                    editor.change_selections(Default::default(), window, cx, |selections| {
+                        selections.select_ranges([
+                            language::Point::new(start, 0)..language::Point::new(end, 0)
+                        ]);
+                    });
+                });
+                open_line_history(workspace, window, cx);
+            });
+            cx.run_until_parked();
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.active_item_as::<GitGraph>(cx).map(|graph| {
+                    let graph = graph.read(cx);
+                    let LogSource::Lines(lines) = graph.log_source.clone() else {
+                        panic!("a line history should be open");
+                    };
+                    assert_eq!(lines.commit.to_string(), sha);
+                    (lines.rows, graph.tab_content_text(0, cx).to_string())
+                })
+            })
+        };
+
+        // The selection ends at the start of a line, which is not part of it.
+        assert_eq!(open_history(3, 5), Some((1..3, "a.txt:2-3".into())));
+        assert_eq!(open_history(2, 2), Some((0..1, "a.txt:1".into())));
+        assert_eq!(open_history(0, 2), None, "these lines are not committed");
     }
 
     #[gpui::test]

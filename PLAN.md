@@ -1,0 +1,148 @@
+# Personal Zed fork: plan
+
+A personal, Claude-first build of Zed. It is not meant to go back upstream, but it should stay
+easy to merge from `zed-industries/zed` (remote `upstream`).
+
+Update this file when a step finishes or a decision changes.
+
+## Status
+
+| Step | Status |
+|---|---|
+| 0. Baseline build | Done |
+| 1. Strip unneeded features | Done, except the `agent` crate (deleted in step 4) |
+| 2. Claude account per project, Claude completions, no Zed login | Done |
+| Commit messages through Claude | Done, confirmed by the user |
+| Claude usage in the status bar | Done, waiting for the user to try it |
+| **3. Git editor: VS Code style plus GitLens features** | **In progress, see the slices below** |
+| Inline assist with Claude | After step 3, plan it first |
+| 4. Agent window rework | To do, discuss the design first |
+| Claude Duet | Parked: no way to integrate it was found |
+
+Branches build on each other: `personal/baseline` → `strip` → `claude-completion` →
+`remove-zed-login` → `claude-only` → `git-editor` (current). Nothing is pushed.
+
+## Step 3: git editor
+
+Goal: a git experience like VS Code's source control view, plus the GitLens features the user
+relies on, written in Rust inside the existing crates.
+
+The rule: keep Zed's look, but make it work like VS Code. The user finds VS Code's staged/unstaged
+flow much better than Zed's, and relies on two views: Source Control's **Graph** and GitLens's
+**Commits**. They do not use a 3-way merge editor.
+
+| Slice | Status |
+|---|---|
+| 1. Staging like VS Code | Done, confirmed by the user |
+| 2. Graph section inside the git panel | Done, confirmed by the user |
+| 3. GitLens Commits view: commits that expand to their files | Done, confirmed by the user |
+| 4. Commit & Push, and Sync | Done, confirmed by the user |
+| 5. File history that opens only that file, with previous and next revision | Done, confirmed by the user |
+| 6. Stage only the selected lines | Done, confirmed by the user |
+| 7. History of a line or selection | Done, confirmed by the user |
+| 8. Commit actions: checkout, branch from here, cherry-pick, revert, reset | Done, confirmed by the user |
+
+Slice 1: "Staged Changes" and "Changes" groups by default, hover buttons (open, discard, stage or
+unstage) instead of checkboxes, and one click opens that file's diff in a reused preview tab. Rows
+show a file type icon on the left and a coloured status letter (U, M, A, D, R) on the right. File
+names have no status colour, and are followed by their folder, small and grey. The
+old behaviour is still there through `git_panel.status_style`, `git_panel.group_by` and `git_panel.entry_primary_click_action`.
+A file with nothing in the diff base, such as a new file, opens in a single pane at any width, and
+split diffs no longer flash the wrong layout while the pane is being measured (`split.rs`).
+
+Slice 2, from the user's screenshot: a collapsible, resizable section at the bottom of the panel
+(`git_graph/graph_section.rs`), one line per commit with its lanes, subject, author and first branch
+chip. "Auto" shows the current branch, its upstream and the branch it was created from; "All" shows everything.
+Its header has go to current commit, fetch, pull, push and open full graph. A click previews the
+commit's changes and a double click keeps the tab. It reuses the full graph's lane code. Not done:
+keyboard navigation. The base comes from `Repository::base_branch`: what GitLens or VS Code saved in
+the git config, then the reflog, then the default branch.
+
+Jira keys in commit messages open the issue (`issue_links.rs`), using the `git.jira_url` setting.
+The user's address belongs in their own settings file, never in the repo.
+
+Slice 3, from the user's screenshot: a "Commits" section below the graph, collapsed by default
+(`git_graph/commits_section.rs`). It shows the upstream's state, "Compare with <base>", then the
+branch's commits, each of which expands to a tree of its changed files. A file opens its diff in that
+commit. Hover buttons: open changes, compare with the working tree, copy SHA, open on the remote.
+A header button switches the files between a tree and a list.
+Not done: expanding the comparison in place, and renamed files (they show as deleted plus added).
+
+Slice 4: the commit button's menu has Commit & Push and Commit & Sync, and the button that was Push or
+Pull is now Sync, which pulls and then pushes. Each step runs only if the one before it worked. They
+are left out while amending, because syncing would merge the old version of the commit back in. Pull
+follows each repository's own merge or rebase setting.
+
+Slice 5: opening a commit from a file's history shows only that file. A single-file commit view has
+previous and next revision buttons, which reuse the tab and follow renames, and a button that shows
+the whole commit. The list comes from `Repository::file_revisions`.
+
+Slice 6: Stage, Unstage and Discard Selected Lines, in the editor's context menu and on `cmd-k
+cmd-alt-s`, `cmd-k cmd-n` and `cmd-k cmd-r`, as in VS Code. The text logic is in
+`buffer_diff/src/line_selection.rs`. Selecting one side of a changed line takes the other with it.
+
+Slice 7: View History of Selected Lines, in the editor's context menu. It opens the file history view
+with only the commits that changed those lines (`LogSource::Lines`, `git log -L`). Opening one shows
+the file with those lines selected, and previous and next step through the lines' own history. The
+line numbers are tied to the commit the history was opened at.
+
+Slice 8: the commit context menu (`commit_actions.rs`) has Checkout, Create Branch from Here,
+Cherry-Pick, Revert, and Reset (keep or discard changes). Reset asks first and says what is lost. A
+cherry-pick or revert that stops without a conflict is undone. A bar above the commit box continues
+or cancels a merge, rebase, cherry-pick or revert that stopped at conflicts.
+
+Much of this exists already, so compare before building. In `crates/git_ui/src`:
+
+- `git_panel.rs`: the panel, staging, and the commit box with its Claude button
+- `project_diff.rs`, `staged_diff.rs`, `unstaged_diff.rs`, `solo_diff_view.rs`, `branch_diff.rs`,
+  `multi_diff_view.rs`: diff views; `diff_view_style` already defaults to `split`
+- `blame_ui.rs`, `commit_tooltip.rs`: blame; `git.inline_blame` is already on
+- `git_graph.rs`, `commit_view.rs`, `commit_context_menu.rs`: commit graph and commit details
+- `conflict_view.rs`, `stash_picker.rs`, `branch_picker.rs`: conflicts, stashes, branches
+
+Build one slice at a time and let the user try it before starting the next.
+
+## Later steps
+
+- **Global search:** the user finds project search a very bad experience. Ask what is wrong with it
+  first, then plan it.
+- **Inline assist:** select code, type an instruction, get the edit in place. Upstream removed this
+  feature before the fork, so it is a new feature on the Claude connection.
+- **Agent window:** the user finds the current agent and sub-agent flow very bad. Ask for the two
+  or three biggest complaints and screenshots, then agree on a design. Delete the `agent` crate and
+  its leftovers here (search for `shortcut:` comments, and the Skills settings page).
+
+## Decisions
+
+- Claude only. Completions and commit messages run the `claude` command with the account's login,
+  never an API key. The code is in `crates/claude_completion`.
+- Accounts are the `agent_servers` entries that set `CLAUDE_CONFIG_DIR` (Work and Personal). Each
+  project asks which one to use.
+- Completions use Sonnet, not Haiku. If that is too slow, discuss it.
+- Usage numbers come from Claude Code's `get_usage` control request. It was found by testing, so a
+  Claude Code update may break it.
+- The editor is called **Kade**, with a K whose arms curve like git branches (source files in
+  `../kade-logo`). Only the Dev channel is renamed, because the other channel names refer to the real
+  Zed apps. The data folder, bundle identifier, crate names and `zed` command keep their names, so
+  existing data still loads and upstream still merges. "Zed Agent", "Zed Pro" and the Zed keymap also
+  keep theirs.
+- Removed: Zed sign-in, collaboration, Vim mode, the debugger UI, notebooks, SSH/WSL/dev container
+  projects, every other completion provider, and the Cursor agent.
+- To stay mergeable, unplug a feature first, and delete only code that separates cleanly. The
+  `remote` crates and the debugger core in `project` are kept because other code needs them.
+
+## Working notes
+
+- Run the fork with `./target/debug/zed`. Its settings are in `~/.config/zed-fork/`. Never put
+  fork-only values in `~/.config/zed/`, which belongs to the daily Zed Preview.
+- Both apps log to `~/Library/Logs/Zed/Zed.log`.
+- To try a build without touching the running copy, pass `--user-data-dir <empty folder>`. That
+  folder then also holds the settings, in `config/settings.json`.
+- Load Rust with `. ~/.cargo/env`, and build with `CARGO_INCREMENTAL=0` because the disk is often
+  nearly full (`target/` reaches 100 GB).
+- Before each commit: tests of the crates that changed, `./script/clippy`, `cargo fmt --check`.
+- `extensions_ui` test `test_suggestion_returns_after_failed_install` fails on this machine. The
+  cause is probably local, but that is not confirmed.
+- Use the `kartikbhalla12` GitHub account through `GH_TOKEN`, never `gh auth switch`. Push only
+  when asked.
+- Never remove the two review lines at the top of `README.md` (see `AGENTS.md`).

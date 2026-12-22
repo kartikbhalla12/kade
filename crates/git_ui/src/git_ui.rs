@@ -40,6 +40,7 @@ use crate::{
 
 pub mod branch_diff;
 pub mod branch_picker;
+mod commit_actions;
 mod commit_context_menu;
 mod commit_modal;
 pub mod commit_tooltip;
@@ -52,6 +53,7 @@ mod git_panel_settings;
 pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
+mod issue_links;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
@@ -221,6 +223,14 @@ pub fn init(cx: &mut App) {
                 };
                 panel.update(cx, |panel, cx| {
                     panel.pull(false, window, cx);
+                });
+            });
+            workspace.register_action(|workspace, _: &git::Sync, window, cx| {
+                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
+                    return;
+                };
+                panel.update(cx, |panel, cx| {
+                    panel.sync(window, cx);
                 });
             });
             workspace.register_action(|workspace, _: &git::PullRebase, window, cx| {
@@ -997,14 +1007,7 @@ fn render_remote_button(
                 in_progress_operation,
                 right,
             ),
-            (ahead, 0) => remote_button::render_push_button(
-                keybinding_target,
-                id,
-                ahead,
-                in_progress_operation,
-                right,
-            ),
-            (ahead, behind) => remote_button::render_pull_button(
+            (ahead, behind) => remote_button::render_sync_button(
                 keybinding_target,
                 id,
                 ahead,
@@ -1068,37 +1071,7 @@ mod remote_button {
         )
     }
 
-    pub fn render_push_button(
-        keybinding_target: FocusHandle,
-        id: SharedString,
-        ahead: u32,
-        in_progress_operation: Option<RemoteOperationKind>,
-        right: AnyElement,
-    ) -> SplitButton {
-        split_button(
-            id,
-            "Push",
-            ahead as usize,
-            0,
-            None,
-            in_progress_operation,
-            right,
-            move |_, window, cx| {
-                window.dispatch_action(Box::new(git::Push), cx);
-            },
-            move |_window, cx| {
-                Tooltip::with_meta_in(
-                    "Push committed changes to remote",
-                    Some(&git::Push),
-                    "git push",
-                    &keybinding_target,
-                    cx,
-                )
-            },
-        )
-    }
-
-    pub fn render_pull_button(
+    pub fn render_sync_button(
         keybinding_target: FocusHandle,
         id: SharedString,
         ahead: u32,
@@ -1108,17 +1081,23 @@ mod remote_button {
     ) -> SplitButton {
         split_button(
             id,
-            "Pull",
+            "Sync",
             ahead as usize,
             behind as usize,
             None,
             in_progress_operation,
             right,
             move |_, window, cx| {
-                window.dispatch_action(Box::new(git::Pull), cx);
+                window.dispatch_action(Box::new(git::Sync), cx);
             },
             move |_window, cx| {
-                Tooltip::with_meta_in("Pull", Some(&git::Pull), "git pull", &keybinding_target, cx)
+                Tooltip::with_meta_in(
+                    format!("Pull {behind} and push {ahead} commits"),
+                    Some(&git::Sync),
+                    "git pull, then git push",
+                    &keybinding_target,
+                    cx,
+                )
             },
         )
     }
@@ -1210,6 +1189,8 @@ mod remote_button {
                             menu.parent_key_context(menu_key_context)
                         })
                         .context(keybinding_target.clone())
+                        .action("Sync", git::Sync.boxed_clone())
+                        .separator()
                         .action("Fetch", git::Fetch.boxed_clone())
                         .action("Fetch From", git::FetchFrom.boxed_clone())
                         .action("Pull", git::Pull.boxed_clone())
@@ -1703,8 +1684,10 @@ mod view_commit_tests {
 
         context_menu.update_in(cx, |menu, window, cx| {
             menu.select_first(&menu::SelectFirst, window, cx);
-            menu.select_next(&menu::SelectNext, window, cx);
-            menu.select_next(&menu::SelectNext, window, cx);
+            // View Diff, Copy SHA and the five commit actions come first.
+            for _ in 0..7 {
+                menu.select_next(&menu::SelectNext, window, cx);
+            }
             menu.confirm(&Confirm, window, cx);
         });
 

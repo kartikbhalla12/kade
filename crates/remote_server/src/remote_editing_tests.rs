@@ -558,6 +558,17 @@ async fn test_remote_telemetry_event_forwarding(
         })
         .detach();
 
+    cx.update(|cx| {
+        let settings = *client::TelemetrySettings::get_global(cx);
+        client::TelemetrySettings::override_global(
+            client::TelemetrySettings {
+                metrics: true,
+                ..settings
+            },
+            cx,
+        );
+    });
+
     // The remote server forwards a bare `FlexibleEvent` as JSON; mirror that
     // here by sending the proto message the forwarding task would send.
     let event_json = json!({

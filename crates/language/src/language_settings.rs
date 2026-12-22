@@ -16,7 +16,7 @@ use itertools::Itertools;
 use settings::{DelayMs, DocumentFoldingRanges, DocumentSymbols, IntoGpui, SemanticTokens};
 
 pub use settings::{
-    AutoIndentMode, CompletionSettingsContent, ConfiguredLanguageServer,
+    AutoIndentMode, ClaudeCompletionTrigger, CompletionSettingsContent, ConfiguredLanguageServer,
     EditPredictionDataCollectionChoice, EditPredictionPromptFormatContent, EditPredictionProvider,
     EditPredictionsMode, FormatOnSave, Formatter, FormatterList, InlayHintKind,
     LanguageSettingsContent, LineEndingSetting, LspInsertMode, REST_OF_LANGUAGE_SERVERS,
@@ -543,6 +543,8 @@ pub struct EditPredictionSettings {
     /// `Default` means the value stored in the legacy KV store is used as a fallback,
     /// preserving existing users' choices without a migration.
     pub allow_data_collection: EditPredictionDataCollectionChoice,
+    /// Settings specific to completions through a Claude login.
+    pub claude: ClaudeEditPredictionSettings,
 }
 
 impl EditPredictionSettings {
@@ -573,6 +575,7 @@ impl EditPredictionSettings {
                 .map_or_else(DelayMs::default, |settings| settings.prediction_debounce),
             settings::EditPredictionProvider::Zed => self.zed.prediction_debounce,
             settings::EditPredictionProvider::Mercury => self.mercury.prediction_debounce,
+            settings::EditPredictionProvider::Claude => self.claude.prediction_debounce,
             settings::EditPredictionProvider::None => DelayMs::default(),
         };
         Duration::from_millis(delay.0)
@@ -587,6 +590,7 @@ impl EditPredictionSettings {
         match delegate_name {
             "copilot" => Duration::from_millis(self.copilot.prediction_debounce.0),
             "codestral" => Duration::from_millis(self.codestral.prediction_debounce.0),
+            "claude" => Duration::from_millis(self.claude.prediction_debounce.0),
             "zed-predict" => self.debounce_for(self.provider),
             _ => Duration::ZERO,
         }
@@ -632,6 +636,17 @@ pub struct ZedEditPredictionSettings {
 /// Settings specific to the Mercury Edit Predictions provider.
 #[derive(Clone, Debug, Default)]
 pub struct MercuryEditPredictionSettings {
+    /// Automatic prediction debounce delay.
+    pub prediction_debounce: DelayMs,
+}
+
+/// Settings specific to completions through a Claude login.
+#[derive(Clone, Debug, Default)]
+pub struct ClaudeEditPredictionSettings {
+    /// Model to use for completions.
+    pub model: String,
+    /// When to request completions.
+    pub trigger: ClaudeCompletionTrigger,
     /// Automatic prediction debounce delay.
     pub prediction_debounce: DelayMs,
 }
@@ -999,6 +1014,7 @@ impl settings::Settings for AllLanguageSettings {
             });
         let zed_settings = edit_predictions.zed.unwrap();
         let mercury_settings = edit_predictions.mercury.unwrap();
+        let claude_settings = edit_predictions.claude.unwrap();
 
         let mut file_types: FxHashMap<Arc<str>, (GlobSet, Vec<String>)> = FxHashMap::default();
 
@@ -1058,6 +1074,11 @@ impl settings::Settings for AllLanguageSettings {
                 },
                 mercury: MercuryEditPredictionSettings {
                     prediction_debounce: mercury_settings.prediction_debounce.unwrap(),
+                },
+                claude: ClaudeEditPredictionSettings {
+                    model: claude_settings.model.unwrap(),
+                    trigger: claude_settings.trigger.unwrap(),
+                    prediction_debounce: claude_settings.prediction_debounce.unwrap(),
                 },
                 allow_data_collection: edit_predictions.allow_data_collection.unwrap_or_default(),
             },

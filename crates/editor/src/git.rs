@@ -5,7 +5,10 @@ use ::git::{
     Oid, Restore, blame::BlameEntry, commit::ParsedCommitMessage, repository::RepoPath,
     status::FileStatus,
 };
-use buffer_diff::{BufferDiff, DiffHunkStatus, DiffHunkStatusKind};
+use buffer_diff::{
+    BufferDiff, DiffHunkStatus, DiffHunkStatusKind, SelectedDiffLines, affected_rows,
+    apply_selected_lines, line_edits,
+};
 use project::git_store::Repository;
 
 #[derive(Clone)]
@@ -13,6 +16,20 @@ struct ResolvedDiffHunk {
     buffer_range: Range<text::Anchor>,
     diff_base_byte_range: Range<usize>,
     status: DiffHunkStatus,
+}
+
+/// The selected changed lines of one file.
+struct SelectedLines {
+    diff: Entity<BufferDiff>,
+    buffer: Option<Entity<Buffer>>,
+    lines: SelectedDiffLines,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SelectedLineOperations {
+    pub(crate) stage: bool,
+    pub(crate) unstage: bool,
+    pub(crate) restore: bool,
 }
 
 #[derive(Clone)]
@@ -335,6 +352,234 @@ impl Editor {
         }
 
         resolved
+    }
+
+    /// The changed lines covered by the ranges, for each diff they touch.
+    /// Deleted lines are included where they are shown, and where a deletion
+    /// that is not shown lies within a range.
+    fn diff_lines_in_ranges(&self, ranges: &[Range<Anchor>], cx: &App) -> Vec<SelectedLines> {
+        let multibuffer = self.buffer.read(cx);
+        let snapshot = multibuffer.snapshot(cx);
+
+        // A selection that ends at the start of a line does not include it.
+        let row_ranges = ranges
+            .iter()
+            .map(|range| {
+                let range = range.to_point(&snapshot);
+                let ends_before_line = range.end.column == 0 && range.end.row > range.start.row;
+                range.start.row..=range.end.row - u32::from(ends_before_line)
+            })
+            .collect::<Vec<_>>();
+        let last_row = snapshot.max_row().0;
+
+        let mut selected: Vec<SelectedLines> = Vec::new();
+        for hunk in self.diff_hunks_in_ranges(ranges, &snapshot) {
+            let Some(diff) = multibuffer.diff_for(hunk.buffer_id) else {
+                continue;
+            };
+            let is_conflicted = self.project.as_ref().is_some_and(|project| {
+                project
+                    .read(cx)
+                    .git_store()
+                    .read(cx)
+                    .is_buffer_conflicted(diff.read(cx).buffer_id, cx)
+            });
+            if is_conflicted {
+                continue;
+            }
+            if !selected.iter().any(|lines| lines.diff == diff) {
+                let main_buffer_id = diff.read(cx).buffer_id;
+                let buffer = multibuffer.buffer(main_buffer_id).or_else(|| {
+                    self.project
+                        .as_ref()
+                        .and_then(|project| project.read(cx).buffer_for_id(main_buffer_id, cx))
+                });
+                selected.push(SelectedLines {
+                    diff: diff.clone(),
+                    buffer,
+                    lines: SelectedDiffLines::default(),
+                });
+            }
+
+            let diff_snapshot = diff.read(cx).snapshot(cx);
+            let is_hidden_deletion = hunk.buffer_id == diff_snapshot.buffer_id()
+                && hunk.buffer_range.start == hunk.buffer_range.end
+                && !multibuffer.single_hunk_is_expanded(hunk.multi_buffer_range.clone(), cx);
+            // The deleted lines were just above this row.
+            let row = hunk.row_range.start.0;
+            let is_crossed = row_ranges.iter().any(|rows| {
+                rows.contains(&row) && (row > *rows.start() || row == 0)
+                    || row > last_row && *rows.end() == last_row
+            });
+            if is_hidden_deletion
+                && is_crossed
+                && let Some(selected) = selected.iter_mut().find(|lines| lines.diff == diff)
+            {
+                let base_text = diff_snapshot.base_text();
+                let start = base_text.offset_to_point(hunk.diff_base_byte_range.start.0);
+                let end = base_text.offset_to_point(hunk.diff_base_byte_range.end.0);
+                let end_row = end.row + u32::from(end.column > 0);
+                selected.lines.base_rows.extend(start.row..end_row);
+            }
+        }
+
+        for rows in row_ranges {
+            let row_count = (rows.end() - rows.start() + 1) as usize;
+            for row in snapshot
+                .row_infos(MultiBufferRow(*rows.start()))
+                .take(row_count)
+            {
+                // Unchanged lines may be included, as they have nothing to apply.
+                // Rows only carry a diff status while their hunk is expanded.
+                let (Some(buffer_id), Some(buffer_row)) = (row.buffer_id, row.buffer_row) else {
+                    continue;
+                };
+                for selected in &mut selected {
+                    let diff = selected.diff.read(cx);
+                    if diff.buffer_id == buffer_id {
+                        selected.lines.buffer_rows.insert(buffer_row);
+                    } else if diff.base_text_buffer().read(cx).remote_id() == buffer_id {
+                        selected.lines.base_rows.insert(buffer_row);
+                    }
+                }
+            }
+        }
+        selected.retain(|selected| !selected.lines.is_empty());
+        selected
+    }
+
+    /// Which of staging, unstaging and restoring apply to the selected lines.
+    pub(crate) fn selected_line_operations(&self, cx: &App) -> SelectedLineOperations {
+        let mut available = SelectedLineOperations::default();
+        let ranges = self.selections.disjoint_anchor_ranges().collect::<Vec<_>>();
+        for selected in self.diff_lines_in_ranges(&ranges, cx) {
+            if let Some(operations) = selected.diff.read(cx).operations() {
+                available.stage |= operations.supports_staging();
+                available.unstage |= operations.supports_unstaging();
+                available.restore |= operations.supports_restore();
+            }
+        }
+        available
+    }
+
+    pub(super) fn stage_selected_lines(
+        &mut self,
+        _: &::git::StageSelectedLines,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stage_or_unstage_selected_lines(true, window, cx);
+    }
+
+    pub(super) fn unstage_selected_lines(
+        &mut self,
+        _: &::git::UnstageSelectedLines,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stage_or_unstage_selected_lines(false, window, cx);
+    }
+
+    fn stage_or_unstage_selected_lines(
+        &mut self,
+        stage: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ranges = self.selections.disjoint_anchor_ranges().collect::<Vec<_>>();
+        let save = self.save_buffers_for_ranges_if_needed(&ranges, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            save.await?;
+            this.update(cx, |this, cx| {
+                // The selection may have moved while the files were being saved.
+                for selected in this.diff_lines_in_ranges(&ranges, cx) {
+                    let Some(operations) = selected.diff.read(cx).operations() else {
+                        continue;
+                    };
+                    if stage {
+                        operations.stage_lines(selected.diff, selected.buffer, selected.lines, cx);
+                    } else {
+                        operations.unstage_lines(
+                            selected.diff,
+                            selected.buffer,
+                            selected.lines,
+                            cx,
+                        );
+                    }
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    pub(super) fn restore_selected_lines(
+        &mut self,
+        _: &::git::RestoreSelectedLines,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ranges = self.selections.disjoint_anchor_ranges().collect::<Vec<_>>();
+        let selected = self.diff_lines_in_ranges(&ranges, cx);
+        // The left side of a split only shows the base, so the edit belongs to
+        // the other side.
+        if let Some(target) = self.diff_hunk_action_target.clone() {
+            target
+                .update(cx, |editor, cx| {
+                    editor.restore_lines(selected, window, cx);
+                })
+                .log_err();
+        } else {
+            self.restore_lines(selected, window, cx);
+        }
+    }
+
+    fn restore_lines(
+        &mut self,
+        selected: Vec<SelectedLines>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only(cx) {
+            return;
+        }
+        self.transact(window, cx, |_, _, cx| {
+            for SelectedLines {
+                diff,
+                buffer,
+                lines,
+            } in selected
+            {
+                let (Some(buffer), Some(operations)) = (buffer, diff.read(cx).operations()) else {
+                    continue;
+                };
+                if !operations.supports_restore() {
+                    continue;
+                }
+                let current_text = buffer.read(cx).text();
+                let base_text = diff.read(cx).base_text_string(cx).unwrap_or_default();
+                let restored_text = apply_selected_lines(
+                    &current_text,
+                    &base_text,
+                    &lines.buffer_rows,
+                    &lines.base_rows,
+                );
+                if operations.supports_unstaging() {
+                    // The index can have a third version of a line, which only the
+                    // committed line that comes back leads to.
+                    let (_, base_rows) = affected_rows(
+                        &current_text,
+                        &base_text,
+                        &lines.buffer_rows,
+                        &lines.base_rows,
+                    );
+                    let lines = SelectedDiffLines { base_rows, ..lines };
+                    operations.unstage_lines(diff, Some(buffer.clone()), lines, cx);
+                }
+                buffer.update(cx, |buffer, cx| {
+                    buffer.edit(line_edits(&current_text, &restored_text), None, cx);
+                });
+            }
+        });
     }
 
     pub fn diff_hunk_renderer(&self) -> Arc<dyn DiffHunkRenderer> {

@@ -394,6 +394,9 @@ async fn build_registry_agents(
 
     let mut agents = Vec::new();
     for (entry, icon_path) in index.agents.into_iter().zip(icon_paths) {
+        if entry.id == "cursor" {
+            continue;
+        }
         let metadata = RegistryAgentMetadata {
             id: AgentId::new(entry.id),
             name: entry.name.into(),

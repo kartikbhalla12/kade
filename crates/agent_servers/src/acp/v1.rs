@@ -52,10 +52,9 @@ use acp_thread::{AcpThread, LoadError, TerminalProviderEvent};
 use terminal::TerminalBuilder;
 use terminal::terminal_settings::{AlternateScroll, CursorShape};
 
-use crate::{CURSOR_ID, GEMINI_ID};
+use crate::GEMINI_ID;
 
 pub const GEMINI_TERMINAL_AUTH_METHOD_ID: &str = "spawn-gemini-cli";
-const PARAMETERIZED_MODEL_PICKER_META_KEY: &str = "parameterizedModelPicker";
 async fn close_session_and_drain(
     connection: &ConnectionTo<Agent>,
     session_id: acp_v2::SessionId,
@@ -518,15 +517,11 @@ fn client_builder(
         )
 }
 
-fn client_capabilities_for_agent(agent_id: &AgentId, acp_beta: bool) -> acp::ClientCapabilities {
-    let mut meta = acp::Meta::from_iter([
+fn client_capabilities(acp_beta: bool) -> acp::ClientCapabilities {
+    let meta = acp::Meta::from_iter([
         ("terminal_output".into(), true.into()),
         ("terminal-auth".into(), true.into()),
     ]);
-
-    if agent_id.as_ref() == CURSOR_ID {
-        meta.insert(PARAMETERIZED_MODEL_PICKER_META_KEY.into(), true.into());
-    }
 
     let session_capabilities = acp::ClientSessionCapabilities::new()
         .config_options(
@@ -608,10 +603,8 @@ impl AcpConnection {
         let client_session_list: Rc<RefCell<Option<Rc<AcpSessionList>>>> =
             Rc::new(RefCell::new(None));
         let request_elicitations = cx.new(|_| ElicitationStore::default());
-        let client_capabilities = client_capabilities_for_agent(
-            &agent_id,
-            cx.update(|cx| cx.has_flag::<AcpBetaFeatureFlag>()),
-        );
+        let client_capabilities =
+            client_capabilities(cx.update(|cx| cx.has_flag::<AcpBetaFeatureFlag>()));
 
         let accepts_subagent_updates = client_capabilities.subagents.is_some();
         let auth_status = ConnectionAuthStatus::new();
@@ -5617,7 +5610,7 @@ mod tests {
 
     #[test]
     fn client_capabilities_include_elicitation() {
-        let capabilities = client_capabilities_for_agent(&AgentId::new("codex-acp"), false);
+        let capabilities = client_capabilities(false);
         let elicitation = capabilities
             .elicitation
             .expect("elicitation should always be advertised");
@@ -5628,15 +5621,10 @@ mod tests {
 
     #[test]
     fn client_capabilities_advertise_stable_subagents_and_plan_operations() {
-        for agent_id in ["codex-acp", CURSOR_ID] {
-            let capabilities = serde_json::to_value(client_capabilities_for_agent(
-                &AgentId::new(agent_id),
-                false,
-            ))
-            .expect("capabilities serialize");
-            assert_eq!(capabilities.get("subagents"), Some(&serde_json::json!({})));
-            assert_eq!(capabilities.get("plan"), Some(&serde_json::json!({})));
-        }
+        let capabilities =
+            serde_json::to_value(client_capabilities(false)).expect("capabilities serialize");
+        assert_eq!(capabilities.get("subagents"), Some(&serde_json::json!({})));
+        assert_eq!(capabilities.get("plan"), Some(&serde_json::json!({})));
     }
 
     #[gpui::test]
@@ -5942,33 +5930,8 @@ mod tests {
     }
 
     #[test]
-    fn cursor_client_capabilities_include_parameterized_model_picker_meta() {
-        let capabilities = client_capabilities_for_agent(&AgentId::new(CURSOR_ID), false);
-        let meta = capabilities
-            .meta
-            .expect("expected client capabilities meta");
-
-        assert_eq!(
-            meta.get(PARAMETERIZED_MODEL_PICKER_META_KEY),
-            Some(&serde_json::json!(true))
-        );
-        assert_eq!(meta.get("terminal_output"), Some(&serde_json::json!(true)));
-        assert_eq!(meta.get("terminal-auth"), Some(&serde_json::json!(true)));
-    }
-
-    #[test]
-    fn non_cursor_client_capabilities_do_not_include_parameterized_model_picker_meta() {
-        let capabilities = client_capabilities_for_agent(&AgentId::new("codex-acp"), false);
-        let meta = capabilities
-            .meta
-            .expect("expected client capabilities meta");
-
-        assert!(!meta.contains_key(PARAMETERIZED_MODEL_PICKER_META_KEY));
-    }
-
-    #[test]
     fn client_capabilities_include_boolean_config_options() {
-        let capabilities = client_capabilities_for_agent(&AgentId::new("codex-acp"), false);
+        let capabilities = client_capabilities(false);
 
         assert!(
             capabilities
@@ -5981,7 +5944,7 @@ mod tests {
 
     #[test]
     fn client_capabilities_include_compaction_and_notices() {
-        let capabilities = client_capabilities_for_agent(&AgentId::new("codex-acp"), false);
+        let capabilities = client_capabilities(false);
         let capabilities =
             serde_json::to_value(capabilities).expect("client capabilities should serialize");
         let session = capabilities
@@ -8199,7 +8162,7 @@ exit 7
         let response = client_conn
             .send_request(
                 acp::InitializeRequest::new(ProtocolVersion::V1).client_capabilities(
-                    client_capabilities_for_agent(&AgentId::new("fake-agent"), false)
+                    client_capabilities(false)
                         .subagents(accepts_subagent_updates.then(acp::SubagentCapabilities::new)),
                 ),
             )

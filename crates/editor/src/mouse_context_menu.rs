@@ -217,6 +217,10 @@ pub fn deploy_context_menu(
                         .is_some()
                 });
 
+        let selected_line_operations = has_selections
+            .then(|| editor.selected_line_operations(cx))
+            .unwrap_or_default();
+
         let evaluate_selection = window.is_action_available(&EvaluateSelectedText, cx);
         let run_to_cursor = window.is_action_available(&RunToCursor, cx);
         let format_selections = window.is_action_available(&FormatSelections, cx);
@@ -300,6 +304,24 @@ pub fn deploy_context_menu(
                 .action("Copy and Trim", Box::new(CopyAndTrim))
                 .action("Paste", Box::new(Paste))
                 .separator()
+                .when(selected_line_operations.stage, |menu| {
+                    menu.action("Stage Selected Lines", Box::new(git::StageSelectedLines))
+                })
+                .when(selected_line_operations.unstage, |menu| {
+                    menu.action(
+                        "Unstage Selected Lines",
+                        Box::new(git::UnstageSelectedLines),
+                    )
+                })
+                .when(selected_line_operations.restore, |menu| {
+                    menu.action(
+                        "Discard Selected Lines",
+                        Box::new(git::RestoreSelectedLines),
+                    )
+                })
+                .when(selected_line_operations != Default::default(), |menu| {
+                    menu.separator()
+                })
                 .action_disabled_when(
                     !has_reveal_target,
                     ui::utils::reveal_in_file_manager_label(false),
@@ -325,7 +347,10 @@ pub fn deploy_context_menu(
                     !has_git_repo,
                     "View File History",
                     Box::new(git::FileHistory),
-                );
+                )
+                .when(has_git_repo && has_selections, |menu| {
+                    menu.action("View History of Selected Lines", Box::new(git::LineHistory))
+                });
             match focus {
                 Some(focus) => builder.context(focus),
                 None => builder,

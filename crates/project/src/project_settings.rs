@@ -461,6 +461,10 @@ pub struct GitSettings {
     ///
     /// Default: locale
     pub date_format: GitDateFormat,
+    /// The Jira site that issue keys in commit messages link to.
+    ///
+    /// Default: null
+    pub jira_url: Option<String>,
     /// Whether or not git integration is enabled.
     ///
     /// Default: true
@@ -765,6 +769,7 @@ impl Settings for ProjectSettings {
         };
         let git_settings = GitSettings {
             date_format: GitDateFormat::parse(git.date_format.as_deref().unwrap()),
+            jira_url: git.jira_url.clone().filter(|url| !url.trim().is_empty()),
             enabled: git_enabled,
             git_gutter: git.git_gutter.unwrap(),
             gutter_debounce: git.gutter_debounce.unwrap_or_default(),

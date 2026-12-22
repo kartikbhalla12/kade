@@ -661,7 +661,8 @@ pub(crate) fn render_buffer_header(
     let multibuffer_snapshot = multi_buffer.snapshot(cx);
     let buffer = for_excerpt.buffer(&multibuffer_snapshot);
 
-    let breadcrumbs = if is_selected {
+    // A folded file hides the code the cursor is in, so its symbols mean nothing.
+    let breadcrumbs = if is_selected && !is_folded {
         editor_read.breadcrumbs_inner(cx)
     } else {
         None
@@ -943,6 +944,7 @@ pub(crate) fn render_buffer_header(
                         ))
                         .child(
                             h_flex()
+                                .flex_none()
                                 .gap_2()
                                 .when_some(diff_stat, |this, (added, removed)| {
                                     let ui_font_size =

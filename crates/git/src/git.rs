@@ -52,6 +52,12 @@ actions!(
         /// Restores the selected hunks to their original state.
         #[action(deprecated_aliases = ["editor::RevertSelectedHunks"])]
         Restore,
+        /// Stages only the selected lines.
+        StageSelectedLines,
+        /// Unstages only the selected lines.
+        UnstageSelectedLines,
+        /// Discards the changes in only the selected lines.
+        RestoreSelectedLines,
         /// Restores the selected hunks to their original state and moves to the
         /// next one.
         RestoreAndNext,
@@ -61,6 +67,8 @@ actions!(
         Blame,
         /// Shows the git history for the selected file, folder, or project.
         FileHistory,
+        /// Shows the commits that changed the selected lines.
+        LineHistory,
         /// Opens a permalink for the selected file on its Git hosting provider.
         OpenFilePermalink,
         /// Copies a permalink for the selected file on its Git hosting provider.
@@ -107,12 +115,18 @@ actions!(
         Pull,
         /// Pulls changes from the remote repository with rebase.
         PullRebase,
+        /// Pulls changes from the remote repository, then pushes local commits.
+        Sync,
         /// Fetches changes from the remote repository.
         Fetch,
         /// Fetches changes from a specific remote.
         FetchFrom,
         /// Creates a new commit with staged changes.
         Commit,
+        /// Creates a new commit, then pushes it.
+        CommitAndPush,
+        /// Creates a new commit, then pulls and pushes.
+        CommitAndSync,
         /// Runs the next commit with `git commit --no-verify`.
         SkipHooks,
         /// Amends the last commit with staged changes.

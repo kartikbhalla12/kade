@@ -25,16 +25,15 @@ use project::DirectoryLister;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use settings::{Settings, SettingsContent};
+use settings::Settings;
 use strum::IntoEnumIterator as _;
 use theme_settings::ThemeSettings;
 use ui::{
-    Banner, CommonAnimationExt, ContextMenu, Divider, ListItem, ListItemSpacing, ScrollableHandle,
-    Switch, ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple,
+    Banner, CommonAnimationExt, ContextMenu, ListItem, ListItemSpacing, ScrollableHandle,
+    ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple,
     WithScrollbar, prelude::*,
 };
 use util::ResultExt;
-use vim_mode_setting::VimModeSetting;
 use workspace::{
     OpenPathPromptMode, Workspace,
     item::{Item, ItemEvent},
@@ -313,7 +312,6 @@ enum Feature {
     LanguageRust,
     LanguageTypescript,
     OpenIn,
-    Vim,
 }
 
 fn keywords_by_feature() -> &'static BTreeMap<Feature, Vec<&'static str>> {
@@ -358,7 +356,6 @@ fn keywords_by_feature() -> &'static BTreeMap<Feature, Vec<&'static str>> {
                     "open in",
                 ],
             ),
-            (Feature::Vim, vec!["vim"]),
         ])
     })
 }
@@ -1056,27 +1053,6 @@ impl ExtensionsPage {
             })
     }
 
-    fn update_settings(
-        &mut self,
-        selection: &ToggleState,
-        cx: &mut Context<Self>,
-        callback: impl 'static + Send + Fn(&mut SettingsContent, bool),
-    ) {
-        if let Some(workspace) = self.workspace.upgrade() {
-            let fs = workspace.read(cx).app_state().fs.clone();
-            let selection = *selection;
-            settings::update_settings_file(fs, cx, move |settings, _| {
-                let value = match selection {
-                    ToggleState::Unselected => false,
-                    ToggleState::Selected => true,
-                    _ => return,
-                };
-
-                callback(settings, value)
-            });
-        }
-    }
-
     fn refresh_feature_upsells(&mut self, cx: &mut Context<Self>) {
         let Some(search) = self.search_query(cx) else {
             self.upsells.clear();
@@ -1122,8 +1098,6 @@ impl ExtensionsPage {
         &self,
         label: &'static str,
         docs_url: &'static str,
-        vim: bool,
-        cx: &Context<Self>,
     ) -> impl IntoElement {
         let docs_url_button = Button::new("open_docs", "View Documentation")
             .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small))
@@ -1145,162 +1119,80 @@ impl ExtensionsPage {
                 Banner::new()
                     .severity(Severity::Success)
                     .child(Label::new(SharedString::new_static(label)).mt_0p5())
-                    .map(|this| {
-                        if vim {
-                            this.action_slot(
-                                h_flex()
-                                    .gap_1()
-                                    .child(docs_url_button)
-                                    .child(Divider::vertical().color(ui::DividerColor::Border))
-                                    .child(
-                                        h_flex()
-                                            .pl_1()
-                                            .gap_1()
-                                            .child(Label::new("Enable Vim mode"))
-                                            .child(
-                                                Switch::new(
-                                                    "enable-vim",
-                                                    if VimModeSetting::get_global(cx).0 {
-                                                        ui::ToggleState::Selected
-                                                    } else {
-                                                        ui::ToggleState::Unselected
-                                                    },
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |this, selection, _, cx| {
-                                                        telemetry::event!(
-                                                            "Vim Mode Toggled",
-                                                            source = "Feature Upsell"
-                                                        );
-                                                        this.update_settings(
-                                                            selection,
-                                                            cx,
-                                                            |setting, value| {
-                                                                setting.vim_mode = Some(value)
-                                                            },
-                                                        );
-                                                    },
-                                                )),
-                                            ),
-                                    ),
-                            )
-                        } else {
-                            this.action_slot(docs_url_button)
-                        }
-                    }),
+                    .action_slot(docs_url_button),
             )
             .into_any_element()
     }
 
-    fn render_feature_upsells(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_feature_upsells(&self) -> impl IntoElement {
         v_flex().children(self.upsells.iter().map(|feature| match feature {
             Feature::AgentClaude => self.render_feature_upsell_banner(
-                "Claude Agent support is built-in to Zed!",
+                "Claude Agent support is built-in to Kade!",
                 "https://zed.dev/docs/ai/external-agents#claude-agent",
-                false,
-                cx,
             ),
             Feature::AgentCodex => self.render_feature_upsell_banner(
-                "Codex CLI support is built-in to Zed!",
+                "Codex CLI support is built-in to Kade!",
                 "https://zed.dev/docs/ai/external-agents#codex-cli",
-                false,
-                cx,
             ),
             Feature::AgentGemini => self.render_feature_upsell_banner(
-                "Gemini CLI support is built-in to Zed!",
+                "Gemini CLI support is built-in to Kade!",
                 "https://zed.dev/docs/ai/external-agents#gemini-cli",
-                false,
-                cx,
             ),
             Feature::ExtensionBasedpyright => self.render_feature_upsell_banner(
-                "Basedpyright (Python language server) support is built-in to Zed!",
+                "Basedpyright (Python language server) support is built-in to Kade!",
                 "https://zed.dev/docs/languages/python#basedpyright",
-                false,
-                cx,
             ),
             Feature::ExtensionRuff => self.render_feature_upsell_banner(
-                "Ruff (linter for Python) support is built-in to Zed!",
+                "Ruff (linter for Python) support is built-in to Kade!",
                 "https://zed.dev/docs/languages/python#code-formatting--linting",
-                false,
-                cx,
             ),
             Feature::ExtensionTailwind => self.render_feature_upsell_banner(
-                "Tailwind CSS support is built-in to Zed!",
+                "Tailwind CSS support is built-in to Kade!",
                 "https://zed.dev/docs/languages/tailwindcss",
-                false,
-                cx,
             ),
             Feature::ExtensionTy => self.render_feature_upsell_banner(
-                "Ty (Python language server) support is built-in to Zed!",
+                "Ty (Python language server) support is built-in to Kade!",
                 "https://zed.dev/docs/languages/python",
-                false,
-                cx,
             ),
             Feature::Git => self.render_feature_upsell_banner(
-                "Zed comes with basic Git support—more features are coming in the future.",
+                "Kade comes with basic Git support—more features are coming in the future.",
                 "https://zed.dev/docs/git",
-                false,
-                cx,
             ),
             Feature::LanguageBash => self.render_feature_upsell_banner(
-                "Shell support is built-in to Zed!",
+                "Shell support is built-in to Kade!",
                 "https://zed.dev/docs/languages/bash",
-                false,
-                cx,
             ),
             Feature::LanguageC => self.render_feature_upsell_banner(
-                "C support is built-in to Zed!",
+                "C support is built-in to Kade!",
                 "https://zed.dev/docs/languages/c",
-                false,
-                cx,
             ),
             Feature::LanguageCpp => self.render_feature_upsell_banner(
-                "C++ support is built-in to Zed!",
+                "C++ support is built-in to Kade!",
                 "https://zed.dev/docs/languages/cpp",
-                false,
-                cx,
             ),
             Feature::LanguageGo => self.render_feature_upsell_banner(
-                "Go support is built-in to Zed!",
+                "Go support is built-in to Kade!",
                 "https://zed.dev/docs/languages/go",
-                false,
-                cx,
             ),
             Feature::LanguagePython => self.render_feature_upsell_banner(
-                "Python support is built-in to Zed!",
+                "Python support is built-in to Kade!",
                 "https://zed.dev/docs/languages/python",
-                false,
-                cx,
             ),
             Feature::LanguageReact => self.render_feature_upsell_banner(
-                "React support is built-in to Zed!",
+                "React support is built-in to Kade!",
                 "https://zed.dev/docs/languages/typescript",
-                false,
-                cx,
             ),
             Feature::LanguageRust => self.render_feature_upsell_banner(
-                "Rust support is built-in to Zed!",
+                "Rust support is built-in to Kade!",
                 "https://zed.dev/docs/languages/rust",
-                false,
-                cx,
             ),
             Feature::LanguageTypescript => self.render_feature_upsell_banner(
-                "Typescript support is built-in to Zed!",
+                "Typescript support is built-in to Kade!",
                 "https://zed.dev/docs/languages/typescript",
-                false,
-                cx,
             ),
             Feature::OpenIn => self.render_feature_upsell_banner(
-                "Zed supports linking to a source line on GitHub and others.",
+                "Kade supports linking to a source line on GitHub and others.",
                 "https://zed.dev/docs/git#git-integrations",
-                false,
-                cx,
-            ),
-            Feature::Vim => self.render_feature_upsell_banner(
-                "Vim support is built-in to Zed!",
-                "https://zed.dev/docs/vim",
-                true,
-                cx,
             ),
         }))
     }
@@ -1587,7 +1479,7 @@ impl Render for ExtensionsPage {
                             }),
                     ),
             )
-            .child(self.render_feature_upsells(cx))
+            .child(self.render_feature_upsells())
             .child(v_flex().px_4().size_full().overflow_y_hidden().map(|this| {
                 let count = self.displayed_extensions.len();
 

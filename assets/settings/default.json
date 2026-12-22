@@ -147,11 +147,6 @@
   // 2. Maps `Control` on Linux and Windows and to `Command` on MacOS:
   //    "cmd_or_ctrl" (alias: "cmd", "ctrl")
   "multi_cursor_modifier": "alt",
-  // Whether to enable vim modes and key bindings.
-  "vim_mode": false,
-  // Whether to enable helix mode and key bindings.
-  // Enabling this mode will automatically enable vim mode.
-  "helix_mode": false,
   // Whether to show the informational hover box when moving the mouse
   // over symbols in the editor.
   "hover_popover_enabled": true,
@@ -637,12 +632,8 @@
     "show_project_items": true,
     // Whether to show onboarding banners in the titlebar.
     "show_onboarding_banner": true,
-    // Whether to show user picture in the titlebar.
-    "show_user_picture": true,
     // Whether to show the user menu in the titlebar.
     "show_user_menu": true,
-    // Whether to show the sign in button in the titlebar.
-    "show_sign_in": true,
     // Whether to show the menus in the titlebar.
     "show_menus": false,
     // Whether to open the menus in the titlebar on hover.
@@ -767,7 +758,7 @@
     // Whether to show bookmarks in the gutter.
     "bookmarks": true,
     // Whether to show breakpoints in the gutter.
-    "breakpoints": true,
+    "breakpoints": false,
     // Whether to show fold buttons in the gutter.
     "folds": true,
     // Minimum number of characters to reserve space for in the gutter.
@@ -1109,13 +1100,13 @@
     "default_width": 360,
     // Style of the git status indicator in the panel.
     //
-    // Choices: label_color, icon
-    // Default: icon
-    "status_style": "icon",
+    // Choices: label_color, icon, letter
+    // Default: letter
+    "status_style": "letter",
     // Whether to show file icons in the git panel.
     //
-    // Default: false
-    "file_icons": false,
+    // Default: true
+    "file_icons": true,
     // What to show for directories in the git panel.
     //
     // 1. A folder icon:
@@ -1137,8 +1128,8 @@
     "sort_by": "path",
     // How to group entries in the git panel.
     //
-    // Default: status
-    "group_by": "status",
+    // Default: staging
+    "group_by": "staging",
     // Whether to collapse untracked files in the diff panel.
     //
     // Default: false
@@ -1153,8 +1144,8 @@
     "starts_open": false,
     // Whether to show a badge on the git panel icon with the count of uncommitted changes.
     //
-    // Default: false
-    "show_count_badge": false,
+    // Default: true
+    "show_count_badge": true,
     "scrollbar": {
       // When to show the scrollbar in the git panel.
       //
@@ -1174,8 +1165,8 @@
     // Default action when clicking a changed file in the Git panel.
     //
     // Choices: project_diff, file_diff, view_file
-    // Default: project_diff
-    "entry_primary_click_action": "project_diff",
+    // Default: file_diff
+    "entry_primary_click_action": "file_diff",
     // Whether the commit message editor is shown in the git panel by default.
     //
     // Choices: expanded, collapsed
@@ -1226,9 +1217,9 @@
     // The default model to use when creating new threads.
     "default_model": {
       // The provider to use.
-      "provider": "zed.dev",
+      "provider": "anthropic",
       // The model to use.
-      "model": "claude-sonnet-4",
+      "model": "claude-opus-5-6",
       // Whether thinking is enabled.
       "enable_thinking": false,
     },
@@ -1748,9 +1739,9 @@
   // Control what info is collected by Zed.
   "telemetry": {
     // Send debug info like crash reports.
-    "diagnostics": true,
+    "diagnostics": false,
     // Send anonymized usage data like what languages you're using Zed with.
-    "metrics": true,
+    "metrics": false,
     // Allow sending requests to Anthropic models that cannot be offered with
     // Zero Data Retention
     "anthropic_retention": false,
@@ -1761,7 +1752,7 @@
   "disable_ai": false,
   // Automatically update Zed. This setting may be ignored on Linux if
   // installed through a package manager.
-  "auto_update": true,
+  "auto_update": false,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:
@@ -1860,6 +1851,9 @@
     // Format for absolute Git dates: "locale", "iso", or a strftime format
     // such as "%Y-%m-%d %H:%M". Tooltips and commit views always show absolute dates.
     "date_format": "locale",
+    // The address of your Jira site, such as "https://example.atlassian.net".
+    // When set, issue keys such as ABC-123 in commit messages open the issue.
+    "jira_url": null,
     // Global switch to enable or disable all git integration features.
     // If set to true, disables all git integration features.
     // If set to false, individual git integration features below will be independently enabled or disabled.
@@ -1986,7 +1980,7 @@
     // Whether to show the edit prediction button in the status bar.
     "button": true,
     // Which edit prediction provider to use.
-    "provider": "zed",
+    "provider": "claude",
     // Disable edit predictions for files matching these glob patterns.
     //
     // Use `"..."` to add patterns without repeating Zed's defaults. In project
@@ -2012,6 +2006,8 @@
       "**/.zed/settings.json", // zed project settings
       "/**/zed/settings.json", // zed user settings
       "/**/zed/keymap.json",
+      "/**/zed-fork/settings.json",
+      "/**/zed-fork/keymap.json",
     ],
     // When to show edit predictions previews in buffer.
     // This setting takes two possible values:
@@ -2060,6 +2056,16 @@
     },
     "mercury": {
       "prediction_debounce": 0,
+    },
+    // Completions through a Claude login. The accounts are the `agent_servers`
+    // that set `CLAUDE_CONFIG_DIR`, and each project asks which one to use.
+    "claude": {
+      "model": "claude-sonnet-5-6",
+      // When to request completions:
+      //   - "automatic": when typing pauses.
+      //   - "manual": only with `editor::ShowEditPrediction`.
+      "trigger": "automatic",
+      "prediction_debounce": 300,
     },
     // Controls whether Zed may collect training data when using Zed's Edit Predictions.
     // Data is only captured when the project is detected as open source.
@@ -2886,51 +2892,6 @@
     //
     // Default rules are viewable via the "zed: show default semantic token rules" action.
     "semantic_token_rules": [],
-  },
-  // Jupyter settings
-  "jupyter": {
-    "enabled": true,
-    "kernel_selections": {},
-    // Specify the language name as the key and the kernel name as the value.
-    // "kernel_selections": {
-    //    "python": "conda-base"
-    //    "typescript": "deno"
-    // }
-  },
-  // REPL settings.
-  "repl": {
-    // Maximum number of columns to keep in REPL's scrollback buffer.
-    // Clamped with [20, 512] range.
-    "max_columns": 128,
-    // Maximum number of lines to keep in REPL's scrollback buffer.
-    // Clamped with [4, 256] range.
-    "max_lines": 32,
-    // Maximum number of lines of output to display before scrolling.
-    // Set to 0 to disable output height limits.
-    "output_max_height_lines": 0,
-  },
-  // Vim settings
-  "vim": {
-    "default_mode": "normal",
-    "toggle_relative_line_numbers": false,
-    "use_system_clipboard": "always",
-    "use_smartcase_find": false,
-    "use_regex_search": true,
-    "gdefault": false,
-    "highlight_on_yank_duration": 200,
-    "custom_digraphs": {},
-    // When enabled, edit predictions are shown in Vim normal mode.
-    // By default, edit predictions are only shown in insert and replace modes.
-    "show_edit_predictions_in_normal_mode": false,
-    // Cursor shape for each mode.
-    // The shape can be one of the following: "block", "bar", "underline", "hollow".
-    "cursor_shape": {
-      "normal": "block",
-      "replace": "underline",
-      "visual": "block",
-      // Set to "inherit" to use the editor's cursor_shape.
-      "insert": "inherit",
-    },
   },
   // Which-key popup settings
   "which_key": {

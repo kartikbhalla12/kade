@@ -1,22 +1,13 @@
-use std::{
-    cell::Cell,
-    fmt,
-    path::PathBuf,
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{cell::Cell, fmt, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use acp_thread::{AcpThread, AcpThreadEvent, ExistingSession, MentionUri, line_range_suffix};
 use agent::{ContextServerRegistry, SharedThread, ThreadStore};
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_servers::AgentServer;
 use agent_settings::UserAgentsMd;
+use claude_completion::{AccountChosen, ClaudeAccount, ClaudeCompletionStore};
 use collections::HashSet;
-use db::kvp::{Dismissable, KeyValueStore};
+use db::kvp::KeyValueStore;
 use itertools::Itertools;
 use project::agent_server_store::AllAgentServersSettings;
 use project::{AgentId, ProjectItem};
@@ -52,21 +43,17 @@ use crate::{
 use crate::{
     AgentDiffPane, ConversationView, CopyThreadToClipboard, Follow, LoadThreadFromClipboard,
     NewTerminalThread, NewThread, OpenActiveThreadAsMarkdown, OpenAgentDiff, RenameSelectedThread,
-    ResetFastModeWarnings, ResetTrialEndUpsell, ResetTrialUpsell, ShowAllSidebarThreadMetadata,
-    ShowThreadMetadata, ToggleNewThreadMenu, ToggleOptionsMenu,
+    ResetFastModeWarnings, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleNewThreadMenu,
+    ToggleOptionsMenu,
     conversation_view::{
         AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
     },
-    ui::EndTrialUpsell,
 };
 use agent_settings::AgentSettings;
-use ai_onboarding::AgentPanelOnboarding;
 use anyhow::{Context as _, Result, anyhow};
 #[cfg(feature = "audio")]
 use audio::{Audio, Sound};
 use chrono::{DateTime, Utc};
-use client::UserStore;
-use cloud_api_types::Plan;
 use collections::HashMap;
 use editor::{Editor, MultiBuffer};
 use extension_host::ExtensionStore;
@@ -580,19 +567,6 @@ pub fn init(cx: &mut App) {
                 .register_action(|_workspace, _: &ResetOnboarding, window, cx| {
                     window.dispatch_action(workspace::RestoreBanner.boxed_clone(), cx);
                     window.refresh();
-                })
-                .register_action(|workspace, _: &ResetTrialUpsell, _window, cx| {
-                    if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                        panel.update(cx, |panel, _| {
-                            panel
-                                .new_user_onboarding_upsell_dismissed
-                                .store(false, Ordering::Release);
-                        });
-                    }
-                    OnboardingUpsell::set_dismissed(false, cx);
-                })
-                .register_action(|_workspace, _: &ResetTrialEndUpsell, _window, cx| {
-                    TrialEndUpsell::set_dismissed(false, cx);
                 })
                 .register_action(|_workspace, _: &ResetFastModeWarnings, _window, cx| {
                     reset_fast_mode_warnings(cx);
@@ -1226,7 +1200,6 @@ pub struct AgentPanel {
     workspace: WeakEntity<Workspace>,
     /// Workspace id is used as a database key
     workspace_id: Option<WorkspaceId>,
-    user_store: Entity<UserStore>,
     project: Entity<Project>,
     fs: Arc<dyn Fs>,
     language_registry: Arc<LanguageRegistry>,
@@ -1246,11 +1219,10 @@ pub struct AgentPanel {
     agent_panel_menu_handle: PopoverMenuHandle<ContextMenu>,
     _extension_subscription: Option<Subscription>,
     _project_subscription: Subscription,
+    _claude_account_subscription: Option<Subscription>,
     zoomed: bool,
     pending_serialization: Option<Task<Result<()>>>,
     persist_selected_agent_task: Task<()>,
-    new_user_onboarding: Entity<AgentPanelOnboarding>,
-    new_user_onboarding_upsell_dismissed: AtomicBool,
     selected_agent: Agent,
     _thread_view_subscription: Option<Subscription>,
     _active_thread_focus_subscription: Option<Subscription>,
@@ -1515,7 +1487,10 @@ impl AgentPanel {
                         (info.session_id.is_some() || panel.should_restore_agent(&agent, cx))
                             .then_some(agent)
                     });
-                    let initial_agent = restored_thread_agent.or_else(|| {
+                    let project_agent = ClaudeCompletionStore::try_global(cx)
+                        .and_then(|store| store.read(cx).account_for_project(&panel.project, cx))
+                        .map(|account| clamp(AgentId(account.name).into()));
+                    let initial_agent = restored_thread_agent.or(project_agent).or_else(|| {
                         serialized_panel
                             .as_ref()
                             .and_then(|p| p.selected_agent.clone())
@@ -1526,9 +1501,11 @@ impl AgentPanel {
                                     .filter(|agent| panel.should_restore_agent(agent, cx))
                             })
                     });
-                    if let Some(agent) = initial_agent {
-                        panel.selected_agent = agent;
-                    }
+                    panel.selected_agent = match initial_agent {
+                        Some(agent) => agent,
+                        None if is_via_collab => Agent::NativeAgent,
+                        None => panel.default_agent(cx),
+                    };
 
                     if let Some(metadata) = terminal_to_restore {
                         panel.restore_terminal_for_panel_load(
@@ -1568,12 +1545,10 @@ impl AgentPanel {
         })
     }
 
-    pub(crate) fn new(workspace: &Workspace, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fs = workspace.app_state().fs.clone();
-        let user_store = workspace.app_state().user_store.clone();
         let project = workspace.project();
         let language_registry = project.read(cx).languages().clone();
-        let client = workspace.client().clone();
         let workspace_id = workspace.database_id();
         let workspace = workspace.weak_handle();
 
@@ -1583,22 +1558,6 @@ impl AgentPanel {
         let thread_store = ThreadStore::global(cx);
 
         let base_view = BaseView::Uninitialized;
-
-        let weak_panel = cx.entity().downgrade();
-        let onboarding = cx.new(|cx| {
-            AgentPanelOnboarding::new(
-                user_store.clone(),
-                client,
-                move |_window, cx| {
-                    weak_panel
-                        .update(cx, |panel, cx| {
-                            panel.dismiss_ai_onboarding(cx);
-                        })
-                        .ok();
-                },
-                cx,
-            )
-        });
 
         // Subscribe to extension events to sync agent servers when extensions change
         let extension_subscription = ExtensionStore::try_global(cx).map(|store| {
@@ -1625,6 +1584,24 @@ impl AgentPanel {
                 _ => {}
             });
 
+        let _claude_account_subscription = ClaudeCompletionStore::try_global(cx).map(|store| {
+            cx.subscribe_in(
+                &store,
+                window,
+                |this, store, event: &AccountChosen, window, cx| {
+                    if !event.applies_to(&this.project, cx) {
+                        return;
+                    }
+                    if let Some(account) = store.read(cx).account_for_project(&this.project, cx) {
+                        let agent = Agent::from(AgentId(account.name));
+                        this.set_selected_agent_and_persist(agent.clone(), cx);
+                        this.select_agent(agent, window, cx);
+                        cx.notify();
+                    }
+                },
+            )
+        });
+
         let _thread_metadata_store_subscription = cx.subscribe(
             &ThreadMetadataStore::global(cx),
             |this, _store, event, cx| {
@@ -1649,7 +1626,6 @@ impl AgentPanel {
             base_view,
             last_created_entry_kind: AgentPanelEntryKind::Thread,
             workspace,
-            user_store,
             project: project.clone(),
             fs: fs.clone(),
             language_registry,
@@ -1668,14 +1644,13 @@ impl AgentPanel {
 
             _extension_subscription: extension_subscription,
             _project_subscription,
+            _claude_account_subscription,
             zoomed: false,
             pending_serialization: None,
-            new_user_onboarding: onboarding,
             thread_store,
             selected_agent: Agent::default(),
             _thread_view_subscription: None,
             _active_thread_focus_subscription: None,
-            new_user_onboarding_upsell_dismissed: AtomicBool::new(OnboardingUpsell::dismissed(cx)),
             _base_view_observation: None,
             _draft_editor_observation: None,
             _active_draft_reclaim_observation: None,
@@ -1751,8 +1726,11 @@ impl AgentPanel {
     }
 
     fn should_restore_agent(&self, agent: &Agent, cx: &App) -> bool {
-        let Agent::Custom { id } = agent else {
-            return true;
+        let id = match agent {
+            Agent::Custom { id } => id,
+            Agent::NativeAgent => return ClaudeAccount::all(cx).is_empty(),
+            #[cfg(any(test, feature = "test-support"))]
+            Agent::Stub => return true,
         };
 
         // Local settings do not list remote agents, and the remote list may not have loaded yet.
@@ -1765,8 +1743,18 @@ impl AgentPanel {
         if self.should_restore_agent(&agent, cx) {
             agent
         } else {
-            Agent::NativeAgent
+            self.default_agent(cx)
         }
+    }
+
+    /// shortcut: Zed's own agent is still the fallback while no Claude account is set up,
+    /// remove it when the agent window is reworked.
+    fn default_agent(&self, cx: &App) -> Agent {
+        ClaudeCompletionStore::try_global(cx)
+            .and_then(|store| store.read(cx).account_for_project(&self.project, cx))
+            .or_else(|| ClaudeAccount::all(cx).into_iter().next())
+            .map(|account| AgentId(account.name).into())
+            .unwrap_or_default()
     }
 
     pub fn open_thread(
@@ -5762,6 +5750,7 @@ impl AgentPanel {
             .active_conversation_view()
             .is_some_and(|conversation_view| conversation_view.read(cx).supports_logout());
 
+        let is_native_agent = self.selected_agent.is_native();
         let project_agents_md_path = project_agents_md_path(&self.project, true, cx);
 
         let global_agents_md_loaded = UserAgentsMd::global(cx)
@@ -5861,7 +5850,11 @@ impl AgentPanel {
                                         id: None,
                                     }),
                                 )
-                                .separator()
+                                .separator();
+                        }
+
+                        if !showing_terminal && is_native_agent {
+                            menu = menu
                                 .header("Context")
                                 .action("Skills", Box::new(ManageSkills));
 
@@ -6022,37 +6015,6 @@ impl AgentPanel {
             Rc::new(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |menu, _window, cx| {
                     menu.context(focus_handle.clone())
-                        .item(
-                            ContextMenuEntry::new("Zed Agent")
-                                .when(
-                                    !showing_terminal && is_agent_selected(Agent::NativeAgent),
-                                    |this| this.action(Box::new(NewThread)),
-                                )
-                                .icon(IconName::ZedAgent)
-                                .icon_color(Color::Muted)
-                                .handler({
-                                    let workspace = workspace.clone();
-                                    move |window, cx| {
-                                        if let Some(workspace) = workspace.upgrade() {
-                                            workspace.update(cx, |workspace, cx| {
-                                                if let Some(panel) =
-                                                    workspace.panel::<AgentPanel>(cx)
-                                                {
-                                                    panel.update(cx, |panel, cx| {
-                                                        panel.selected_agent = Agent::NativeAgent;
-                                                        panel.activate_new_thread(
-                                                            true,
-                                                            AgentThreadSource::AgentPanel,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                            });
-                                        }
-                                    }
-                                }),
-                        )
                         .when(supports_terminal, |menu| {
                             menu.item(
                                 ContextMenuEntry::new("Terminal")
@@ -6116,7 +6078,7 @@ impl AgentPanel {
                                 .collect::<Vec<_>>();
 
                             if !agent_items.is_empty() {
-                                menu = menu.separator().header("External Agents");
+                                menu = menu.separator().header("Agents");
                             }
                             for item in &agent_items {
                                 let mut entry = ContextMenuEntry::new(item.display_name.clone());
@@ -6353,130 +6315,6 @@ impl AgentPanel {
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .child(toolbar_content)
-    }
-
-    fn should_render_trial_end_upsell(&self, cx: &mut Context<Self>) -> bool {
-        if TrialEndUpsell::dismissed(cx) {
-            return false;
-        }
-
-        match &self.base_view {
-            BaseView::AgentThread { .. } => {
-                if LanguageModelRegistry::global(cx)
-                    .read(cx)
-                    .default_model()
-                    .is_some_and(|model| model.provider_id != language_model::ZED_CLOUD_PROVIDER_ID)
-                {
-                    return false;
-                }
-            }
-            BaseView::Terminal { .. } | BaseView::Uninitialized => {
-                return false;
-            }
-        }
-
-        let plan = self.user_store.read(cx).plan();
-        let has_previous_trial = self.user_store.read(cx).trial_started_at().is_some();
-
-        plan.is_some_and(|plan| plan == Plan::ZedFree) && has_previous_trial
-    }
-
-    fn dismiss_ai_onboarding(&mut self, cx: &mut Context<Self>) {
-        self.new_user_onboarding_upsell_dismissed
-            .store(true, Ordering::Release);
-        OnboardingUpsell::set_dismissed(true, cx);
-        cx.notify();
-    }
-
-    fn should_render_new_user_onboarding(&mut self, cx: &mut Context<Self>) -> bool {
-        if self
-            .new_user_onboarding_upsell_dismissed
-            .load(Ordering::Acquire)
-        {
-            return false;
-        }
-
-        let user_store = self.user_store.read(cx);
-
-        if user_store.plan().is_some_and(|plan| plan == Plan::ZedPro)
-            && user_store
-                .subscription_period()
-                .and_then(|period| period.0.checked_add_days(chrono::Days::new(1)))
-                .is_some_and(|date| date < chrono::Utc::now())
-        {
-            if !self
-                .new_user_onboarding_upsell_dismissed
-                .load(Ordering::Acquire)
-            {
-                self.dismiss_ai_onboarding(cx);
-            }
-            return false;
-        }
-
-        let has_configured_non_zed_providers = LanguageModelRegistry::read_global(cx)
-            .providers()
-            .iter()
-            .any(|provider| {
-                provider.is_authenticated(cx)
-                    && provider.id() != language_model::ZED_CLOUD_PROVIDER_ID
-            });
-
-        match &self.base_view {
-            BaseView::Uninitialized | BaseView::Terminal { .. } => false,
-            BaseView::AgentThread { conversation_view } => {
-                if conversation_view.read(cx).as_native_thread(cx).is_some() {
-                    let history_is_empty = ThreadStore::global(cx).read(cx).is_empty();
-                    history_is_empty || !has_configured_non_zed_providers
-                } else {
-                    false
-                }
-            }
-        }
-    }
-
-    fn render_new_user_onboarding(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        if !self.should_render_new_user_onboarding(cx) {
-            return None;
-        }
-
-        Some(
-            div()
-                .bg(cx.theme().colors().editor_background)
-                .child(self.new_user_onboarding.clone()),
-        )
-    }
-
-    fn render_trial_end_upsell(
-        &self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        if !self.should_render_trial_end_upsell(cx) {
-            return None;
-        }
-
-        Some(
-            v_flex()
-                .absolute()
-                .inset_0()
-                .size_full()
-                .bg(cx.theme().colors().panel_background)
-                .opacity(0.85)
-                .block_mouse_except_scroll()
-                .child(EndTrialUpsell::new(Arc::new({
-                    let this = cx.entity();
-                    move |_, cx| {
-                        this.update(cx, |_this, cx| {
-                            TrialEndUpsell::set_dismissed(true, cx);
-                            cx.notify();
-                        });
-                    }
-                }))),
-        )
     }
 
     fn render_drag_target(&self, cx: &Context<Self>) -> Div {
@@ -6758,7 +6596,6 @@ impl Render for AgentPanel {
                 }
             }))
             .child(self.render_toolbar(window, cx))
-            .children(self.render_new_user_onboarding(window, cx))
             .map(|parent| match self.visible_surface() {
                 VisibleSurface::Uninitialized if !self.has_open_project(cx) => {
                     parent.child(self.render_no_project_state(cx))
@@ -6795,8 +6632,7 @@ impl Render for AgentPanel {
                         .child(terminal_content)
                         .child(self.render_drag_target(cx))
                 }
-            })
-            .children(self.render_trial_end_upsell(window, cx));
+            });
 
         match self.visible_font_size() {
             WhichFontSize::AgentFont => {
@@ -6810,18 +6646,6 @@ impl Render for AgentPanel {
             _ => content.into_any(),
         }
     }
-}
-
-struct OnboardingUpsell;
-
-impl Dismissable for OnboardingUpsell {
-    const KEY: &'static str = "dismissed-trial-upsell";
-}
-
-struct TrialEndUpsell;
-
-impl Dismissable for TrialEndUpsell {
-    const KEY: &'static str = "dismissed-trial-end-upsell";
 }
 
 /// Test-only helper methods
@@ -10397,6 +10221,10 @@ mod tests {
         workspace.update_in(&mut cx, |workspace, window, cx| {
             workspace.focus_panel::<AgentPanel>(window, cx);
         });
+        panel.update(&mut cx, |panel, cx| {
+            panel.selected_agent = Agent::NativeAgent;
+            cx.notify();
+        });
         cx.run_until_parked();
 
         panel.update_in(&mut cx, |panel, window, cx| {
@@ -12658,6 +12486,78 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_new_threads_use_the_claude_account_chosen_for_the_project(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            agent::ThreadStore::init_global(cx);
+            language_model::LanguageModelRegistry::test(cx);
+            cx.set_global(db::AppDatabase::test_new());
+            SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_user_settings(
+                        r#"{"agent_servers": {
+                            "Claude Work": {
+                                "type": "custom", "command": "npx",
+                                "env": {"CLAUDE_CONFIG_DIR": "/work"}
+                            },
+                            "Claude Personal": {
+                                "type": "custom", "command": "npx",
+                                "env": {"CLAUDE_CONFIG_DIR": "/personal"}
+                            }
+                        }}"#,
+                        cx,
+                    )
+                    .unwrap();
+            });
+            claude_completion::init(cx);
+        });
+        let kvp = cx.update(|cx| KeyValueStore::global(cx));
+        write_global_last_used_agent(kvp, Agent::NativeAgent).await;
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/project", json!({ "main.rs": "" })).await;
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        let multi_workspace =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+        let cx = &mut VisualTestContext::from_window(multi_workspace.into(), cx);
+        cx.run_until_parked();
+        let notification_count = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.notification_ids().len())
+        };
+        assert_eq!(notification_count(cx), 1);
+
+        let load = |cx: &mut VisualTestContext| {
+            let async_cx = cx.update(|window, cx| window.to_async(cx));
+            AgentPanel::load(workspace.downgrade(), async_cx)
+        };
+        let panel = load(cx).await.unwrap();
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.selected_agent.label(), "Claude Personal")
+        });
+
+        cx.update(|_, cx| claude_completion::choose_account(&project, "Claude Work".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(notification_count(cx), 0);
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.selected_agent.label(), "Claude Work")
+        });
+
+        let kvp = cx.update(|_, cx| KeyValueStore::global(cx));
+        write_global_last_used_agent(kvp, Agent::from(AgentId::new("Claude Personal"))).await;
+        let panel = load(cx).await.unwrap();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.selected_agent.label(), "Claude Work")
+        });
+    }
+
+    #[gpui::test]
     async fn test_new_workspace_ignores_uninstalled_global_last_used_agent(
         cx: &mut TestAppContext,
     ) {
@@ -14146,103 +14046,6 @@ mod tests {
                 vec![PathBuf::from("/plain_dir")],
                 "plain_dir should be classified as a non-git path \
                  (not matched to nested_repo inside it)"
-            );
-        });
-    }
-    #[gpui::test]
-    async fn test_vim_search_does_not_steal_focus_from_agent_panel(cx: &mut TestAppContext) {
-        init_test(cx);
-        cx.update(|cx| {
-            agent::ThreadStore::init_global(cx);
-            language_model::LanguageModelRegistry::test(cx);
-            vim::init(cx);
-            search::init(cx);
-
-            // Enable vim mode
-            settings::SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |s| s.vim_mode = Some(true));
-            });
-
-            // Load vim keybindings
-            let mut vim_key_bindings =
-                settings::KeymapFile::load_asset_allow_partial_failure("keymaps/vim.json", cx)
-                    .unwrap();
-            for key_binding in &mut vim_key_bindings {
-                key_binding.set_meta(settings::KeybindSource::Vim.meta());
-            }
-            cx.bind_keys(vim_key_bindings);
-        });
-
-        // Create a project with a file so we have a buffer in the center pane.
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree("/project", json!({ "file.txt": "hello world" }))
-            .await;
-        let project = Project::test(fs.clone(), [Path::new("/project")], cx).await;
-
-        let multi_workspace =
-            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-        let workspace = multi_workspace
-            .read_with(cx, |mw, _cx| mw.workspace().clone())
-            .unwrap();
-        let mut cx = VisualTestContext::from_window(multi_workspace.into(), cx);
-
-        // Open a file in the center pane.
-        workspace
-            .update_in(&mut cx, |workspace, window, cx| {
-                workspace.open_paths(
-                    vec![PathBuf::from("/project/file.txt")],
-                    workspace::OpenOptions::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .await;
-        cx.run_until_parked();
-
-        // Add a BufferSearchBar to the center pane's toolbar, as a real
-        // workspace would have.
-        workspace.update_in(&mut cx, |workspace, window, cx| {
-            workspace.active_pane().update(cx, |pane, cx| {
-                pane.toolbar().update(cx, |toolbar, cx| {
-                    let search_bar = cx.new(|cx| search::BufferSearchBar::new(None, window, cx));
-                    toolbar.add_item(search_bar, window, cx);
-                });
-            });
-        });
-
-        // Create the agent panel and add it to the workspace.
-        let panel = workspace.update_in(&mut cx, |workspace, window, cx| {
-            let panel = cx.new(|cx| AgentPanel::new(workspace, window, cx));
-            workspace.add_panel(panel.clone(), window, cx);
-            panel
-        });
-
-        // Open a thread so the panel has an active editor.
-        open_thread_with_connection(&panel, StubAgentConnection::new(), &mut cx);
-
-        // Focus the agent panel.
-        workspace.update_in(&mut cx, |workspace, window, cx| {
-            workspace.focus_panel::<AgentPanel>(window, cx);
-        });
-        cx.run_until_parked();
-
-        // Verify the agent panel has focus.
-        workspace.update_in(&mut cx, |_, window, cx| {
-            assert!(
-                panel.read(cx).focus_handle(cx).contains_focused(window, cx),
-                "Agent panel should be focused before pressing '/'"
-            );
-        });
-
-        // Press '/' — the vim search keybinding.
-        cx.simulate_keystrokes("/");
-
-        // Focus should remain on the agent panel.
-        workspace.update_in(&mut cx, |_, window, cx| {
-            assert!(
-                panel.read(cx).focus_handle(cx).contains_focused(window, cx),
-                "Focus should remain on the agent panel after pressing '/'"
             );
         });
     }

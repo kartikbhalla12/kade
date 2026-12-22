@@ -30,6 +30,7 @@ use std::process::{ExitStatus, Output};
 use std::str::FromStr;
 use std::time::SystemTime;
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -619,6 +620,96 @@ async fn read_shallow_file(shallow_file_path: &Path) -> Result<Option<String>> {
 }
 
 /// Git parses an argument that starts with `-` as an option, even where it expects a revision.
+/// Turns a recorded base into the name of an existing branch, preferring what a
+/// local branch tracks because the local copy is often out of date.
+async fn resolve_branch_base(
+    git: &GitBinary,
+    candidate: &str,
+    branch: &str,
+) -> Option<SharedString> {
+    ensure_revision_is_not_an_option(candidate).ok()?;
+    let mut base_ref = git
+        .run(&["rev-parse", "--symbolic-full-name", candidate])
+        .await
+        .ok()?;
+    if base_ref == format!("refs/heads/{branch}") {
+        return None;
+    }
+    if base_ref.starts_with("refs/heads/") {
+        let upstream = git
+            .run(&["for-each-ref", "--format=%(upstream)", &base_ref])
+            .await
+            .unwrap_or_default();
+        if !upstream.is_empty()
+            && git
+                .run(&["rev-parse", "--verify", "--quiet", &upstream])
+                .await
+                .is_ok()
+        {
+            base_ref = upstream;
+        }
+    }
+    if let Some(remote_branch) = base_ref.strip_prefix("refs/remotes/") {
+        let (_, name) = remote_branch.split_once('/')?;
+        return (name != branch).then(|| remote_branch.to_string().into());
+    }
+    let local_branch = base_ref.strip_prefix("refs/heads/")?;
+    Some(local_branch.to_string().into())
+}
+
+async fn run_git(git: &GitBinary, args: &[&str], env: &HashMap<String, String>) -> Result<()> {
+    let output = git
+        .build_command(args)
+        .envs(env.iter())
+        // Accept the prepared message instead of waiting for an editor.
+        .env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        .output()
+        .await?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr).trim(),
+        String::from_utf8_lossy(&output.stdout).trim()
+    );
+    Ok(())
+}
+
+async fn has_unmerged_files(git: &GitBinary) -> Result<bool> {
+    let unmerged = git.run(&["ls-files", "--unmerged"]).await?;
+    Ok(!unmerged.is_empty())
+}
+
+/// Git still stops at a conflict that it resolved the way it was resolved
+/// before, so that the result can be checked.
+async fn was_resolved_automatically(git: &GitBinary) -> Result<bool> {
+    let is_enabled = git
+        .run(&["config", "--type=bool", "--get", "rerere.autoupdate"])
+        .await
+        .is_ok_and(|value| value == "true");
+    if !is_enabled {
+        return Ok(false);
+    }
+    let staged = git.run(&["diff", "--cached", "--name-only"]).await?;
+    Ok(!staged.is_empty())
+}
+
+async fn operation_in_git_dir(git_dir: &Path) -> Option<InProgressOperation> {
+    // A rebase picks commits one by one, so it has to be recognized first.
+    for (name, operation) in [
+        ("rebase-merge", InProgressOperation::Rebase),
+        ("rebase-apply", InProgressOperation::Rebase),
+        ("MERGE_HEAD", InProgressOperation::Merge),
+        ("CHERRY_PICK_HEAD", InProgressOperation::CherryPick),
+        ("REVERT_HEAD", InProgressOperation::Revert),
+    ] {
+        if smol::fs::metadata(git_dir.join(name)).await.is_ok() {
+            return Some(operation);
+        }
+    }
+    None
+}
+
 fn ensure_revision_is_not_an_option(revision: &str) -> Result<()> {
     anyhow::ensure!(
         !revision.starts_with('-'),
@@ -657,6 +748,57 @@ pub enum ResetMode {
     /// Reset the branch pointer and index, leave worktree unchanged (this makes it look as though things that were
     /// committed are now unstaged).
     Mixed,
+}
+
+/// A change to the repository that starts from one commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitAction {
+    Checkout,
+    CherryPick,
+    Revert,
+    ResetKeepingChanges,
+    ResetDiscardingChanges,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitActionOutcome {
+    Done,
+    /// The operation is waiting for conflicts to be resolved.
+    Conflicts,
+}
+
+/// An operation that git started but could not finish by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InProgressOperation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl InProgressOperation {
+    fn command(self) -> &'static str {
+        match self {
+            InProgressOperation::Merge => "merge",
+            InProgressOperation::Rebase => "rebase",
+            InProgressOperation::CherryPick => "cherry-pick",
+            InProgressOperation::Revert => "revert",
+        }
+    }
+}
+
+/// What resetting to a commit would take away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResetImpact {
+    /// Commits that would no longer be on the branch.
+    pub commits: usize,
+    /// How many of those are on a remote.
+    pub pushed_commits: usize,
+    /// Tracked files with uncommitted changes.
+    pub changed_files: usize,
+    /// Files that git does not track but the commit has, which discarding
+    /// changes replaces with the commit's version.
+    pub overwritten_files: usize,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -730,6 +872,32 @@ pub enum LogSource {
     Branch(SharedString),
     Sha(Oid),
     Path(RepoPath),
+    /// Every commit reachable from any of these refs. Missing refs are skipped.
+    Refs(Vec<SharedString>),
+    /// The commits that changed some lines of a file.
+    Lines(LineRange),
+}
+
+/// Lines of a file as they are in one commit. The commit is part of it because
+/// line numbers mean something else in every other commit.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LineRange {
+    pub path: RepoPath,
+    /// Zero-based.
+    pub rows: Range<u32>,
+    pub commit: Oid,
+}
+
+impl LineRange {
+    fn as_arg(&self) -> String {
+        // Git counts lines from one and includes the last one.
+        format!(
+            "-L{},{}:{}",
+            self.rows.start + 1,
+            self.rows.end.max(self.rows.start + 1),
+            self.path.as_unix_str()
+        )
+    }
 }
 
 impl LogSource {
@@ -747,6 +915,20 @@ impl LogSource {
                 vec![Cow::Borrowed(branch.as_str())]
             }
             LogSource::Sha(oid) => vec![Cow::Owned(oid.to_string())],
+            LogSource::Lines(lines) => vec![
+                // Following lines prints a patch unless told not to.
+                Cow::Borrowed("--no-patch"),
+                Cow::Owned(lines.as_arg()),
+                Cow::Owned(lines.commit.to_string()),
+            ],
+            LogSource::Refs(refs) => {
+                let mut args = vec![Cow::Borrowed("--ignore-missing")];
+                for name in refs {
+                    ensure_revision_is_not_an_option(name)?;
+                    args.push(Cow::Borrowed(name.as_str()));
+                }
+                args
+            }
             LogSource::Path(path) => vec![
                 Cow::Borrowed("--follow"),
                 Cow::Borrowed("--"),
@@ -938,6 +1120,38 @@ pub trait GitRepository: Send + Sync {
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>>;
 
+    fn run_commit_action(
+        &self,
+        _action: CommitAction,
+        _commit: String,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<CommitActionOutcome>> {
+        async { anyhow::bail!("commit actions are not supported by this repository") }.boxed()
+    }
+
+    fn reset_impact(&self, _commit: String) -> BoxFuture<'_, Result<ResetImpact>> {
+        async { Ok(ResetImpact::default()) }.boxed()
+    }
+
+    fn operation_in_progress(&self) -> BoxFuture<'_, Option<InProgressOperation>> {
+        async { None }.boxed()
+    }
+
+    /// The newest commits of the checked out branch that are on no remote.
+    fn unpushed_commits(&self) -> BoxFuture<'_, Result<Vec<Oid>>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
+
+    /// Continues the operation once its conflicts are resolved, or aborts it.
+    fn finish_operation(
+        &self,
+        _operation: InProgressOperation,
+        _should_continue: bool,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<CommitActionOutcome>> {
+        async { anyhow::bail!("operations are not supported by this repository") }.boxed()
+    }
+
     fn show(&self, commit: String) -> BoxFuture<'_, Result<CommitDetails>>;
 
     fn load_commit(
@@ -1110,6 +1324,12 @@ pub trait GitRepository: Send + Sync {
         include_remote_name: bool,
     ) -> BoxFuture<'_, Result<Option<SharedString>>>;
 
+    /// The branch the checked out branch was created from, if git or another
+    /// editor recorded it. Remote branches keep their remote's name.
+    fn branch_base(&self) -> BoxFuture<'_, Result<Option<SharedString>>> {
+        async { Ok(None) }.boxed()
+    }
+
     /// Runs `git rev-list --parents` to get the commit graph structure.
     /// Returns commit SHAs and their parent SHAs for building the graph visualization.
     fn initial_graph_data(
@@ -1132,6 +1352,18 @@ pub trait GitRepository: Send + Sync {
         commit_limit: usize,
     ) -> BoxFuture<'_, Result<Vec<FileHistoryChangedFileSets>>>;
 
+    /// The commits that changed a file, newest first, with the path it had in
+    /// each of them, following renames.
+    fn file_revisions(&self, _path: RepoPath) -> BoxFuture<'_, Result<Vec<FileRevision>>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
+
+    /// The commits that changed the given lines, newest first, with where the
+    /// lines were in each of them.
+    fn line_revisions(&self, _lines: LineRange) -> BoxFuture<'_, Result<Vec<FileRevision>>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
+
     fn commit_data_reader(&self) -> Result<CommitDataReader>;
 
     fn create_ref(&self, ref_name: String, commit: String) -> BoxFuture<'_, Result<()>>;
@@ -1147,6 +1379,17 @@ pub trait GitRepository: Send + Sync {
     fn git_binary_path(&self) -> Option<PathBuf> {
         None
     }
+}
+
+/// A commit that changed a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRevision {
+    pub sha: Oid,
+    /// Where the file was in this commit, which differs before a rename.
+    pub path: RepoPath,
+    /// Where the followed lines are in this commit, zero-based, when only some
+    /// lines are followed.
+    pub rows: Option<Range<u32>>,
 }
 
 pub enum DiffType {
@@ -3306,6 +3549,236 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    fn run_commit_action(
+        &self,
+        action: CommitAction,
+        commit: String,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<CommitActionOutcome>> {
+        let git = self.git_binary_in_worktree();
+        let git_dir = self.git_dir.clone();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                let git = git?;
+                let started = match action {
+                    CommitAction::Checkout => {
+                        run_git(&git, &["checkout", "--detach", &commit, "--"], &env).await?;
+                        return Ok(CommitActionOutcome::Done);
+                    }
+                    CommitAction::ResetKeepingChanges => {
+                        run_git(&git, &["reset", "--mixed", &commit, "--"], &env).await?;
+                        return Ok(CommitActionOutcome::Done);
+                    }
+                    CommitAction::ResetDiscardingChanges => {
+                        run_git(&git, &["reset", "--hard", &commit, "--"], &env).await?;
+                        return Ok(CommitActionOutcome::Done);
+                    }
+                    CommitAction::CherryPick => InProgressOperation::CherryPick,
+                    CommitAction::Revert => InProgressOperation::Revert,
+                };
+
+                if operation_in_git_dir(&git_dir).await.is_some() {
+                    anyhow::bail!("another operation is still in progress");
+                }
+                let mut args = vec![started.command()];
+                if started == InProgressOperation::Revert {
+                    args.push("--no-edit");
+                }
+                let parents = git
+                    .run(&["rev-list", "--parents", "--max-count=1", &commit, "--"])
+                    .await?;
+                if parents.split_whitespace().count() > 2 {
+                    // A merge is applied as what it brought into its first parent.
+                    args.extend(["--mainline", "1"]);
+                }
+                args.push(&commit);
+
+                let Err(error) = run_git(&git, &args, &env).await else {
+                    return Ok(CommitActionOutcome::Done);
+                };
+                if operation_in_git_dir(&git_dir).await != Some(started) {
+                    return Err(error);
+                }
+                if has_unmerged_files(&git).await? || was_resolved_automatically(&git).await? {
+                    return Ok(CommitActionOutcome::Conflicts);
+                }
+                // It stopped without anything to resolve, for example because a
+                // hook failed or the changes are already there.
+                run_git(&git, &[started.command(), "--abort"], &env).await?;
+                Err(error)
+            })
+            .boxed()
+    }
+
+    fn reset_impact(&self, commit: String) -> BoxFuture<'_, Result<ResetImpact>> {
+        let git = self.git_binary_in_worktree();
+        let working_directory = self.working_directory();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                let git = git?;
+                let working_directory = working_directory?;
+                let removed = format!("{commit}..HEAD");
+                let commits = git
+                    .run(&["rev-list", "--count", &removed, "--"])
+                    .await?
+                    .parse::<usize>()?;
+                let unpushed = git
+                    .run(&["rev-list", "--count", &removed, "--not", "--remotes", "--"])
+                    .await?
+                    .parse::<usize>()?;
+                let changed_files = git
+                    .run(&["status", "--porcelain", "--untracked-files=no"])
+                    .await?
+                    .lines()
+                    .count();
+                let added_by_reset = git
+                    .run_raw(&[
+                        "diff",
+                        "--name-only",
+                        "--no-renames",
+                        "--diff-filter=A",
+                        "-z",
+                        "HEAD",
+                        &commit,
+                        "--",
+                    ])
+                    .await?;
+                let tracked = git.run_raw(&["ls-files", "-z"]).await?;
+                let tracked = tracked.split('\0').collect::<HashSet<_>>();
+                let mut overwritten_files = 0;
+                for path in added_by_reset.split('\0').filter(|path| !path.is_empty()) {
+                    let exists = smol::fs::symlink_metadata(working_directory.join(path))
+                        .await
+                        .is_ok();
+                    if exists && !tracked.contains(path) {
+                        overwritten_files += 1;
+                    }
+                }
+                Ok(ResetImpact {
+                    commits,
+                    pushed_commits: commits.saturating_sub(unpushed),
+                    changed_files,
+                    overwritten_files,
+                })
+            })
+            .boxed()
+    }
+
+    fn unpushed_commits(&self) -> BoxFuture<'_, Result<Vec<Oid>>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                git?.run(&[
+                    "rev-list",
+                    "--max-count=1000",
+                    "HEAD",
+                    "--not",
+                    "--remotes",
+                    "--",
+                ])
+                .await?
+                .lines()
+                .map(|sha| sha.parse())
+                .collect()
+            })
+            .boxed()
+    }
+
+    fn operation_in_progress(&self) -> BoxFuture<'_, Option<InProgressOperation>> {
+        let git_dir = self.git_dir.clone();
+        async move { operation_in_git_dir(&git_dir).await }.boxed()
+    }
+
+    fn finish_operation(
+        &self,
+        operation: InProgressOperation,
+        should_continue: bool,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<CommitActionOutcome>> {
+        let git = self.git_binary_in_worktree();
+        let git_dir = self.git_dir.clone();
+        self.executor
+            .spawn(async move {
+                let git = git?;
+                let step = if should_continue {
+                    "--continue"
+                } else {
+                    "--abort"
+                };
+                let result = run_git(&git, &[operation.command(), step], &env).await;
+                if should_continue
+                    && result.is_err()
+                    && operation_in_git_dir(&git_dir).await.is_some()
+                    && has_unmerged_files(&git).await?
+                {
+                    return Ok(CommitActionOutcome::Conflicts);
+                }
+                result.map(|()| CommitActionOutcome::Done)
+            })
+            .boxed()
+    }
+
+    fn branch_base(&self) -> BoxFuture<'_, Result<Option<SharedString>>> {
+        // `HEAD` and its reflog belong to the worktree.
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                let git = git?;
+                let Ok(branch) = git.run(&["symbolic-ref", "--short", "HEAD"]).await else {
+                    return Ok(None);
+                };
+
+                // Written by GitLens and VS Code.
+                for key in [
+                    "gk-merge-target-user",
+                    "gk-merge-target",
+                    "gk-merge-base",
+                    "vscode-merge-base",
+                ] {
+                    let key = format!("branch.{branch}.{key}");
+                    if let Ok(candidate) = git.run(&["config", "--get", &key]).await
+                        && let Some(base) = resolve_branch_base(&git, &candidate, &branch).await
+                    {
+                        return Ok(Some(base));
+                    }
+                }
+
+                let branch_ref = format!("refs/heads/{branch}");
+                let reflog = git
+                    .run(&["reflog", "show", "--format=%gs", &branch_ref, "--"])
+                    .await
+                    .unwrap_or_default();
+                let Some(created_from) = reflog
+                    .lines()
+                    .last()
+                    .and_then(|line| line.strip_prefix("branch: Created from "))
+                else {
+                    return Ok(None);
+                };
+                if created_from != "HEAD" {
+                    return Ok(resolve_branch_base(&git, created_from, &branch).await);
+                }
+
+                let head_reflog = git
+                    .run(&["reflog", "show", "--format=%gs", "HEAD", "--"])
+                    .await
+                    .unwrap_or_default();
+                let previous_branch = head_reflog.lines().rev().find_map(|line| {
+                    let (from, to) = line
+                        .strip_prefix("checkout: moving from ")?
+                        .split_once(" to ")?;
+                    (to == branch).then_some(from)
+                });
+                match previous_branch {
+                    Some(candidate) => Ok(resolve_branch_base(&git, candidate, &branch).await),
+                    None => Ok(None),
+                }
+            })
+            .boxed()
+    }
+
     fn run_hook(
         &self,
         hook: RunHook,
@@ -3495,6 +3968,67 @@ impl GitRepository for RealGitRepository {
         .boxed()
     }
 
+    fn file_revisions(&self, path: RepoPath) -> BoxFuture<'_, Result<Vec<FileRevision>>> {
+        let git = self.git_binary();
+        self.executor
+            .spawn(async move {
+                let output = git
+                    .build_command(&[
+                        "log",
+                        "--follow",
+                        "--format=%x1e%H",
+                        "--name-only",
+                        "-z",
+                        "--",
+                        path.as_unix_str(),
+                    ])
+                    .output()
+                    .await?;
+                anyhow::ensure!(
+                    output.status.success(),
+                    "git log failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                parse_file_revisions(&String::from_utf8_lossy(&output.stdout), path)
+            })
+            .boxed()
+    }
+
+    fn line_revisions(&self, lines: LineRange) -> BoxFuture<'_, Result<Vec<FileRevision>>> {
+        let git = self.git_binary();
+        self.executor
+            .spawn(async move {
+                let output = git
+                    .build_command(&[
+                        "-c",
+                        "core.quotePath=false",
+                        "log",
+                        "--no-color",
+                        "--no-ext-diff",
+                        // Both can run commands that the repository configures.
+                        "--no-textconv",
+                        "--src-prefix=a/",
+                        "--dst-prefix=b/",
+                        "--format=%x1e%H",
+                        &lines.as_arg(),
+                        &lines.commit.to_string(),
+                        "--",
+                    ])
+                    .output()
+                    .await?;
+                anyhow::ensure!(
+                    output.status.success(),
+                    "git log failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(parse_line_revisions(
+                    &String::from_utf8_lossy(&output.stdout),
+                    lines.path,
+                ))
+            })
+            .boxed()
+    }
+
     fn file_history_changed_files(
         &self,
         paths: Vec<RepoPath>,
@@ -3665,6 +4199,75 @@ async fn read_single_commit_response<R: smol::io::AsyncBufRead + Unpin>(
     let content_str = String::from_utf8_lossy(&content);
     parse_cat_file_commit(*sha, &content_str)
         .ok_or_else(|| anyhow!("failed to parse commit {}", sha))
+}
+
+fn parse_line_revisions(output: &str, path: RepoPath) -> Vec<FileRevision> {
+    let mut current_path = path;
+    output
+        .split('\x1e')
+        .filter_map(|record| {
+            let (sha, patch) = record.split_once('\n')?;
+            // A file can contain the separator too, but not followed by a hash.
+            let sha = sha.parse().ok()?;
+            let mut rows: Option<Range<u32>> = None;
+            for line in patch.lines() {
+                if rows.is_none()
+                    && let Some(name) = line.strip_prefix("+++ b/")
+                {
+                    // Git ends names that contain spaces with a tab.
+                    if let Ok(name) = RepoPath::new(name.trim_end_matches('\t')) {
+                        current_path = name;
+                    }
+                } else if let Some(hunk_rows) = parse_new_hunk_rows(line) {
+                    rows = Some(match rows {
+                        Some(rows) => rows.start.min(hunk_rows.start)..rows.end.max(hunk_rows.end),
+                        None => hunk_rows,
+                    });
+                }
+            }
+            Some(FileRevision {
+                sha,
+                path: current_path.clone(),
+                rows,
+            })
+        })
+        .collect()
+}
+
+/// Reads the new side of a header like `@@ -1,2 +3,4 @@` as zero-based rows.
+fn parse_new_hunk_rows(line: &str) -> Option<Range<u32>> {
+    let (_, new_side) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let (new_side, _) = new_side.split_once(" @@")?;
+    let (start, count) = new_side.split_once(',').unwrap_or((new_side, "1"));
+    let start = start.parse::<u32>().ok()?.saturating_sub(1);
+    Some(start..start + count.parse::<u32>().ok()?)
+}
+
+fn parse_file_revisions(output: &str, path: RepoPath) -> Result<Vec<FileRevision>> {
+    let mut current_path = path;
+    output
+        .split('\x1e')
+        .filter(|record| !record.is_empty())
+        .map(|record| {
+            let (sha, names) = record
+                .split_once(['\0', '\n'])
+                .unwrap_or((record.trim_end(), ""));
+            // Merges list no names, so they keep the path of the commit after them.
+            if let Some(name) = names
+                .trim_start_matches(['\0', '\n'])
+                .split('\0')
+                .next()
+                .filter(|name| !name.is_empty())
+            {
+                current_path = RepoPath::new(name)?;
+            }
+            Ok(FileRevision {
+                sha: sha.parse()?,
+                path: current_path.clone(),
+                rows: None,
+            })
+        })
+        .collect()
 }
 
 fn parse_file_history_changed_files_output(
@@ -6044,6 +6647,316 @@ mod tests {
         assert_eq!(details.sha.as_ref(), commit_sha.to_string());
     }
 
+    #[gpui::test]
+    async fn test_file_revisions_follow_renames(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let repo_dir = tempfile::tempdir().expect("failed to create a directory");
+        let path = repo_dir.path();
+        git_init_repo(path);
+        let write = |name: &str, text: &str| {
+            fs::write(path.join(name), text).expect("failed to write a file");
+        };
+        write("old name.txt", "one\ntwo\nthree\nfour\n");
+        write("other.txt", "one\n");
+        git_command(path, ["add", "."]);
+        git_command(path, ["commit", "-m", "Add"]);
+        write("other.txt", "two\n");
+        git_command(path, ["commit", "-am", "Change another file"]);
+        fs::create_dir(path.join("src")).expect("failed to create a directory");
+        git_command(path, ["mv", "old name.txt", "src/new.txt"]);
+        git_command(path, ["commit", "-m", "Rename"]);
+        write("src/new.txt", "one\ntwo\nthree\nfour\nfive\n");
+        git_command(path, ["commit", "-am", "Change"]);
+
+        let repo =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .expect("failed to open repository");
+        let revisions = repo
+            .file_revisions(repo_path("src/new.txt"))
+            .await
+            .expect("lookup should succeed");
+        let head = git_command_output(path, ["rev-parse", "HEAD"]);
+        assert_eq!(
+            revisions.first().map(|revision| revision.sha.to_string()),
+            Some(head)
+        );
+        assert_eq!(
+            revisions
+                .into_iter()
+                .map(|revision| revision.path)
+                .collect::<Vec<_>>(),
+            [
+                repo_path("src/new.txt"),
+                repo_path("src/new.txt"),
+                repo_path("old name.txt"),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_line_history(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let repo_dir = tempfile::tempdir().expect("failed to create a directory");
+        let path = repo_dir.path();
+        git_init_repo(path);
+        let commit = |name: &str, text: &str| {
+            fs::write(path.join(name), text).expect("failed to write a file");
+            git_command(path, ["add", "."]);
+            git_command(path, ["commit", "-m", "Change"]);
+            git_command_output(path, ["rev-parse", "HEAD"])
+        };
+        let added = commit("old é.txt", "a\nb\nc\nd\ne\nf\n");
+        let changed = commit("old é.txt", "a\nb\nC\nd\ne\nf\n");
+        commit("old é.txt", "above\na\nb\nC\nd\ne\nf\n");
+        git_command(path, ["mv", "old é.txt", "new.txt"]);
+        git_command(path, ["commit", "-m", "Rename"]);
+        let last = commit("new.txt", "above\na\nb\n+++ b/x\nd\ne\nf\n");
+        commit("new.txt", "more\nabove\na\nb\n+++ b/x\nd\ne\nf\n");
+
+        let repo =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .expect("failed to open repository");
+        // Line numbers are those of this commit, although `HEAD` has moved on.
+        let lines = LineRange {
+            path: repo_path("new.txt"),
+            rows: 3..4,
+            commit: last.parse().expect("commit should have a valid sha"),
+        };
+        let revisions = repo
+            .line_revisions(lines.clone())
+            .await
+            .expect("lookup should succeed")
+            .into_iter()
+            .map(|revision| (revision.sha.to_string(), revision.path, revision.rows))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            revisions,
+            [
+                (last.clone(), repo_path("new.txt"), Some(3..4)),
+                (changed.clone(), repo_path("old é.txt"), Some(2..3)),
+                (added.clone(), repo_path("old é.txt"), Some(2..3)),
+            ]
+        );
+
+        let (tx, rx) = async_channel::unbounded();
+        repo.initial_graph_data(LogSource::Lines(lines), LogOrder::DateOrder, tx)
+            .await
+            .expect("graph should load");
+        let mut listed = Vec::new();
+        while let Ok(commits) = rx.try_recv() {
+            listed.extend(commits.iter().map(|commit| commit.sha.to_string()));
+        }
+        assert_eq!(listed, [last, changed, added]);
+    }
+
+    #[gpui::test]
+    async fn test_commit_actions(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let repo_dir = tempfile::tempdir().expect("failed to create a directory");
+        let path = repo_dir.path();
+        git_init_repo(path);
+        let write = |name: &str, text: &str| {
+            fs::write(path.join(name), text).expect("failed to write a file");
+        };
+        let read = |name: &str| fs::read_to_string(path.join(name)).expect("failed to read a file");
+        let head = || git_command_output(path, ["rev-parse", "HEAD"]);
+        let commit = |name: &str, text: &str| {
+            write(name, text);
+            git_command(path, ["add", "."]);
+            git_command(path, ["commit", "-m", "Change"]);
+            head()
+        };
+        let env = checkpoint_author_envs();
+        let env = Arc::new(env);
+
+        let first = commit("a.txt", "one\n");
+        git_command(path, ["checkout", "-b", "other"]);
+        let other_file = commit("b.txt", "b\n");
+        let conflicting = commit("a.txt", "other\n");
+        git_command(path, ["checkout", "main"]);
+        let second = commit("a.txt", "two\n");
+
+        let repo =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .expect("failed to open repository");
+        let run = async |action, commit: &str| {
+            repo.run_commit_action(action, commit.to_string(), env.clone())
+                .await
+        };
+
+        // Cherry-pick and revert.
+        let outcome = run(CommitAction::CherryPick, &other_file).await;
+        assert_eq!(
+            outcome.expect("pick should work"),
+            CommitActionOutcome::Done
+        );
+        assert_eq!(read("b.txt"), "b\n");
+        let picked = head();
+        run(CommitAction::Revert, &picked)
+            .await
+            .expect("revert should work");
+        assert!(!path.join("b.txt").exists());
+
+        // Changes that are already there fail without leaving anything behind.
+        let before = head();
+        assert!(run(CommitAction::CherryPick, &second).await.is_err());
+        assert_eq!(repo.operation_in_progress().await, None);
+        assert_eq!(head(), before);
+
+        // A conflict waits, and can be aborted or continued.
+        let outcome = run(CommitAction::CherryPick, &conflicting).await;
+        assert_eq!(
+            outcome.expect("conflicts are not a failure"),
+            CommitActionOutcome::Conflicts
+        );
+        let operation = repo.operation_in_progress().await;
+        assert_eq!(operation, Some(InProgressOperation::CherryPick));
+        assert!(run(CommitAction::Revert, &second).await.is_err());
+        repo.finish_operation(InProgressOperation::CherryPick, false, env.clone())
+            .await
+            .expect("abort should work");
+        assert_eq!(repo.operation_in_progress().await, None);
+        assert_eq!((head(), read("a.txt")), (before.clone(), "two\n".into()));
+
+        run(CommitAction::CherryPick, &conflicting)
+            .await
+            .expect("conflicts are not a failure");
+        let outcome = repo
+            .finish_operation(InProgressOperation::CherryPick, true, env.clone())
+            .await;
+        assert_eq!(
+            outcome.expect("unresolved conflicts are not a failure"),
+            CommitActionOutcome::Conflicts
+        );
+        write("a.txt", "resolved\n");
+        git_command(path, ["add", "a.txt"]);
+        let outcome = repo
+            .finish_operation(InProgressOperation::CherryPick, true, env.clone())
+            .await;
+        assert_eq!(
+            outcome.expect("continue should work"),
+            CommitActionOutcome::Done
+        );
+        assert_eq!(repo.operation_in_progress().await, None);
+
+        // Resetting describes what it takes away, and keeps files if asked to.
+        git_command(path, ["update-ref", "refs/remotes/origin/main", &picked]);
+        write("a.txt", "uncommitted\n");
+        assert_eq!(
+            repo.reset_impact(second.clone())
+                .await
+                .expect("impact should be known"),
+            ResetImpact {
+                commits: 3,
+                pushed_commits: 1,
+                changed_files: 1,
+                overwritten_files: 0,
+            }
+        );
+        run(CommitAction::ResetKeepingChanges, &second)
+            .await
+            .expect("reset should work");
+        assert_eq!((head(), read("a.txt")), (second, "uncommitted\n".into()));
+        run(CommitAction::ResetDiscardingChanges, &first)
+            .await
+            .expect("reset should work");
+        assert_eq!((head(), read("a.txt")), (first.clone(), "one\n".into()));
+
+        // `b.txt` is untracked here, but the other commit has it.
+        write("b.txt", "untracked\n");
+        let impact = repo
+            .reset_impact(other_file.clone())
+            .await
+            .expect("impact should be known");
+        assert_eq!(impact.overwritten_files, 1);
+        fs::remove_file(path.join("b.txt")).expect("failed to remove a file");
+        assert_eq!(
+            repo.unpushed_commits().await.expect("list should load"),
+            [],
+            "the first commit is on the remote"
+        );
+
+        // Checking out a commit never overwrites uncommitted changes.
+        write("a.txt", "uncommitted\n");
+        assert!(run(CommitAction::Checkout, &conflicting).await.is_err());
+        assert_eq!(read("a.txt"), "uncommitted\n");
+        git_command(path, ["checkout", "a.txt"]);
+        run(CommitAction::Checkout, &conflicting)
+            .await
+            .expect("checkout should work");
+        assert_eq!(head(), conflicting);
+        assert_eq!(git_command_output(path, ["branch", "--show-current"]), "");
+        assert_eq!(
+            repo.unpushed_commits().await.expect("list should load"),
+            [&conflicting, &other_file].map(|sha| sha.parse::<Oid>().expect("valid sha"))
+        );
+    }
+
+    #[gpui::test]
+    async fn test_branch_base(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let repo_dir = tempfile::tempdir().expect("failed to create a directory");
+        let path = repo_dir.path();
+        git_init_repo(path);
+        git_command(path, ["commit", "--allow-empty", "-m", "Initial commit"]);
+        let repo =
+            RealGitRepository::new(&path.join(".git"), None, Some("git".into()), cx.executor())
+                .expect("failed to open repository");
+        let base = async || repo.branch_base().await.expect("lookup should succeed");
+
+        assert_eq!(base().await, None, "the first branch has no base");
+
+        git_command(path, ["checkout", "-b", "release/1.0"]);
+        git_command(path, ["checkout", "-b", "from-head"]);
+        assert_eq!(base().await, Some("release/1.0".into()));
+
+        git_command(path, ["checkout", "-b", "from-name", "main"]);
+        assert_eq!(base().await, Some("main".into()));
+
+        // A remote branch, whose copy pushed under the same name is not a base.
+        for name in ["release/2.0", "from-remote"] {
+            let remote_ref = format!("refs/remotes/origin/{name}");
+            git_command(path, ["update-ref", &remote_ref, "HEAD"]);
+        }
+        git_command(
+            path,
+            [
+                "checkout",
+                "--no-track",
+                "-b",
+                "from-remote",
+                "origin/release/2.0",
+            ],
+        );
+        assert_eq!(base().await, Some("origin/release/2.0".into()));
+
+        git_command(
+            path,
+            [
+                "config",
+                "branch.from-remote.vscode-merge-base",
+                "origin/from-remote",
+            ],
+        );
+        assert_eq!(base().await, Some("origin/release/2.0".into()));
+        git_command(
+            path,
+            [
+                "config",
+                "branch.from-remote.vscode-merge-base",
+                "release/1.0",
+            ],
+        );
+        assert_eq!(base().await, Some("release/1.0".into()));
+
+        git_command(path, ["checkout", "--detach"]);
+        assert_eq!(base().await, None);
+    }
+
     #[test]
     fn test_log_source_terminates_revisions() {
         // Every revision-taking source has to end the revision list, or git cannot tell a
@@ -6053,6 +6966,7 @@ mod tests {
             LogSource::All,
             LogSource::Branch("docs/rewrite".into()),
             LogSource::Sha(Oid::from_str("0000000000000000000000000000000000000000").unwrap()),
+            LogSource::Refs(vec!["HEAD".into(), "docs/rewrite".into()]),
         ] {
             let args = source.get_args().unwrap();
             assert_eq!(
@@ -6061,6 +6975,13 @@ mod tests {
                 "{source:?} must terminate its revisions"
             );
         }
+
+        assert!(
+            LogSource::Refs(vec!["HEAD".into(), "--output=victim".into()])
+                .get_args()
+                .is_err(),
+            "a ref must not be able to pass an option to git"
+        );
 
         let path_source = LogSource::Path(RepoPath::new("docs/rewrite").unwrap());
         let path_args = path_source.get_args().unwrap();

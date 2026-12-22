@@ -1086,6 +1086,14 @@ mod tests {
         cx.update(|cx| {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
+            let settings = *TelemetrySettings::get_global(cx);
+            TelemetrySettings::override_global(
+                TelemetrySettings {
+                    metrics: true,
+                    ..settings
+                },
+                cx,
+            );
         });
     }
 
