@@ -839,6 +839,77 @@ mod tests {
         assert!(summary.paused.unwrap().contains("limit is reached"));
     }
 
+    #[gpui::test]
+    async fn test_typing_in_an_editor_shows_and_accepts_a_completion(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            set_settings("automatic", cx);
+        });
+        let file_system = FakeFs::new(cx.executor());
+        file_system
+            .insert_tree(path!("/project"), json!({ "main.rs": "" }))
+            .await;
+        let project = Project::test(file_system, [path!("/project").as_ref()], cx).await;
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/project/main.rs"), cx)
+            })
+            .await
+            .unwrap();
+
+        let store = cx.new(ClaudeCompletionStore::new);
+        let (session, mut requests) = mpsc::unbounded();
+        store.update(cx, |store, cx| {
+            store.choose_account(&project, "Claude Work".into(), cx);
+            store.sessions.insert(
+                ("/work".into(), "test-model".into()),
+                Session {
+                    requests: session,
+                    sent: 0,
+                    replacement: None,
+                },
+            );
+        });
+
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let mut editor =
+                editor::Editor::for_buffer(buffer.clone(), Some(project.clone()), window, cx);
+            let delegate = cx.new(|_| ClaudeEditPredictionDelegate::new(store, &project));
+            editor.set_edit_prediction_provider(
+                Some(delegate),
+                EditPredictionRequestTrigger::EditorCreated,
+                window,
+                cx,
+            );
+            window.focus(&gpui::Focusable::focus_handle(&editor, cx), cx);
+            editor
+        });
+        cx.run_until_parked();
+        cx.simulate_input("let x = ");
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+
+        let request = requests.next().await.unwrap();
+        assert_eq!(request.prompt, "File: main.rs\nlet x = <CURSOR/>");
+        assert!(requests.try_recv().is_err(), "typing sent several requests");
+        let sent = request.reply.send(Reply {
+            text: Ok("1;".into()),
+            limits: None,
+        });
+        assert!(sent.is_ok());
+        cx.run_until_parked();
+
+        editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.has_active_edit_prediction());
+            editor.accept_edit_prediction(&editor::actions::AcceptEditPrediction, window, cx);
+            assert_eq!(editor.text(cx), "let x = 1;");
+        });
+    }
+
     fn set_settings(trigger: &str, cx: &mut App) {
         let settings = json!({
             "agent_servers": {

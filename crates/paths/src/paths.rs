@@ -135,7 +135,9 @@ pub fn config_dir() -> &'static PathBuf {
             }
             .join(APP_NAME_LOWERCASE)
         } else {
-            home_dir().join(".config").join(APP_NAME_LOWERCASE)
+            // Other Zed builds reject settings that only this fork knows, such as the `claude`
+            // edit prediction provider, so they can't share a settings file.
+            home_dir().join(".config").join("zed-fork")
         }
     })
 }

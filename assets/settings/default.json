@@ -2012,6 +2012,8 @@
       "**/.zed/settings.json", // zed project settings
       "/**/zed/settings.json", // zed user settings
       "/**/zed/keymap.json",
+      "/**/zed-fork/settings.json",
+      "/**/zed-fork/keymap.json",
     ],
     // When to show edit predictions previews in buffer.
     // This setting takes two possible values:
