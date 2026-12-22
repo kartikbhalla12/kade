@@ -58,11 +58,11 @@ checksum = "f3306042385f495780540ed0689c8caf3b976b13a6caccda93be9b745417060e"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
- "async-channel 2.5.0",
+ "async-channel",
  "async-executor",
  "async-task",
  "atspi",
- "futures-lite 2.6.1",
+ "futures-lite",
  "futures-util",
  "serde",
  "zbus 5.19.0",
@@ -90,7 +90,7 @@ dependencies = [
  "agent-client-protocol",
  "agent_settings",
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "base64 0.22.1",
  "buffer_diff",
  "chrono",
@@ -99,7 +99,7 @@ dependencies = [
  "env_logger 0.11.8",
  "feature_flags",
  "file_icons",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "http_proxy",
  "image",
@@ -163,7 +163,7 @@ dependencies = [
  "collections",
  "ctor",
  "fs",
- "futures 0.3.34",
+ "futures",
  "git",
  "gpui",
  "indoc",
@@ -190,7 +190,7 @@ dependencies = [
  "editor",
  "extension_host",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "language",
  "project",
@@ -254,7 +254,7 @@ dependencies = [
  "agent_settings",
  "agent_skills",
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "async-io",
  "chrono",
  "client",
@@ -272,7 +272,7 @@ dependencies = [
  "eval_utils",
  "feature_flags",
  "fs",
- "futures 0.3.34",
+ "futures",
  "git",
  "gpui",
  "gpui_http_client",
@@ -336,7 +336,7 @@ dependencies = [
  "agent-client-protocol-derive",
  "agent-client-protocol-schema",
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "futures-concurrency",
  "rustc-hash 2.1.3",
  "schemars 1.0.4",
@@ -381,7 +381,7 @@ dependencies = [
  "action_log",
  "agent-client-protocol",
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "base64 0.22.1",
  "chrono",
  "client",
@@ -389,7 +389,7 @@ dependencies = [
  "env_logger 0.11.8",
  "feature_flags",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "gpui_tokio",
@@ -422,7 +422,7 @@ dependencies = [
  "collections",
  "convert_case 0.11.0",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "language_model",
  "log",
@@ -446,7 +446,7 @@ dependencies = [
  "collections",
  "const_format",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "paths",
  "proto",
@@ -469,7 +469,7 @@ dependencies = [
  "agent_settings",
  "agent_skills",
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "audio",
  "base64 0.22.1",
  "buffer_diff",
@@ -490,7 +490,7 @@ dependencies = [
  "feature_flags",
  "file_icons",
  "fs",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "fuzzy_nucleo",
  "git",
@@ -551,7 +551,6 @@ dependencies = [
  "url",
  "util",
  "uuid",
- "vim",
  "watch",
  "workspace",
  "zed_actions",
@@ -563,7 +562,7 @@ version = "0.1.0"
 dependencies = [
  "collections",
  "criterion",
- "futures 0.3.34",
+ "futures",
  "fuzzy_nucleo",
  "gpui",
  "gpui_platform",
@@ -789,7 +788,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "collections",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "language_model_core",
  "log",
@@ -941,7 +940,7 @@ name = "askpass"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "log",
  "net",
@@ -968,21 +967,10 @@ version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "435a87a52755b8f27fcf321ac4f04b2802e337c8c4872923137471ec39c37532"
 dependencies = [
- "event-listener 5.4.2",
+ "event-listener",
  "event-listener-strategy",
  "futures-core",
  "pin-project-lite",
-]
-
-[[package]]
-name = "async-channel"
-version = "1.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81953c529336010edd6d8e358f886d9581267795c61b19475b71314bffa46d35"
-dependencies = [
- "concurrent-queue",
- "event-listener 2.5.3",
- "futures-core",
 ]
 
 [[package]]
@@ -995,19 +983,6 @@ dependencies = [
  "event-listener-strategy",
  "futures-core",
  "pin-project-lite",
-]
-
-[[package]]
-name = "async-compat"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1ba85bc55464dcbf728b56d97e119d673f4cf9062be330a9a26f3acf504a590"
-dependencies = [
- "futures-core",
- "futures-io",
- "once_cell",
- "pin-project-lite",
- "tokio",
 ]
 
 [[package]]
@@ -1024,16 +999,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-dispatcher"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c8bff43baa5b0ca8f8bcd7f9338f5d30fbd75236a2aa89130a7c5121a06d6ca"
-dependencies = [
- "async-task",
- "futures-lite 1.13.0",
-]
-
-[[package]]
 name = "async-executor"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1041,8 +1006,8 @@ checksum = "497c00e0fd83a72a79a39fcbd8e3e2f055d6f6c7e025f3b3d91f4f8e76527fb8"
 dependencies = [
  "async-task",
  "concurrent-queue",
- "fastrand 2.3.0",
- "futures-lite 2.6.1",
+ "fastrand",
+ "futures-lite",
  "pin-project-lite",
  "slab",
 ]
@@ -1055,22 +1020,7 @@ checksum = "8034a681df4aed8b8edbd7fbe472401ecf009251c8b40556b304567052e294c5"
 dependencies = [
  "async-lock",
  "blocking",
- "futures-lite 2.6.1",
-]
-
-[[package]]
-name = "async-global-executor"
-version = "2.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05b1b633a2115cd122d73b955eadd9916c18c8f510ec9cd1686404c60ad1c29c"
-dependencies = [
- "async-channel 2.5.0",
- "async-executor",
- "async-io",
- "async-lock",
- "blocking",
- "futures-lite 2.6.1",
- "once_cell",
+ "futures-lite",
 ]
 
 [[package]]
@@ -1083,7 +1033,7 @@ dependencies = [
  "cfg-if",
  "concurrent-queue",
  "futures-io",
- "futures-lite 2.6.1",
+ "futures-lite",
  "parking",
  "polling",
  "rustix",
@@ -1097,7 +1047,7 @@ version = "3.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "290f7f2596bd5b78a9fec8088ccd89180d7f9f55b94b0576823bbbdc72ee8311"
 dependencies = [
- "event-listener 5.4.2",
+ "event-listener",
  "event-listener-strategy",
  "pin-project-lite",
 ]
@@ -1110,7 +1060,7 @@ checksum = "b948000fad4873c1c9339d60f2623323a0cfd3816e5181033c6a5cb68b2accf7"
 dependencies = [
  "async-io",
  "blocking",
- "futures-lite 2.6.1",
+ "futures-lite",
 ]
 
 [[package]]
@@ -1118,7 +1068,7 @@ name = "async-pipe"
 version = "0.1.3"
 source = "git+https://github.com/zed-industries/async-pipe-rs?rev=82d00a04211cf4e1236029aa03e6b6ce2a74c553#82d00a04211cf4e1236029aa03e6b6ce2a74c553"
 dependencies = [
- "futures 0.3.34",
+ "futures",
  "log",
 ]
 
@@ -1127,15 +1077,15 @@ name = "async-process"
 version = "2.6.0"
 source = "git+https://github.com/zed-industries/async-process.git?rev=38a7dba2fd347920788adf3d7b69e87b393af757#38a7dba2fd347920788adf3d7b69e87b393af757"
 dependencies = [
- "async-channel 2.5.0",
+ "async-channel",
  "async-io",
  "async-lock",
  "async-signal",
  "async-task",
  "blocking",
  "cfg-if",
- "event-listener 5.4.2",
- "futures-lite 2.6.1",
+ "event-listener",
+ "futures-lite",
  "rustix",
 ]
 
@@ -1169,32 +1119,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-std"
-version = "1.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c8e079a4ab67ae52b7403632e4618815d6db36d2a010cfe41b02c1b1578f93b"
-dependencies = [
- "async-channel 1.9.0",
- "async-global-executor",
- "async-io",
- "async-lock",
- "crossbeam-utils",
- "futures-channel",
- "futures-core",
- "futures-io",
- "futures-lite 2.6.1",
- "gloo-timers",
- "kv-log-macro",
- "log",
- "memchr",
- "once_cell",
- "pin-project-lite",
- "pin-utils",
- "slab",
- "wasm-bindgen-futures",
-]
-
-[[package]]
 name = "async-tar"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1203,7 +1127,7 @@ dependencies = [
  "async-fs",
  "blocking",
  "futures-core",
- "futures-lite 2.6.1",
+ "futures-lite",
  "libc",
  "redox_syscall 0.9.5",
  "xattr",
@@ -1254,22 +1178,9 @@ checksum = "0d8c50d65ce1b0e0cb65a785ff615f78860d7754290647d3b983208daa4f85e6"
 dependencies = [
  "async-compression",
  "crc32fast",
- "futures-lite 2.6.1",
+ "futures-lite",
  "pin-project",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "asynchronous-codec"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a860072022177f903e59730004fb5dc13db9275b79bb2aef7ba8ce831956c233"
-dependencies = [
- "bytes 1.12.1",
- "futures-sink",
- "futures-util",
- "memchr",
- "pin-project-lite",
 ]
 
 [[package]]
@@ -1329,7 +1240,7 @@ dependencies = [
  "collections",
  "cpal",
  "crossbeam-queue",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "libwebrtc",
  "log",
@@ -1361,8 +1272,8 @@ dependencies = [
  "clock",
  "ctor",
  "db",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "gpui",
  "gpui_http_client",
  "log",
@@ -1488,8 +1399,8 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes 1.12.1",
- "fastrand 2.3.0",
+ "bytes",
+ "fastrand",
  "hex",
  "http",
  "sha1",
@@ -1551,9 +1462,9 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
  "aws-types",
- "bytes 1.12.1",
+ "bytes",
  "bytes-utils",
- "fastrand 2.3.0",
+ "fastrand",
  "http",
  "http-body",
  "percent-encoding",
@@ -1580,7 +1491,7 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "fastrand 2.3.0",
+ "fastrand",
  "regex-lite",
  "tracing",
 ]
@@ -1605,8 +1516,8 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes 1.12.1",
- "fastrand 2.3.0",
+ "bytes",
+ "fastrand",
  "http",
  "http-body-util",
  "regex-lite",
@@ -1631,8 +1542,8 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes 1.12.1",
- "fastrand 2.3.0",
+ "bytes",
+ "fastrand",
  "http",
  "regex-lite",
  "tracing",
@@ -1656,7 +1567,7 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "fastrand 2.3.0",
+ "fastrand",
  "regex-lite",
  "tracing",
 ]
@@ -1681,7 +1592,7 @@ dependencies = [
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
- "fastrand 2.3.0",
+ "fastrand",
  "http",
  "regex-lite",
  "tracing",
@@ -1698,7 +1609,7 @@ dependencies = [
  "aws-smithy-http",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
- "bytes 1.12.1",
+ "bytes",
  "form_urlencoded",
  "hex",
  "hmac",
@@ -1727,7 +1638,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "14c8a643d0e114cae39e45415e3225793a6396698b7779a0c9e3ede731d8fc71"
 dependencies = [
  "aws-smithy-types",
- "bytes 1.12.1",
+ "bytes",
  "crc32fast",
 ]
 
@@ -1740,7 +1651,7 @@ dependencies = [
  "aws-smithy-eventstream",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
- "bytes 1.12.1",
+ "bytes",
  "bytes-utils",
  "futures-core",
  "futures-util",
@@ -1799,8 +1710,8 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema",
  "aws-smithy-types",
- "bytes 1.12.1",
- "fastrand 2.3.0",
+ "bytes",
+ "fastrand",
  "http",
  "http-body",
  "http-body-util",
@@ -1818,7 +1729,7 @@ dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api-macros",
  "aws-smithy-types",
- "bytes 1.12.1",
+ "bytes",
  "http",
  "pin-project-lite",
  "tokio",
@@ -1855,7 +1766,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aff4bf014c512840b2bba80a20417b723cbd6a0a65c02e2d81f50b4268aedfc7"
 dependencies = [
  "base64-simd",
- "bytes 1.12.1",
+ "bytes",
  "bytes-utils",
  "futures-core",
  "http",
@@ -1963,7 +1874,7 @@ dependencies = [
  "aws-sdk-bedrock",
  "aws-sdk-bedrockruntime",
  "aws-smithy-types",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "log",
  "schemars 1.0.4",
@@ -1988,7 +1899,7 @@ dependencies = [
  "assets",
  "criterion",
  "editor",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_platform",
  "indoc",
@@ -2164,10 +2075,10 @@ version = "1.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e83f8d02be6967315521be875afa792a316e28d57b5a2d401897e2a7921b7f21"
 dependencies = [
- "async-channel 2.5.0",
+ "async-channel",
  "async-task",
  "futures-io",
- "futures-lite 2.6.1",
+ "futures-lite",
  "piper",
 ]
 
@@ -2219,7 +2130,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a"
 dependencies = [
  "borsh-derive",
- "bytes 1.12.1",
+ "bytes",
  "cfg_aliases",
 ]
 
@@ -2364,16 +2275,6 @@ checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "bytes"
-version = "0.4.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "206fdffcfa2df7cbe15601ef46c813fce0965eb3286db6b56c583b814b51c81c"
-dependencies = [
- "byteorder",
- "iovec",
-]
-
-[[package]]
-name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
@@ -2384,7 +2285,7 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7dafe3a8757b027e2be6e4e5601ed563c55989fcf1546e933c66c8eb3a058d35"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "either",
 ]
 
@@ -2446,7 +2347,7 @@ dependencies = [
  "collections",
  "feature_flags",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_tokio",
  "language",
@@ -2468,7 +2369,7 @@ name = "call_hierarchy"
 version = "0.1.0"
 dependencies = [
  "editor",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "gpui",
  "language",
@@ -2675,7 +2576,7 @@ dependencies = [
  "client",
  "clock",
  "collections",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "language",
@@ -2841,7 +2742,7 @@ dependencies = [
  "db",
  "edit_prediction_types",
  "editor",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "icons",
  "language",
@@ -2897,7 +2798,7 @@ name = "client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "async-tungstenite",
  "chrono",
  "clock",
@@ -2909,7 +2810,7 @@ dependencies = [
  "derive_more",
  "feature_flags",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "gpui_tokio",
@@ -2964,8 +2865,8 @@ dependencies = [
  "anyhow",
  "async-lock",
  "cloud_api_types",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "gpui",
  "gpui_http_client",
  "gpui_tokio",
@@ -3048,7 +2949,7 @@ dependencies = [
  "anyhow",
  "edit_prediction",
  "edit_prediction_types",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "icons",
@@ -3089,7 +2990,7 @@ version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba5a308b75df32fe02788e748662718f03fde005016435c444eea572398219fd"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "memchr",
 ]
 
@@ -3150,7 +3051,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "derive_more",
- "futures 0.3.34",
+ "futures",
  "indoc",
  "itertools 0.14.0",
  "jsonwebtoken",
@@ -3308,12 +3209,12 @@ name = "context_server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "async-trait",
  "base64 0.22.1",
  "collections",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "gpui",
  "gpui_http_client",
  "log",
@@ -3363,7 +3264,7 @@ dependencies = [
  "edit_prediction_types",
  "editor",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_sum_tree",
  "icons",
@@ -3396,7 +3297,7 @@ dependencies = [
  "anyhow",
  "collections",
  "credentials_provider",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "language_model",
@@ -3828,7 +3729,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "derive_more",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "itertools 0.14.0",
  "log",
@@ -3855,7 +3756,7 @@ name = "credentials_provider"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "parking_lot",
 ]
@@ -4136,7 +4037,7 @@ dependencies = [
  "ctor",
  "dap-types",
  "fs",
- "futures 0.3.34",
+ "futures",
  "github_releases",
  "gpui",
  "gpui_http_client",
@@ -4178,7 +4079,7 @@ dependencies = [
  "dap",
  "dotenvy",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "language",
@@ -4373,80 +4274,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "debugger_tools"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dap",
- "editor",
- "futures 0.3.34",
- "gpui",
- "project",
- "serde_json",
- "settings",
- "smol",
- "util",
- "workspace",
-]
-
-[[package]]
-name = "debugger_ui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bitflags 2.13.2",
- "collections",
- "command_palette_hooks",
- "ctor",
- "dap",
- "dap_adapters",
- "db",
- "debugger_tools",
- "editor",
- "feature_flags",
- "file_icons",
- "futures 0.3.34",
- "fuzzy",
- "gpui",
- "hex",
- "indoc",
- "itertools 0.14.0",
- "language",
- "log",
- "menu",
- "notifications",
- "parking_lot",
- "parse_int",
- "paths",
- "picker",
- "pretty_assertions",
- "project",
- "rpc",
- "schemars 1.0.4",
- "search",
- "serde",
- "serde_json",
- "serde_json_lenient",
- "settings",
- "sysinfo 0.39.6",
- "task",
- "tasks_ui",
- "terminal",
- "terminal_view",
- "text",
- "theme",
- "theme_settings",
- "tree-sitter-go",
- "ui",
- "ui_input",
- "unindent",
- "util",
- "workspace",
- "zed_actions",
- "zlog",
-]
-
-[[package]]
 name = "debugid"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4460,7 +4287,7 @@ name = "deepseek"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "schemars 1.0.4",
  "serde",
@@ -4538,7 +4365,7 @@ dependencies = [
  "async-trait",
  "env_logger 0.11.8",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "http",
@@ -4571,7 +4398,7 @@ dependencies = [
  "collections",
  "ctor",
  "editor",
- "futures-lite 2.6.1",
+ "futures-lite",
  "gpui",
  "indoc",
  "itertools 0.14.0",
@@ -4864,7 +4691,7 @@ dependencies = [
  "edit_prediction_types",
  "feature_flags",
  "fs",
- "futures 0.3.34",
+ "futures",
  "git",
  "gpui",
  "heapless",
@@ -4929,7 +4756,7 @@ dependencies = [
  "extension",
  "flate2",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gaoya",
  "gpui",
  "gpui_http_client",
@@ -4977,7 +4804,7 @@ dependencies = [
  "clock",
  "collections",
  "env_logger 0.11.8",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "indoc",
  "language",
@@ -5039,7 +4866,7 @@ dependencies = [
  "editor",
  "feature_flags",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "indoc",
  "language",
@@ -5083,8 +4910,8 @@ dependencies = [
  "feature_flags",
  "file_icons",
  "fs",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "fuzzy",
  "git",
  "gpui",
@@ -5141,7 +4968,6 @@ dependencies = [
  "urlencoding",
  "util",
  "uuid",
- "vim_mode_setting",
  "workspace",
  "zed_actions",
  "zlog",
@@ -5469,7 +5295,7 @@ dependencies = [
  "extension",
  "feature_flags",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_platform",
  "gpui_tokio",
@@ -5502,12 +5328,6 @@ dependencies = [
 
 [[package]]
 name = "event-listener"
-version = "2.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0206175f82b8d6bf6652ff7d71a1e27fd2e4efde587fd368662814d6ec1d9ce0"
-
-[[package]]
-name = "event-listener"
 version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
@@ -5522,7 +5342,7 @@ version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
- "event-listener 5.4.2",
+ "event-listener",
  "pin-project-lite",
 ]
 
@@ -5576,7 +5396,7 @@ dependencies = [
  "collections",
  "dap",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "heck 0.5.0",
@@ -5612,7 +5432,7 @@ dependencies = [
  "env_logger 0.11.8",
  "extension",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "gpui_platform",
@@ -5648,7 +5468,7 @@ dependencies = [
  "dap",
  "extension",
  "fs",
- "futures 0.3.34",
+ "futures",
  "github_releases",
  "gpui",
  "gpui_http_client",
@@ -5731,7 +5551,6 @@ dependencies = [
  "theme_settings",
  "ui",
  "util",
- "vim_mode_setting",
  "workspace",
  "zed_actions",
 ]
@@ -5758,15 +5577,6 @@ name = "fast-srgb8"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd2e7510819d6fbf51a5545c8f922716ecfb14df168a3242f7d33e0239efe6a1"
-
-[[package]]
-name = "fastrand"
-version = "1.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e51093e27b0797c359783294ca4f0a911c270184cb10f85783b118614a1501be"
-dependencies = [
- "instant",
-]
 
 [[package]]
 name = "fastrand"
@@ -5859,7 +5669,7 @@ dependencies = [
  "anyhow",
  "chardetng",
  "encoding_rs",
- "futures-lite 2.6.1",
+ "futures-lite",
 ]
 
 [[package]]
@@ -5873,7 +5683,7 @@ dependencies = [
  "ctor",
  "editor",
  "file_icons",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "fuzzy_nucleo",
  "gpui",
@@ -6179,13 +5989,13 @@ name = "fs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "async-tar",
  "async-trait",
  "collections",
  "dunce",
  "fs",
- "futures 0.3.34",
+ "futures",
  "git",
  "gpui",
  "ignore",
@@ -6256,12 +6066,6 @@ checksum = "a06f77d526c1a601b7c4cdd98f54b5eaabffc14d5f2f0296febdc7f357c6d3ba"
 
 [[package]]
 name = "futures"
-version = "0.1.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a471a38ef8ed83cd6e40aa59c1ffe17db6855c18e3604d9c4ed8c08ebc28678"
-
-[[package]]
-name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
@@ -6293,7 +6097,7 @@ checksum = "175cd8cca9e1d45b87f18ffa75088f2099e3c4fe5e2f83e42de112560bea8ea6"
 dependencies = [
  "fixedbitset",
  "futures-core",
- "futures-lite 2.6.1",
+ "futures-lite",
  "pin-project",
  "smallvec",
 ]
@@ -6323,26 +6127,11 @@ checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
 
 [[package]]
 name = "futures-lite"
-version = "1.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49a9d51ce47660b1e808d3c990b4709f2f415d928835a17dfd16991515c46bce"
-dependencies = [
- "fastrand 1.9.0",
- "futures-core",
- "futures-io",
- "memchr",
- "parking",
- "pin-project-lite",
- "waker-fn",
-]
-
-[[package]]
-name = "futures-lite"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f78e10609fe0e0b3f4157ffab1876319b5b0db102a2c60dc4626306dc46b44ad"
 dependencies = [
- "fastrand 2.3.0",
+ "fastrand",
  "futures-core",
  "futures-io",
  "parking",
@@ -6378,18 +6167,15 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
- "futures 0.1.31",
  "futures-channel",
  "futures-core",
  "futures-io",
  "futures-macro",
  "futures-sink",
  "futures-task",
- "libc",
  "memchr",
  "pin-project-lite",
  "slab",
- "tokio-io",
 ]
 
 [[package]]
@@ -6590,12 +6376,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "askpass",
- "async-channel 2.5.0",
+ "async-channel",
  "async-trait",
  "collections",
  "derive_more",
  "file_content",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "gpui_sum_tree",
@@ -6628,7 +6414,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "futures 0.3.34",
+ "futures",
  "git",
  "gpui",
  "gpui_http_client",
@@ -6651,7 +6437,7 @@ dependencies = [
  "agent_settings",
  "anyhow",
  "askpass",
- "async-channel 2.5.0",
+ "async-channel",
  "buffer_diff",
  "call",
  "claude_completion",
@@ -6663,8 +6449,8 @@ dependencies = [
  "editor",
  "file_icons",
  "fs",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "fuzzy",
  "fuzzy_nucleo",
  "git",
@@ -6728,7 +6514,7 @@ dependencies = [
  "db",
  "editor",
  "fs",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "git",
  "gpui",
@@ -6768,7 +6554,7 @@ dependencies = [
  "async-compression",
  "async-fs",
  "async-tar",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "log",
@@ -6854,18 +6640,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gloo-timers"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbb143cf96099802033e0d4f4963b19fd2e0b728bcf076cd9cf7f6634f092994"
-dependencies = [
- "futures-channel",
- "futures-core",
- "js-sys",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "glow"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6934,7 +6708,7 @@ name = "google_ai"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "language_model_core",
  "log",
@@ -6964,7 +6738,7 @@ source = "git+https://github.com/zed-industries/gpui?rev=ae352876787d0f3ec39592b
 dependencies = [
  "accesskit",
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "async-task",
  "backtrace",
  "bitflags 2.13.2",
@@ -6972,7 +6746,7 @@ dependencies = [
  "derive_more",
  "env_logger 0.11.8",
  "etagere",
- "futures 0.3.34",
+ "futures",
  "futures-concurrency",
  "getrandom 0.3.4",
  "gpui-macros",
@@ -7067,8 +6841,8 @@ version = "0.3.0"
 source = "git+https://github.com/zed-industries/gpui?rev=ae352876787d0f3ec39592b7ba8fc6186eb4700e#ae352876787d0f3ec39592b7ba8fc6186eb4700e"
 dependencies = [
  "anyhow",
- "bytes 1.12.1",
- "futures 0.3.34",
+ "bytes",
+ "futures",
  "http",
  "http-body",
  "log",
@@ -7108,7 +6882,7 @@ dependencies = [
  "core-graphics",
  "core-text",
  "dispatch2",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_util",
  "libc",
@@ -7134,7 +6908,7 @@ source = "git+https://github.com/zed-industries/gpui?rev=ae352876787d0f3ec39592b
 dependencies = [
  "anyhow",
  "block2 0.6.2",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_platform_apple",
  "gpui_renderer_metal",
@@ -7164,7 +6938,7 @@ dependencies = [
  "calloop",
  "calloop-wayland-source",
  "filedescriptor",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "gpui_renderer_wgpu",
@@ -7206,7 +6980,7 @@ dependencies = [
  "ctor",
  "dispatch2",
  "foreign-types 0.5.0",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_platform_apple",
  "gpui_renderer_metal",
@@ -7236,9 +7010,9 @@ version = "0.3.0"
 source = "git+https://github.com/zed-industries/gpui?rev=ae352876787d0f3ec39592b7ba8fc6186eb4700e#ae352876787d0f3ec39592b7ba8fc6186eb4700e"
 dependencies = [
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "console_error_panic_hook",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "gpui_renderer_wgpu",
@@ -7269,7 +7043,7 @@ dependencies = [
  "anyhow",
  "dunce",
  "embed-resource",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_renderer_d3d11",
  "gpui_scheduler",
@@ -7369,7 +7143,7 @@ dependencies = [
  "async-task",
  "backtrace",
  "flume",
- "futures 0.3.34",
+ "futures",
  "parking_lot",
  "rand 0.9.4",
  "web-time",
@@ -7493,7 +7267,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef8e5e5a340588f4452631496976cf8636d4a7ecf600239fdc27615d2530bc16"
 dependencies = [
  "atomic-waker",
- "bytes 1.12.1",
+ "bytes",
  "fnv",
  "futures-core",
  "futures-sink",
@@ -7821,7 +7595,7 @@ version = "1.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4a85d31aea989eead29a3aaf9e1115a180df8282431156e533de47660892565"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "fnv",
  "itoa",
 ]
@@ -7832,7 +7606,7 @@ version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1efedce1fb8e6913f23e0c92de8e62cd5b772a67e7b3946df930a62566c93184"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "http",
 ]
 
@@ -7842,7 +7616,7 @@ version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b021d93e26becf5dc7e1b75b1bed1fd93124b374ceb73f43d4d4eafec896a64a"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "futures-core",
  "http",
  "http-body",
@@ -7865,7 +7639,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "futures 0.3.34",
+ "futures",
  "httparse",
  "idna",
  "log",
@@ -7916,7 +7690,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27b501faa50e7a26c3d3560ca625132f4078a17771f4810baf70475ae48cbe43"
 dependencies = [
  "atomic-waker",
- "bytes 1.12.1",
+ "bytes",
  "futures-channel",
  "futures-core",
  "h2",
@@ -7967,7 +7741,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c6995591a8f1380fcb4ba966a252a4b29188d51d2b89e3a252f5305be65aea8"
 dependencies = [
  "base64 0.22.1",
- "bytes 1.12.1",
+ "bytes",
  "futures-channel",
  "futures-core",
  "futures-util",
@@ -8396,7 +8170,7 @@ dependencies = [
  "command_palette_hooks",
  "editor",
  "fs",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "gpui",
  "language",
@@ -8426,15 +8200,6 @@ dependencies = [
  "smol",
  "util",
  "workspace",
-]
-
-[[package]]
-name = "instant"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0242819d153cba4b4b05a5a8f2a7e9bbf97b6055b2a002b395c96b5ff3c0222"
-dependencies = [
- "cfg-if",
 ]
 
 [[package]]
@@ -8478,15 +8243,6 @@ name = "io-lifetimes"
 version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f0fb0570afe1fed943c5c3d4102d5358592d8625fda6a0007fdbe65a92fba96"
-
-[[package]]
-name = "iovec"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2b3ea6ff95e175473f8ffe6a7eb7c00d054240321b84c57051175fe3c1e075e"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "ipc-channel"
@@ -8906,61 +8662,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jupyter-protocol"
-version = "2.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf199c30e61505042f5c0d79a33b5a71c552ea8b64243ff3498b1f4592d8e692"
-dependencies = [
- "async-trait",
- "bytes 1.12.1",
- "chrono",
- "futures 0.3.34",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "jupyter-websocket-client"
-version = "3.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31dc36df1907d5350072e2d404ed815ac92c33e10c7fb2205b4eb67ed1b23f6"
-dependencies = [
- "anyhow",
- "async-trait",
- "async-tungstenite",
- "bytes 1.12.1",
- "futures 0.3.34",
- "jupyter-protocol",
- "serde",
- "serde_json",
- "tokio",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "jupyter-zmq-client"
-version = "3.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fb9fa2584acd956d0044dcb1c85d94e8c9147a5b59d3f1074c842eb14d6a609"
-dependencies = [
- "async-dispatcher",
- "aws-lc-rs",
- "bytes 1.12.1",
- "data-encoding",
- "dirs",
- "jupyter-protocol",
- "serde",
- "serde_json",
- "smol",
- "thiserror 2.0.21",
- "uuid",
- "zeromq",
-]
-
-[[package]]
 name = "keymap_editor"
 version = "0.1.0"
 dependencies = [
@@ -9045,15 +8746,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kv-log-macro"
-version = "1.0.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0de8b303297635ad57c9f5059fd9cee7a47f8e8daa09df0fcd07dd39fb22977f"
-dependencies = [
- "log",
-]
-
-[[package]]
 name = "language"
 version = "0.1.0"
 dependencies = [
@@ -9068,8 +8760,8 @@ dependencies = [
  "encoding_rs",
  "file_content",
  "fs",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "fuzzy_nucleo",
  "globset",
  "gpui",
@@ -9162,7 +8854,7 @@ dependencies = [
  "async-trait",
  "collections",
  "extension",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "language",
  "log",
@@ -9180,12 +8872,12 @@ name = "language_model"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "base64 0.22.1",
  "collections",
  "credentials_provider",
  "env_var",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_util",
  "icons",
@@ -9204,7 +8896,7 @@ dependencies = [
  "async-lock",
  "cloud_llm_client",
  "collections",
- "futures 0.3.34",
+ "futures",
  "gpui_shared_string",
  "http",
  "log",
@@ -9263,7 +8955,7 @@ dependencies = [
  "deepseek",
  "feature_flags",
  "fs",
- "futures 0.3.34",
+ "futures",
  "google_ai",
  "gpui",
  "gpui_http_client",
@@ -9305,7 +8997,7 @@ dependencies = [
  "anyhow",
  "cloud_api_client",
  "cloud_llm_client",
- "futures 0.3.34",
+ "futures",
  "google_ai",
  "gpui",
  "gpui_http_client",
@@ -9362,7 +9054,7 @@ dependencies = [
  "ctor",
  "edit_prediction",
  "editor",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "itertools 0.14.0",
  "language",
@@ -9399,7 +9091,7 @@ dependencies = [
  "chrono",
  "collections",
  "fs",
- "futures 0.3.34",
+ "futures",
  "github_releases",
  "globset",
  "gpui",
@@ -9677,7 +9369,7 @@ source = "git+https://github.com/zed-industries/livekit-rust-sdks?rev=fbda05eb27
 dependencies = [
  "base64 0.22.1",
  "bmrng",
- "bytes 1.12.1",
+ "bytes",
  "chrono",
  "futures-util",
  "lazy_static",
@@ -9774,7 +9466,7 @@ dependencies = [
  "collections",
  "coreaudio-rs 0.12.1",
  "cpal",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_platform",
  "gpui_tokio",
@@ -9808,7 +9500,7 @@ name = "llama_cpp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "language_model_core",
  "schemars 1.0.4",
@@ -9833,7 +9525,7 @@ name = "lmstudio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "language_model_core",
  "schemars 1.0.4",
@@ -9968,12 +9660,12 @@ name = "lsp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "async-pipe",
  "collections",
  "ctor",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "gpui",
  "gpui_util",
  "log",
@@ -10007,7 +9699,7 @@ dependencies = [
  "anyhow",
  "ctor",
  "editor",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "gpui",
  "language",
@@ -10117,7 +9809,7 @@ name = "managed_resources"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "semver",
  "serde",
@@ -10988,7 +10680,7 @@ name = "mistral"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "schemars 1.0.4",
  "serde",
@@ -11042,7 +10734,7 @@ dependencies = [
  "clock",
  "collections",
  "ctor",
- "futures-lite 2.6.1",
+ "futures-lite",
  "gpui",
  "gpui_sum_tree",
  "indoc",
@@ -11139,21 +10831,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nbformat"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2c06543f305caee515923b125a737c4d58079c063e25701f93f45077bb8d622"
-dependencies = [
- "anyhow",
- "chrono",
- "jupyter-protocol",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "uuid",
-]
-
-[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11247,7 +10924,7 @@ dependencies = [
  "async-tar",
  "async-trait",
  "chrono",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "log",
@@ -11307,7 +10984,7 @@ dependencies = [
  "anyhow",
  "client",
  "component",
- "futures-lite 2.6.1",
+ "futures-lite",
  "gpui",
  "gpui_sum_tree",
  "rpc",
@@ -11343,7 +11020,7 @@ version = "4.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c5b4c1b4f2aa9f25f63a7a49d3dd0ed567b3670da15330a66b29434be899b891"
 dependencies = [
- "futures-lite 2.6.1",
+ "futures-lite",
  "log",
  "mac-notification-sys",
  "serde",
@@ -11543,26 +11220,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "nvim-rs"
-version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "010294fd782a554d4b9b17608305f7498809e857a6ed7a3e858588ad8e5691f5"
-dependencies = [
- "async-trait",
- "futures 0.3.34",
- "log",
- "rmp",
- "rmpv",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "oauth_callback_server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "log",
  "tiny_http",
  "url",
@@ -11966,12 +11628,12 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "base64 0.22.1",
- "bytes 1.12.1",
+ "bytes",
  "cargo_metadata",
  "cfg-if",
  "chrono",
  "either",
- "futures 0.3.34",
+ "futures",
  "futures-core",
  "futures-util",
  "getrandom 0.2.16",
@@ -12004,7 +11666,7 @@ name = "ollama"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "schemars 1.0.4",
  "serde",
@@ -12038,7 +11700,6 @@ dependencies = [
  "theme_settings",
  "ui",
  "util",
- "vim_mode_setting",
  "workspace",
  "zed_actions",
  "zlog",
@@ -12070,7 +11731,7 @@ dependencies = [
  "blocking",
  "cbc",
  "endi",
- "futures-lite 2.6.1",
+ "futures-lite",
  "futures-util",
  "getrandom 0.4.1",
  "hex",
@@ -12111,7 +11772,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "collections",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "language_model_core",
  "log",
@@ -12131,7 +11792,7 @@ dependencies = [
  "clock",
  "editor",
  "file_icons",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "gpui",
  "menu",
@@ -12153,7 +11814,7 @@ name = "open_router"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "gpui_http_client",
  "language_model_core",
  "open_ai",
@@ -12171,7 +11832,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "credentials_provider",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "gpui_util",
@@ -12194,7 +11855,7 @@ version = "0.1.0"
 dependencies = [
  "anthropic",
  "anyhow",
- "futures 0.3.34",
+ "futures",
  "google_ai",
  "gpui_http_client",
  "language_model_core",
@@ -12301,7 +11962,7 @@ name = "outline"
 version = "0.1.0"
 dependencies = [
  "editor",
- "futures 0.3.34",
+ "futures",
  "fuzzy_nucleo",
  "gpui",
  "indoc",
@@ -12326,13 +11987,13 @@ name = "outline_panel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "buffer_diff",
  "collections",
  "db",
  "editor",
  "file_icons",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "git",
  "gpui",
@@ -12423,15 +12084,6 @@ dependencies = [
  "redox_syscall 0.5.18",
  "smallvec",
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "parse_int"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c464266693329dd5a8715098c7f86e6c5fd5d985018b8318f53d9c6c2b21a31"
-dependencies = [
- "num-traits",
 ]
 
 [[package]]
@@ -12534,7 +12186,7 @@ version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a14e2757d877c0f607a82ce1b8560e224370f159d66c5d52eb55ea187ef0350e"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "chrono",
  "pbjson",
  "pbjson-build",
@@ -13204,7 +12856,7 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "135ace3a761e564ec88c03a77317a7c6b80bb7f7135ef2544dbe054243b89737"
 dependencies = [
- "fastrand 2.3.0",
+ "fastrand",
  "phf_shared 0.13.1",
 ]
 
@@ -13214,7 +12866,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aeb62e0959d5a1bebc965f4d15d9e2b7cea002b6b0f5ba8cde6cc26738467100"
 dependencies = [
- "fastrand 2.3.0",
+ "fastrand",
  "phf_shared 0.14.0",
 ]
 
@@ -13360,19 +13012,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b3cff922bd51709b605d9ead9aa71031d81447142d828eb4a6eba76fe619f9b"
 
 [[package]]
-name = "pin-utils"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b870d8c151b6f2fb93e84a13146138f05d02ed11c7e7c54f8826aaaf7c9f184"
-
-[[package]]
 name = "piper"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c835479a4443ded371d6c535cbfd8d31ad92c5d23ae9770a61bc155e4992a3c1"
 dependencies = [
  "atomic-waker",
- "fastrand 2.3.0",
+ "fastrand",
  "futures-io",
 ]
 
@@ -13551,7 +13197,7 @@ checksum = "af3fb618632874fb76937c2361a7f22afd393c982a2165595407edc75b06d3c1"
 dependencies = [
  "atomic",
  "crossbeam-queue",
- "futures 0.3.34",
+ "futures",
  "log",
  "parking_lot",
  "pin-project",
@@ -13773,7 +13419,7 @@ dependencies = [
  "aho-corasick",
  "anyhow",
  "askpass",
- "async-channel 2.5.0",
+ "async-channel",
  "async-lock",
  "async-trait",
  "base64 0.22.1",
@@ -13790,7 +13436,7 @@ dependencies = [
  "fancy-regex",
  "file_content",
  "fs",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "fuzzy_nucleo",
  "git",
@@ -13862,7 +13508,7 @@ dependencies = [
  "askpass",
  "clap",
  "client",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "gpui_platform",
@@ -13882,7 +13528,7 @@ version = "0.1.0"
 dependencies = [
  "ctor",
  "editor",
- "futures 0.3.34",
+ "futures",
  "fuzzy_nucleo",
  "gpui",
  "language",
@@ -13911,7 +13557,7 @@ dependencies = [
  "editor",
  "file_icons",
  "fs",
- "futures 0.3.34",
+ "futures",
  "git",
  "git_ui",
  "git_ui_core",
@@ -13949,7 +13595,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "editor",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "gpui",
  "language",
@@ -13978,7 +13624,7 @@ dependencies = [
  "collections",
  "db",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "heed",
  "log",
@@ -14042,7 +13688,7 @@ version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "528ac67416ff8646872a3c02cad9cc4ee5dc9f9540c9b10771855c95cb2e5ae1"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "prost-derive",
 ]
 
@@ -14116,7 +13762,7 @@ version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f25a07a73c6717f0b9bbbd685918f5df9815f7efba450b83d9c9dea41f0e3a1"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "miette",
  "prost",
  "prost-reflect",
@@ -14142,7 +13788,7 @@ name = "proxy_handshake"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "futures 0.3.34",
+ "futures",
  "httparse",
  "percent-encoding",
  "piper",
@@ -14306,7 +13952,7 @@ version = "0.11.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9e20a958963c291dc322d98411f541009df2ced7b5a4f2bd52337638cfccf20"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "cfg_aliases",
  "pin-project-lite",
  "quinn-proto",
@@ -14326,7 +13972,7 @@ version = "0.11.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a9746dbde176634f4f2f1faf2404e30a31b2bc1e9cafb5329c95d8177a18c9fc"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "getrandom 0.4.1",
  "lru-slab",
  "rand 0.10.2",
@@ -14688,7 +14334,7 @@ dependencies = [
  "extension",
  "extension_host",
  "fs",
- "futures 0.3.34",
+ "futures",
  "fuzzy_nucleo",
  "gpui",
  "gpui_http_client",
@@ -14852,7 +14498,7 @@ dependencies = [
  "base64 0.22.1",
  "collections",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "log",
  "parking_lot",
@@ -14881,7 +14527,7 @@ dependencies = [
  "askpass",
  "auto_update",
  "editor",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "log",
  "markdown",
@@ -14909,7 +14555,7 @@ dependencies = [
  "agent_skills",
  "anyhow",
  "askpass",
- "async-channel 2.5.0",
+ "async-channel",
  "clap",
  "client",
  "clock",
@@ -14923,7 +14569,7 @@ dependencies = [
  "extension",
  "extension_host",
  "fs",
- "futures 0.3.34",
+ "futures",
  "git",
  "git_hosting_providers",
  "gpui",
@@ -14982,71 +14628,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
-name = "repl"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-dispatcher",
- "async-task",
- "async-trait",
- "async-tungstenite",
- "base64 0.22.1",
- "client",
- "collections",
- "command_palette_hooks",
- "editor",
- "feature_flags",
- "file_icons",
- "futures 0.3.34",
- "gpui",
- "gpui_http_client",
- "html_to_markdown",
- "image",
- "indoc",
- "jupyter-protocol",
- "jupyter-websocket-client",
- "jupyter-zmq-client",
- "language",
- "languages",
- "log",
- "markdown",
- "menu",
- "multi_buffer",
- "nbformat",
- "picker",
- "project",
- "regex",
- "remote",
- "serde",
- "serde_json",
- "settings",
- "shlex 2.0.1",
- "smol",
- "task",
- "telemetry",
- "tempfile",
- "terminal",
- "terminal_view",
- "theme",
- "theme_settings",
- "tree-sitter-md",
- "tree-sitter-python",
- "tree-sitter-typescript",
- "ui",
- "util",
- "uuid",
- "workspace",
- "zed_actions",
-]
-
-[[package]]
 name = "reqwest"
 version = "0.12.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d0946410b9f7b082a427e4ef5c8ff541a88b357bc6c637c40db3a68ac70a36f"
 dependencies = [
  "base64 0.22.1",
- "bytes 1.12.1",
+ "bytes",
  "futures-channel",
  "futures-core",
  "futures-util",
@@ -15084,8 +14672,8 @@ name = "reqwest_client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bytes 1.12.1",
- "futures 0.3.34",
+ "bytes",
+ "futures",
  "gpui_http_client",
  "gpui_util",
  "http_client_tls",
@@ -15141,27 +14729,6 @@ name = "rle-decode-fast"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3582f63211428f83597b51b2ddb88e2a91a9d52d12831f9d08f5e624e8977422"
-
-[[package]]
-name = "rmp"
-version = "0.8.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "228ed7c16fa39782c3b3468e974aec2795e9089153cd08ee2e9aefb3613334c4"
-dependencies = [
- "byteorder",
- "num-traits",
- "paste",
-]
-
-[[package]]
-name = "rmpv"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58450723cd9ee93273ce44a20b6ec4efe17f8ed2e3631474387bfdecf18bb2a9"
-dependencies = [
- "num-traits",
- "rmp",
-]
 
 [[package]]
 name = "rodio"
@@ -15245,7 +14812,7 @@ dependencies = [
  "base64 0.22.1",
  "collections",
  "ctor",
- "futures 0.3.34",
+ "futures",
  "getrandom 0.4.1",
  "gpui",
  "gpui_util",
@@ -15512,12 +15079,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
 
 [[package]]
-name = "saa"
-version = "5.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd85992a680de788217d9c70b74aa7685b108cf1aba02f728fb27f1b27199ad1"
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15534,7 +15095,7 @@ dependencies = [
  "base64 0.22.1",
  "dunce",
  "flatbuffers",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "http_proxy",
  "libc",
@@ -15571,16 +15132,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "scc"
-version = "3.8.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d5f8ca67c4f6208caf824037a6a9df0211b4e0937fccc4f543441f294d04511"
-dependencies = [
- "saa",
- "sdd",
 ]
 
 [[package]]
@@ -15669,7 +15220,7 @@ dependencies = [
  "anyhow",
  "block2 0.6.2",
  "collections",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "log",
  "objc2 0.6.3",
@@ -15704,15 +15255,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sdd"
-version = "4.8.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a31877eee03686b905845993b5d9809a220c9dd5a10e9d6021d7ca67384c9070"
-dependencies = [
- "saa",
-]
-
-[[package]]
 name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15730,7 +15272,7 @@ dependencies = [
  "editor",
  "file_icons",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "itertools 0.14.0",
  "language",
@@ -16051,7 +15593,7 @@ dependencies = [
  "collections",
  "ec4rs",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "indoc",
  "inventory",
@@ -16162,7 +15704,7 @@ dependencies = [
  "extension_host",
  "feature_flags",
  "fs",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "gpui",
  "gpui_http_client",
@@ -16311,7 +15853,7 @@ dependencies = [
  "agent_settings",
  "agent_ui",
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "chrono",
  "client",
  "clock",
@@ -16545,7 +16087,7 @@ version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a33bd3e260892199c3ccfc487c88b2da2265080acb316cd920da72fdfd7c599f"
 dependencies = [
- "async-channel 2.5.0",
+ "async-channel",
  "async-executor",
  "async-fs",
  "async-io",
@@ -16553,7 +16095,7 @@ dependencies = [
  "async-net",
  "async-process",
  "blocking",
- "futures-lite 2.6.1",
+ "futures-lite",
 ]
 
 [[package]]
@@ -16602,7 +16144,7 @@ dependencies = [
  "collections",
  "extension",
  "fs",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "indoc",
  "parking_lot",
@@ -16694,7 +16236,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "collections",
- "futures 0.3.34",
+ "futures",
  "indoc",
  "libsqlite3-sys",
  "log",
@@ -17378,7 +16920,7 @@ dependencies = [
 name = "telemetry"
 version = "0.1.0"
 dependencies = [
- "futures 0.3.34",
+ "futures",
  "serde_json",
  "telemetry_events",
 ]
@@ -17398,7 +16940,7 @@ version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
- "fastrand 2.3.0",
+ "fastrand",
  "getrandom 0.4.1",
  "once_cell",
  "rustix",
@@ -17429,10 +16971,10 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "collections",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "gpui",
  "itertools 0.14.0",
  "libc",
@@ -17480,7 +17022,7 @@ dependencies = [
  "db",
  "dirs",
  "editor",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "itertools 0.14.0",
  "language",
@@ -17855,7 +17397,7 @@ version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "libc",
  "mio",
  "parking_lot",
@@ -17865,17 +17407,6 @@ dependencies = [
  "tokio-macros",
  "tracing",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "tokio-io"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57fc868aae093479e3131e3d165c93b1c7474109d13c90ec0dda2a1bbfff0674"
-dependencies = [
- "bytes 0.4.12",
- "futures 0.1.31",
- "log",
 ]
 
 [[package]]
@@ -17954,9 +17485,8 @@ version = "0.7.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ae9cec805b01e8fc3fd2fe289f89149a9b66dd16786abd8b19cfa7b48cb0098"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "futures-core",
- "futures-io",
  "futures-sink",
  "pin-project-lite",
  "tokio",
@@ -18070,7 +17600,7 @@ dependencies = [
  "anyhow",
  "convert_case 0.11.0",
  "editor",
- "futures 0.3.34",
+ "futures",
  "fuzzy",
  "gpui",
  "language",
@@ -18113,7 +17643,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
  "bitflags 2.13.2",
- "bytes 1.12.1",
+ "bytes",
  "futures-util",
  "http",
  "http-body",
@@ -18523,7 +18053,7 @@ version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8628dcc84e5a09eb3d8423d6cb682965dea9133204e8fb3efee74c2a0c259442"
 dependencies = [
- "bytes 1.12.1",
+ "bytes",
  "data-encoding",
  "http",
  "httparse",
@@ -18841,8 +18371,8 @@ dependencies = [
  "command-fds",
  "dirs",
  "dunce",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "globset",
  "gpui_util",
  "itertools 0.14.0",
@@ -18971,68 +18501,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vim"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-compat",
- "async-trait",
- "collections",
- "command_palette",
- "command_palette_hooks",
- "db",
- "editor",
- "env_logger 0.11.8",
- "futures 0.3.34",
- "fuzzy",
- "git_ui",
- "gpui",
- "indoc",
- "itertools 0.14.0",
- "language",
- "log",
- "lsp",
- "markdown_preview",
- "menu",
- "multi_buffer",
- "nvim-rs",
- "outline_panel",
- "parking_lot",
- "perf",
- "picker",
- "project",
- "project_panel",
- "regex",
- "release_channel",
- "schemars 1.0.4",
- "search",
- "semver",
- "serde",
- "serde_json",
- "settings",
- "settings_ui",
- "task",
- "text",
- "theme",
- "theme_settings",
- "tokio",
- "ui",
- "util",
- "util_macros",
- "vim_mode_setting",
- "workspace",
- "zed_actions",
-]
-
-[[package]]
-name = "vim_mode_setting"
-version = "0.1.0"
-dependencies = [
- "gpui",
- "settings",
-]
 
 [[package]]
 name = "vscode_theme"
@@ -19379,7 +18847,7 @@ dependencies = [
  "bumpalo",
  "cc",
  "encoding_rs",
- "futures 0.3.34",
+ "futures",
  "libc",
  "log",
  "mach2 0.6.0",
@@ -19601,9 +19069,9 @@ checksum = "3ef0d3ec88f9406bc5e498848489c49ff515577500acc9f03fa93d0883dce435"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
- "bytes 1.12.1",
+ "bytes",
  "cap-primitives",
- "futures 0.3.34",
+ "futures",
  "rand 0.10.2",
  "rustix",
  "rustix-linux-procfs",
@@ -19624,8 +19092,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fe7dfc924e222e15455bd6d445ff7065a4595fffc7698c7bbc01acc0ed6c0421"
 dependencies = [
  "async-trait",
- "bytes 1.12.1",
- "futures 0.3.34",
+ "bytes",
+ "futures",
  "tracing",
  "wasmtime",
 ]
@@ -19636,7 +19104,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "ctor",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "parking_lot",
  "zlog",
@@ -20090,7 +19558,6 @@ dependencies = [
  "theme_settings",
  "ui",
  "util",
- "vim_mode_setting",
  "workspace",
  "zed_actions",
 ]
@@ -20883,7 +20350,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4db52a11d4dfb0a59f194c064055794ee6564eb1ced88c25da2cf76e50c5621"
 dependencies = [
  "bitflags 2.13.2",
- "futures 0.3.34",
+ "futures",
  "once_cell",
 ]
 
@@ -21143,8 +20610,8 @@ dependencies = [
  "db",
  "dirs",
  "fs",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "git",
  "gpui",
  "gpui_http_client",
@@ -21191,7 +20658,7 @@ name = "worktree"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-channel 2.5.0",
+ "async-channel",
  "async-lock",
  "clock",
  "collections",
@@ -21199,8 +20666,8 @@ dependencies = [
  "encoding_rs",
  "file_content",
  "fs",
- "futures 0.3.34",
- "futures-lite 2.6.1",
+ "futures",
+ "futures-lite",
  "fuzzy",
  "git",
  "gpui",
@@ -21299,7 +20766,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "credentials_provider",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "gpui_http_client",
  "gpui_util",
@@ -21475,9 +20942,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35e709a1923e34cf52d5b1466653b8da2f0360bccfbdd9870c5bf78732d4faad"
 dependencies = [
  "base64 0.22.1",
- "bytes 1.12.1",
+ "bytes",
  "flate2",
- "futures 0.3.34",
+ "futures",
  "getrandom 0.2.16",
  "http-body-util",
  "hyper",
@@ -21557,9 +21024,9 @@ dependencies = [
  "async-trait",
  "blocking",
  "enumflags2",
- "event-listener 5.4.2",
+ "event-listener",
  "futures-core",
- "futures-lite 2.6.1",
+ "futures-lite",
  "hex",
  "libc",
  "ordered-stream",
@@ -21737,11 +21204,7 @@ dependencies = [
  "copilot_chat",
  "copilot_ui",
  "crashes",
- "dap_adapters",
  "db",
- "debug_adapter_extension",
- "debugger_tools",
- "debugger_ui",
  "dev_container",
  "diagnostics",
  "edit_prediction",
@@ -21757,7 +21220,7 @@ dependencies = [
  "feedback",
  "file_finder",
  "fs",
- "futures 0.3.34",
+ "futures",
  "git",
  "git_hosting_providers",
  "git_ui",
@@ -21817,7 +21280,6 @@ dependencies = [
  "release_channel",
  "remote",
  "remote_server",
- "repl",
  "reqwest_client",
  "rope",
  "sandbox",
@@ -21859,8 +21321,6 @@ dependencies = [
  "urlencoding",
  "util",
  "uuid",
- "vim",
- "vim_mode_setting",
  "web_search",
  "which_key",
  "windows 0.62.2",
@@ -21905,7 +21365,7 @@ version = "0.12.15-zed"
 source = "git+https://github.com/zed-industries/reqwest.git?rev=33bc764aa15ff7b200bf7c93bd96e24878d53e14#33bc764aa15ff7b200bf7c93bd96e24878d53e14"
 dependencies = [
  "base64 0.22.1",
- "bytes 1.12.1",
+ "bytes",
  "encoding_rs",
  "futures-core",
  "futures-util",
@@ -21992,7 +21452,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "credentials_provider",
- "futures 0.3.34",
+ "futures",
  "gpui",
  "paths",
  "release_channel",
@@ -22130,31 +21590,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "zeromq"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55b31ad37d1aad854ddc8c4f16b637259ce95f757f6c32f05447279c68ed9e2a"
-dependencies = [
- "async-dispatcher",
- "async-io",
- "async-std",
- "async-trait",
- "asynchronous-codec",
- "bytes 1.12.1",
- "crossbeam-queue",
- "futures 0.3.34",
- "futures-channel",
- "log",
- "parking_lot",
- "rand 0.10.2",
- "regex",
- "scc",
- "socket2",
- "thiserror 2.0.21",
- "uuid",
 ]
 
 [[package]]
@@ -22325,7 +21760,7 @@ dependencies = [
 name = "ztracing"
 version = "0.1.0"
 dependencies = [
- "async-channel 2.5.0",
+ "async-channel",
  "js-sys",
  "tracing",
  "tracing-subscriber",

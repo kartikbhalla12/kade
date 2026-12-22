@@ -15576,16 +15576,40 @@ mod tests {
         );
     }
 
-    fn load_default_and_vim_keymaps(cx: &mut gpui::App) {
+    fn load_keymap_with_letter_bindings(cx: &mut gpui::App) {
         let mut key_bindings = settings::KeymapFile::load_asset_allow_partial_failure(
             settings::DEFAULT_KEYMAP_PATH,
             cx,
         )
         .expect("default keymap should load");
-        key_bindings.extend(
-            settings::KeymapFile::load_asset_allow_partial_failure(settings::VIM_KEYMAP_PATH, cx)
-                .expect("vim keymap should load"),
-        );
+        // Single-letter list bindings show whether typing leaks from inputs into the list.
+        key_bindings.extend(settings::KeymapFile::load_panic_on_failure(
+            r#"[
+              {
+                "context": "GitPanel && (ChangesList || HistoryList) && !GitBranchSelector && !GitRepositorySelector",
+                "bindings": {
+                  "j": "menu::SelectNext",
+                  "k": "menu::SelectPrevious",
+                  "g f": "menu::Confirm"
+                }
+              },
+              {
+                "context": "GitPanel && ChangesList && !GitBranchSelector && !GitRepositorySelector",
+                "bindings": {
+                  "h": "git_panel::CollapseSelectedEntry",
+                  "l": "git_panel::ExpandSelectedEntry",
+                  "g g": "menu::SelectFirst",
+                  "shift-g": "menu::SelectLast",
+                  "i": "git_panel::FocusEditor",
+                  "x": "git::ToggleStaged",
+                  "shift-x": "git::StageAll",
+                  "g x": "git::StageRange",
+                  "shift-u": "git::UnstageAll"
+                }
+              }
+            ]"#,
+            cx,
+        ));
         cx.bind_keys(key_bindings);
     }
 
@@ -15702,7 +15726,7 @@ mod tests {
         let cx = &mut cx;
 
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_letter_bindings(cx);
         });
         mount_git_panel(&workspace, &panel, cx);
 
@@ -15844,7 +15868,7 @@ mod tests {
         )
         .await;
         let cx = &mut cx;
-        cx.update(|_, cx| load_default_and_vim_keymaps(cx));
+        cx.update(|_, cx| load_keymap_with_letter_bindings(cx));
         mount_git_panel(&workspace, &panel, cx);
         let captured_menu = Rc::new(std::cell::RefCell::new(None));
         let _menu_subscription = cx.update({
@@ -15907,7 +15931,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_letter_bindings(cx);
             cx.bind_keys([
                 gpui::KeyBinding::new(
                     "ctrl-g ctrl-g",
@@ -16058,7 +16082,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_letter_bindings(cx);
             cx.bind_keys([
                 gpui::KeyBinding::new("ctrl-alt-shift-f12", Signoff, Some("GitPanel")),
                 gpui::KeyBinding::new(
@@ -16147,7 +16171,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_letter_bindings(cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "ctrl-alt-shift-f11",
                 ShowUncommittedChanges,
@@ -16218,7 +16242,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_letter_bindings(cx);
         });
         mount_git_panel(&workspace, &panel, cx);
         let (first, second) = panel.update_in(cx, |panel, window, cx| {
@@ -16276,7 +16300,7 @@ mod tests {
         let cx = &mut cx;
 
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_letter_bindings(cx);
             let operating_system = expected_key_context_os(cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "shift-f12",
@@ -16451,7 +16475,7 @@ mod tests {
         let (mut test, _) = history_panel_with_commits(cx).await;
 
         test.cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_letter_bindings(cx);
         });
         mount_git_panel(&test.workspace, &test.panel, &mut test.cx);
         test.workspace
@@ -16554,7 +16578,7 @@ mod tests {
         settle_branch_mode(cx);
 
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_letter_bindings(cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "i",
                 FocusEditor,

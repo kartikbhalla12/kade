@@ -136,5 +136,4 @@ search = { workspace = true, features = ["test-support"] }
 semver.workspace = true
 shlex.workspace = true
 tempfile.workspace = true
-vim.workspace = true
 terminal = { workspace = true, features = ["test-support"] }
