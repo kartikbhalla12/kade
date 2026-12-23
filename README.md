@@ -46,15 +46,25 @@ Kade can use VS Code's shortcuts, plus a few of its own for chats, projects and 
 
 [![Kade shortcuts cheat sheet](./docs/kade/shortcuts.png)](./docs/kade/shortcuts.pdf)
 
+## Download
+
+Kade is free. It needs a Mac with Apple Silicon and a Claude account. Install [Claude Code](https://code.claude.com/docs) too, for completions and the usage display.
+
+1. Download the DMG from the [latest release](https://github.com/kartikbhalla12/kade/releases/latest), open it and drag Kade to Applications.
+2. Open Kade. macOS blocks it, because it isn't signed with a paid Apple developer account.
+3. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+
+You only do this once for each version. If macOS says that Kade is damaged, run `xattr -dr com.apple.quarantine /Applications/Kade.app` and open it again.
+
+That's all. Kade uses the Claude login you already have. If you aren't signed in yet, the first chat offers it.
+
 ## Build it
 
-There are no downloads, so you build Kade yourself. It is only used and tested on macOS.
+You can also build Kade yourself. It is only used and tested on macOS.
 
 1. Install [Claude Code](https://code.claude.com/docs) and sign in.
 2. Install the [macOS build requirements](./docs/src/development/macos.md).
 3. Run `cargo run --release`.
-
-That's all: Kade uses the Claude login you already have. If you aren't signed in yet, the first chat offers it.
 
 Kade keeps its settings in `~/.config/zed-fork`, separate from Zed's.
 
