@@ -449,6 +449,10 @@ impl ThreadView {
         else {
             return contents;
         };
+        // Terminals often show secrets, so their text is only added with a click.
+        if matches!(selection, AgentContextSelection::Terminal(_)) {
+            return contents;
+        }
         let (context, context_buffers) = unmentioned
             .map(|unmentioned| {
                 message_editor
@@ -506,20 +510,34 @@ impl ThreadView {
             unmentioned,
         } = selection;
         let project = self.project.upgrade()?;
-        let (uri, count, icon) = match &unmentioned? {
+        let (uri, count) = match unmentioned? {
             AgentContextSelection::Editor(ranges) => {
                 let (buffer, range) = ranges.first()?;
                 (
                     selection_uri(project.read(cx), buffer, range, cx),
                     ranges.len(),
-                    IconName::Code,
                 )
             }
-            AgentContextSelection::Terminal(texts) => (
-                terminal_selection_uri(texts.first()?),
-                texts.len(),
-                IconName::Terminal,
-            ),
+            AgentContextSelection::Terminal(texts) => {
+                let label = chip_label(
+                    &terminal_selection_uri(texts.first()?),
+                    texts.len().saturating_sub(1),
+                );
+                return Some(Self::render_suggestion_chip(
+                    "terminal-selection-context-chip",
+                    label.into(),
+                    "selected",
+                    "Add this terminal text to your message",
+                    move |message_editor, window, cx| {
+                        message_editor.insert_selections(
+                            AgentContextSelection::Terminal(texts.clone()),
+                            window,
+                            cx,
+                        );
+                    },
+                    cx,
+                ));
+            }
         };
 
         Some(
@@ -534,7 +552,11 @@ impl ThreadView {
                 .gap_1()
                 .rounded_md()
                 .bg(cx.theme().colors().element_background)
-                .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Accent))
+                .child(
+                    Icon::new(IconName::Code)
+                        .size(IconSize::XSmall)
+                        .color(Color::Accent),
+                )
                 .child(
                     div().min_w_0().child(
                         Label::new(chip_label(&uri, count.saturating_sub(1)))
@@ -598,9 +620,29 @@ impl ThreadView {
         name: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        Self::render_suggestion_chip(
+            "open-file-context-chip",
+            name,
+            "open file",
+            "Add this file to your message",
+            move |message_editor, window, cx| {
+                message_editor.insert_dragged_files(vec![path.clone()], Vec::new(), window, cx);
+            },
+            cx,
+        )
+    }
+
+    fn render_suggestion_chip(
+        id: &'static str,
+        name: SharedString,
+        description: &'static str,
+        tooltip: &'static str,
+        add: impl Fn(&mut MessageEditor, &mut Window, &mut Context<MessageEditor>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         h_flex()
-            .id("open-file-context-chip")
-            .debug_selector(|| "open-file-context-chip".into())
+            .id(id)
+            .debug_selector(move || id.into())
             .h_6()
             .min_w_0()
             .max_w(CHIP_MAX_WIDTH)
@@ -624,15 +666,15 @@ impl ThreadView {
             )
             .child(
                 div().flex_none().child(
-                    Label::new("open file")
+                    Label::new(description)
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 ),
             )
-            .tooltip(Tooltip::text("Add this file to your message"))
+            .tooltip(Tooltip::text(tooltip))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.message_editor.update(cx, |message_editor, cx| {
-                    message_editor.insert_dragged_files(vec![path.clone()], Vec::new(), window, cx);
+                    add(message_editor, window, cx);
                 });
                 this.message_editor.focus_handle(cx).focus(window, cx);
             }))
@@ -747,6 +789,28 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_selection_bar(cx);
+        if self.parent_session_id.is_some() {
+            // A sub-agent has no message box, so the quote goes to the main chat's.
+            let server_view = self.server_view.clone();
+            let quoted_text = quoted_text.to_string();
+            cx.defer_in(window, move |this, window, cx| {
+                if !this.is_beside_chat(cx) {
+                    this.close_subagent(window, cx);
+                }
+                window.defer(cx, move |window, cx| {
+                    let main_chat = server_view
+                        .read_with(cx, |server_view, _| server_view.root_thread_view())
+                        .log_err()
+                        .flatten();
+                    if let Some(main_chat) = main_chat {
+                        main_chat.update(cx, |main_chat, cx| {
+                            main_chat.ask_about(&quoted_text, window, cx);
+                        });
+                    }
+                });
+            });
+            return;
+        }
         self.message_editor.update(cx, |message_editor, cx| {
             let existing_text = message_editor.text(cx);
             let quote = quote_for_message(&existing_text, quoted_text);
