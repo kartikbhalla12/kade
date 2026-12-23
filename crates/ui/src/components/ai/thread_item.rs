@@ -45,6 +45,7 @@ pub struct ThreadItem {
     icon_char: Option<SharedString>,
     icon_color: Option<Color>,
     icon_visible: bool,
+    has_icon: bool,
     custom_icon_from_external_svg: Option<SharedString>,
     title: SharedString,
     title_slot: Option<AnyElement>,
@@ -52,6 +53,9 @@ pub struct ThreadItem {
     title_generating: bool,
     highlight_positions: Vec<usize>,
     timestamp: SharedString,
+    timestamp_beside_title: bool,
+    detail: Option<SharedString>,
+    tag: Option<SharedString>,
     notified: bool,
     status: AgentThreadStatus,
     selected: bool,
@@ -78,6 +82,7 @@ impl ThreadItem {
             icon_char: None,
             icon_color: None,
             icon_visible: true,
+            has_icon: true,
             custom_icon_from_external_svg: None,
             title: title.into(),
             title_slot: None,
@@ -85,6 +90,9 @@ impl ThreadItem {
             title_generating: false,
             highlight_positions: Vec::new(),
             timestamp: "".into(),
+            timestamp_beside_title: false,
+            detail: None,
+            tag: None,
             notified: false,
             status: AgentThreadStatus::default(),
             selected: false,
@@ -106,6 +114,31 @@ impl ThreadItem {
 
     pub fn timestamp(mut self, timestamp: impl Into<SharedString>) -> Self {
         self.timestamp = timestamp.into();
+        self
+    }
+
+    /// Shows the timestamp at the end of the title line instead of on the second line.
+    pub fn timestamp_beside_title(mut self) -> Self {
+        self.timestamp_beside_title = true;
+        self
+    }
+
+    /// Text at the start of the second line, such as what the thread is doing.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// A small chip on the second line, such as where the thread came from.
+    pub fn tag(mut self, tag: impl Into<SharedString>) -> Self {
+        self.tag = Some(tag.into());
+        self
+    }
+
+    /// Removes the icon and its space, unlike [`Self::icon_visible`], which keeps the space.
+    /// An unread thread then shows its dot beside the timestamp.
+    pub fn without_icon(mut self) -> Self {
+        self.has_icon = false;
         self
     }
 
@@ -290,6 +323,8 @@ impl RenderOnce for ThreadItem {
 
         let icon_id = format!("icon-{}", self.id);
         let icon_visible = self.icon_visible;
+        let has_icon = self.has_icon;
+        let truncate_title = !opaque_window || self.timestamp_beside_title;
         let icon_container = || {
             h_flex()
                 .id(icon_id.clone())
@@ -366,7 +401,7 @@ impl RenderOnce for ThreadItem {
         } else if self.title_generating {
             Label::new(title)
                 .color(Color::Muted)
-                .when(!opaque_window, |label| label.truncate())
+                .when(truncate_title, |label| label.truncate())
                 .with_animation(
                     "generating-title",
                     Animation::new(Duration::from_secs(2))
@@ -378,12 +413,12 @@ impl RenderOnce for ThreadItem {
         } else if highlight_positions.is_empty() {
             Label::new(title)
                 .when_some(self.title_label_color, |label, color| label.color(color))
-                .when(!opaque_window, |label| label.truncate())
+                .when(truncate_title, |label| label.truncate())
                 .into_any_element()
         } else {
             HighlightedLabel::new(title, highlight_positions)
                 .when_some(self.title_label_color, |label, color| label.color(color))
-                .when(!opaque_window, |label| label.truncate())
+                .when(truncate_title, |label| label.truncate())
                 .into_any_element()
         };
 
@@ -410,6 +445,14 @@ impl RenderOnce for ThreadItem {
         let has_project_paths = project_paths.is_some();
         let has_timestamp = !self.timestamp.is_empty();
         let timestamp = self.timestamp;
+        let (title_timestamp, has_timestamp) = if self.timestamp_beside_title {
+            (has_timestamp.then(|| timestamp.clone()), false)
+        } else {
+            (None, has_timestamp)
+        };
+        let shows_unread_dot = self.notified && !has_icon;
+        let has_detail = self.detail.is_some();
+        let has_tag = self.tag.is_some();
 
         let show_tooltip = !has_title_slot;
 
@@ -422,7 +465,9 @@ impl RenderOnce for ThreadItem {
 
         let has_worktree = !linked_worktrees.is_empty();
 
-        let has_metadata = has_project_name
+        let has_metadata = has_detail
+            || has_tag
+            || has_project_name
             || has_project_paths
             || has_worktree
             || has_diff_stats
@@ -459,11 +504,30 @@ impl RenderOnce for ThreadItem {
                             .min_w_0()
                             .flex_1()
                             .gap_1p5()
-                            .child(icon)
+                            .when(truncate_title, |this| this.overflow_hidden())
+                            .when(has_icon, |this| this.child(icon))
                             .child(title_label),
                     )
-                    .when(self.is_truncated && opaque_window, |this| {
+                    .when(self.is_truncated && !truncate_title, |this| {
                         this.child(gradient_overlay)
+                    })
+                    .when(!self.hovered, |this| {
+                        this.when(shows_unread_dot, |this| {
+                            this.child(
+                                Icon::new(IconName::Circle)
+                                    .size(IconSize::Small)
+                                    .color(Color::Accent),
+                            )
+                        })
+                        .when_some(title_timestamp, |this, timestamp| {
+                            this.child(
+                                div().flex_none().child(
+                                    Label::new(timestamp)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                            )
+                        })
                     })
                     .when(self.hovered, |this| {
                         this.when_some(self.action_slot, |this, slot| {
@@ -495,7 +559,35 @@ impl RenderOnce for ThreadItem {
                 this.child(
                     h_flex()
                         .gap_1p5()
-                        .child(icon_container()) // Icon Spacing
+                        .when(has_icon, |this| this.child(icon_container())) // Icon Spacing
+                        .when_some(self.detail, |this, detail| {
+                            this.child(
+                                Label::new(detail)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            )
+                        })
+                        .when_some(self.tag, |this, tag| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .px_1p5()
+                                    .rounded_md()
+                                    .bg(color.element_background)
+                                    .child(
+                                        Label::new(tag).size(LabelSize::XSmall).color(Color::Muted),
+                                    ),
+                            )
+                        })
+                        .when(
+                            (has_detail || has_tag)
+                                && (has_project_name
+                                    || has_project_paths
+                                    || has_worktree
+                                    || has_diff_stats
+                                    || has_timestamp),
+                            |this| this.child(dot_separator()),
+                        )
                         .when(self.archived, |this| {
                             this.child(
                                 Icon::new(IconName::Archive).size(IconSize::XSmall).color(
