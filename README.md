@@ -1,52 +1,76 @@
 > [!IMPORTANT]
 > Remove this line to confirm you've reviewed this PR before submitting.
-# Zed
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+<p align="center">
+  <img src="./docs/kade/logo.svg" width="128" alt="Kade logo">
+</p>
 
-Welcome to Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+<h1 align="center">Kade</h1>
 
-![Zed screenshot](./assets/readme/screenshot.png)
+<p align="center">A fast, Claude-first code editor for macOS, built on <a href="https://github.com/zed-industries/zed">Zed</a>.</p>
 
----
+![Kade with a file open next to a Claude chat](./docs/kade/screenshot-chat.png)
 
-### Installation
+Kade is a personal fork of Zed. It keeps Zed's speed, makes Git work the way it does in VS Code, and puts Claude Code at the center. It uses your existing Claude login, so there is no API key and no Zed account.
 
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
+## What's different
 
-Other platforms are not yet available:
+### Claude
 
-- Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
+- **Chats:** finished work folds into one line, edits show as cards, and any message can be copied, edited or forked into a new chat.
+- **Sub-agents:** each one has its own row, and its work opens beside the chat.
+- **Chat list:** each project shows its newest chats, including those started in the terminal.
+- **Accounts:** choose a Claude account for each project, and see how much of its limit is left in the status bar.
+- **Completions and commit messages** come from Claude too.
 
-### Developing Zed
+![A sub-agent's work next to the main chat](./docs/kade/screenshot-subagent.png)
 
-- [Building Zed for macOS](./docs/src/development/macos.md)
-- [Building Zed for Linux](./docs/src/development/linux.md)
-- [Building Zed for Windows](./docs/src/development/windows.md)
+### Git
 
-### Contributing
+- Staged and unstaged changes in separate groups, down to single lines.
+- A commit graph, a commits view and file history inside the Git panel.
+- The history of a file or of the selected lines, one revision at a time.
+- Checkout, branch, cherry-pick, revert and reset from any commit.
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
+![The Git panel with staged changes and the commit graph](./docs/kade/screenshot-git.png)
 
-Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
+### Everything else
 
-### Licensing
+- PDFs, videos and phone photos open in a tab.
+- The Kade Mocha Dark theme and a flat layout.
+- Telemetry, collaboration, remote projects, Vim mode, the debugger UI and notebooks are removed.
 
-Zed source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
+## Shortcuts
 
-License information for third party dependencies must be correctly provided for CI to pass.
+Kade can use VS Code's shortcuts, plus a few of its own for chats, projects and Git. See [all shortcuts and how to set them up](./docs/kade/shortcuts.md), or print the [one-page PDF](./docs/kade/shortcuts.pdf).
 
-We use [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) to automatically comply with open source licenses. If CI is failing, check the following:
+[![Kade shortcuts cheat sheet](./docs/kade/shortcuts.png)](./docs/kade/shortcuts.pdf)
 
-- Is it showing a `no license specified` error for a crate you've created? If so, add `publish = false` under `[package]` in your crate's Cargo.toml.
-- Is the error `failed to satisfy license requirements` for a dependency? If so, first determine what license the project has and whether this system is sufficient to comply with this license's requirements. If you're unsure, ask a lawyer. Once you've verified that this system is acceptable add the license's SPDX identifier to the `accepted` array in `script/licenses/zed-licenses.toml`.
-- Is `cargo-about` unable to find the license for a dependency? If so, add a clarification field at the end of `script/licenses/zed-licenses.toml`, as specified in the [cargo-about book](https://embarkstudios.github.io/cargo-about/cli/generate/config.html#crate-configuration).
+## Build it
 
-## Sponsorship
+There are no downloads, so you build Kade yourself. It is only used and tested on macOS.
 
-Zed is developed by **Zed Industries, Inc.**, a for-profit company.
+1. Install [Claude Code](https://code.claude.com/docs) and sign in.
+2. Install the [macOS build requirements](./docs/src/development/macos.md).
+3. Run `cargo run --release`.
 
-If you’d like to financially support the project, you can do so via GitHub Sponsors.
-Sponsorships go directly to Zed Industries and are used as general company revenue.
-There are no perks or entitlements associated with sponsorship.
+Kade keeps its settings in `~/.config/zed-fork`, separate from Zed's. To add a Claude account, add an entry like this to `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Claude Work": {
+      "type": "custom",
+      "command": "npx",
+      "args": ["-y", "@agentclientprotocol/claude-agent-acp@latest"],
+      "env": { "CLAUDE_CONFIG_DIR": "/Users/you/.claude" }
+    }
+  }
+}
+```
+
+## Credits and license
+
+Kade is built on [Zed](https://zed.dev) by Zed Industries and its contributors. It is not affiliated with or endorsed by Zed Industries or Anthropic.
+
+Like Zed, the source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
