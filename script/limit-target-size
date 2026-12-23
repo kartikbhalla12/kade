@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Keeps cargo's build cache from filling the disk. Cargo never removes outdated
+# builds, so `target` otherwise grows past 100 GB.
+#
+# Usage: script/limit-target-size [limit in GB, 35 by default]
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+limit_gb="${1:-35}"
+if ! [[ "$limit_gb" =~ ^[0-9]+$ ]]; then
+    echo "The limit must be a whole number of GB" >&2
+    exit 1
+fi
+
+size_gb() {
+    if [[ -d target ]]; then du -sk target | awk '{ print int($1 / 1048576) }'; else echo 0; fi
+}
+
+if pgrep -x cargo > /dev/null; then
+    echo "A build is running. Try again when it is done." >&2
+    exit 1
+fi
+
+# Debug builds come first, because the release build takes far longer to redo.
+# Only cargo's own folders are removed, so packaged apps in `target` stay.
+for profile in debug release; do
+    size="$(size_gb)"
+    if (( size <= limit_gb )); then
+        break
+    fi
+    echo "target is ${size} GB, removing target/${profile}"
+    rm -rf "target/${profile}"
+done
+echo "target is $(size_gb) GB"

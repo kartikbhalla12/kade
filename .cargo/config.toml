@@ -22,3 +22,15 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 [env]
 MACOSX_DEPLOYMENT_TARGET = "12.0"
+
+# Upstream keeps more debug information and incremental caches, which makes
+# `target` grow past 100 GB. Backtraces still have file names and lines.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.build-override]
+debug = false
+
+[profile.release]
+debug = "line-tables-only"
