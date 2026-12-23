@@ -374,6 +374,10 @@ pub struct SettingsContent {
 
     pub agent: Option<AgentSettingsContent>,
     pub agent_servers: Option<AllAgentServersSettings>,
+    /// Whether to use the login of the `claude` command when `agent_servers` has no Claude account.
+    ///
+    /// Default: true
+    pub default_claude_account: Option<bool>,
 
     /// Configuration of audio in Zed.
     pub audio: Option<AudioSettingsContent>,
@@ -559,7 +563,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
     sections: { project, theme, extension, workspace, editor, remote },
     options: {
         call_hierarchy, command_palette, file_finder, git_panel, git_graph, tabs, tab_bar, tab_switcher, status_bar, preview_tabs, agent,
-        agent_servers, audio, auto_update, base_keymap, collaboration_panel, debugger, diagnostics,
+        agent_servers, default_claude_account, audio, auto_update, base_keymap, collaboration_panel, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,

@@ -1116,7 +1116,10 @@ impl ExternalAgentServer for LocalRegistryArchiveAgent {
                     cx.background_executor(),
                     || {
                         if let Some(mut tx) = loading_status_tx {
-                            tx.send(Some(format!("Installing {version}…"))).ok();
+                            tx.send(Some(format!(
+                                "Downloading version {version}. This can take a few minutes…"
+                            )))
+                            .ok();
                         }
                     },
                 )
@@ -1380,6 +1383,10 @@ impl ExternalAgentServer for LocalCustomAgent {
     }
 }
 
+/// Claude's id in the agent registry.
+pub const CLAUDE_AGENT_ID: &str = "claude-acp";
+pub const CLAUDE_CONFIG_DIR_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
+
 #[derive(Default, Clone, JsonSchema, Debug, PartialEq, RegisterSetting)]
 pub struct AllAgentServersSettings(pub HashMap<String, CustomAgentServerSettings>);
 
@@ -1398,6 +1405,27 @@ impl std::ops::DerefMut for AllAgentServersSettings {
 }
 
 impl AllAgentServersSettings {
+    /// The agents that run Claude Code, each with the folder of its login. Without a folder, it
+    /// is the login of the `claude` command itself. On macOS, naming the default folder isn't the
+    /// same, because Claude Code then looks for another login in the keychain.
+    pub fn claude_logins(&self) -> impl Iterator<Item = (&String, Option<&String>)> {
+        self.iter().filter_map(|(name, agent)| {
+            let (config_dir, is_claude) = match agent {
+                CustomAgentServerSettings::Custom { command, .. } => (
+                    command
+                        .env
+                        .as_ref()
+                        .and_then(|env| env.get(CLAUDE_CONFIG_DIR_VARIABLE)),
+                    is_claude_adapter(command),
+                ),
+                CustomAgentServerSettings::Registry { env, .. } => {
+                    (env.get(CLAUDE_CONFIG_DIR_VARIABLE), name == CLAUDE_AGENT_ID)
+                }
+            };
+            (is_claude || config_dir.is_some()).then_some((name, config_dir))
+        })
+    }
+
     pub fn has_registry_agents(&self) -> bool {
         self.values()
             .any(|s| matches!(s, CustomAgentServerSettings::Registry { .. }))
@@ -1539,7 +1567,7 @@ impl From<settings::CustomAgentServerSettings> for CustomAgentServerSettings {
 impl settings::Settings for AllAgentServersSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let agent_settings = content.agent_servers.clone().unwrap();
-        Self(
+        let mut agents = Self(
             agent_settings
                 .0
                 .into_iter()
@@ -1553,7 +1581,20 @@ impl settings::Settings for AllAgentServersSettings {
                     )
                 })
                 .collect(),
-        )
+        );
+        if content.default_claude_account.unwrap_or(true) && agents.claude_logins().next().is_none()
+        {
+            agents.insert(
+                CLAUDE_AGENT_ID.to_string(),
+                CustomAgentServerSettings::Registry {
+                    env: HashMap::default(),
+                    default_mode: None,
+                    default_config_options: HashMap::default(),
+                    favorite_config_option_values: HashMap::default(),
+                },
+            );
+        }
+        agents
     }
 }
 
@@ -1571,6 +1612,69 @@ mod tests {
 
     #[cfg(feature = "test-support")]
     const TEST_ARCHIVE_URL: &str = "https://example.test/agent";
+
+    #[gpui::test]
+    fn test_claude_logins(cx: &mut gpui::App) {
+        let logins = |settings: serde_json::Value, cx: &mut gpui::App| {
+            let mut store = settings::SettingsStore::test(cx);
+            store
+                .set_user_settings(&settings.to_string(), cx)
+                .expect("settings should be valid");
+            let mut logins = store
+                .get::<AllAgentServersSettings>(None)
+                .claude_logins()
+                .map(|(name, config_dir)| (name.clone(), config_dir.cloned()))
+                .collect::<Vec<_>>();
+            logins.sort();
+            logins
+        };
+        let adapter = |env: serde_json::Value| {
+            serde_json::json!({
+                "type": "custom",
+                "command": "npx",
+                "args": ["-y", "@agentclientprotocol/claude-agent-acp@latest"],
+                "env": env
+            })
+        };
+
+        let automatic = [(CLAUDE_AGENT_ID.to_string(), None)];
+        assert_eq!(
+            logins(serde_json::json!({ "default_claude_account": true }), cx),
+            automatic
+        );
+        assert_eq!(
+            logins(
+                serde_json::json!({
+                    "default_claude_account": true,
+                    "agent_servers": { "Other": { "type": "custom", "command": "other" } }
+                }),
+                cx
+            ),
+            automatic,
+            "other agents are not Claude logins"
+        );
+        assert_eq!(
+            logins(serde_json::json!({ "default_claude_account": false }), cx),
+            []
+        );
+        assert_eq!(
+            logins(
+                serde_json::json!({
+                    "default_claude_account": true,
+                    "agent_servers": {
+                        "Mine": adapter(serde_json::json!({})),
+                        "Client": adapter(serde_json::json!({ "CLAUDE_CONFIG_DIR": "/client" }))
+                    }
+                }),
+                cx
+            ),
+            [
+                ("Client".to_string(), Some("/client".to_string())),
+                ("Mine".to_string(), None)
+            ],
+            "configured logins replace the automatic one"
+        );
+    }
 
     #[cfg(feature = "test-support")]
     fn static_http_client(body: Vec<u8>) -> Arc<dyn HttpClient> {

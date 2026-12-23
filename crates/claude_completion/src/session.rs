@@ -1,4 +1,8 @@
-use std::{future::Future, path::Path, time::Duration};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
@@ -9,9 +13,10 @@ use futures::{
     io::{BufReader, Lines},
 };
 use gpui::BackgroundExecutor;
+use project::agent_server_store::CLAUDE_CONFIG_DIR_VARIABLE;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use util::command::{Stdio, new_command};
+use util::command::{Command, Stdio, new_command};
 
 const COMPLETION_PROMPT: &str = "You are a code autocomplete engine. The user sends code with \
     <CURSOR/> marking the cursor. Reply with ONLY the exact text to insert at the cursor: no \
@@ -198,13 +203,13 @@ enum Event {
 
 /// Runs one `claude` process until every sender of `requests` is dropped or the process fails.
 pub(crate) async fn run(
-    config_dir: String,
+    config_dir: Option<String>,
     model: String,
     purpose: Purpose,
     mut requests: mpsc::UnboundedReceiver<Request>,
     executor: BackgroundExecutor,
 ) {
-    let mut child = match spawn(&config_dir, &model, purpose) {
+    let mut child = match spawn(config_dir.as_deref(), &model, purpose) {
         Ok(child) => child,
         Err(error) => {
             if let Some(request) = requests.next().await {
@@ -244,25 +249,58 @@ pub(crate) async fn run(
 
 /// Asks a short-lived `claude` process, which costs no tokens because nothing is prompted.
 pub(crate) async fn fetch_usage(
-    config_dir: String,
+    config_dir: Option<String>,
     model: String,
     executor: BackgroundExecutor,
 ) -> Result<PlanUsage> {
-    let mut child = spawn(&config_dir, &model, Purpose::Completion)?;
+    let mut child = spawn(config_dir.as_deref(), &model, Purpose::Completion)?;
     let stdin = child.stdin.take().context("claude has no input")?;
     let stdout = child.stdout.take().context("claude has no output")?;
     let mut connection = Connection::new(stdin, stdout, USAGE_TIMEOUT, executor.clone());
-    with_timeout(&executor, USAGE_TIMEOUT, connection.request_usage()).await
+    let usage = with_timeout(&executor, USAGE_TIMEOUT, connection.request_usage()).await?;
+    // Without a login, Claude answers as if the account had no limits.
+    if usage.limits().is_empty() {
+        let mut command = claude_command(&claude_program()?, config_dir.as_deref());
+        command.args(["auth", "status"]);
+        let status = with_timeout(&executor, USAGE_TIMEOUT, async {
+            Ok(command.output().await?)
+        })
+        .await?;
+        if is_signed_out(&status.stdout) {
+            return Err(SignedOut.into());
+        }
+    }
+    Ok(usage)
 }
 
-fn spawn(config_dir: &str, model: &str, purpose: Purpose) -> Result<util::command::Child> {
-    let program = which::which("claude")
+fn is_signed_out(auth_status: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(auth_status)
+        .is_ok_and(|status| status["loggedIn"] == false)
+}
+
+#[derive(Debug)]
+pub(crate) struct SignedOut;
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Not signed in")
+    }
+}
+
+impl std::error::Error for SignedOut {}
+
+pub(crate) fn claude_program() -> Result<PathBuf> {
+    which::which("claude")
         .ok()
         .or_else(|| {
             let fallback = paths::home_dir().join(".local/bin/claude");
             fallback.exists().then_some(fallback)
         })
-        .context("Claude Code is not installed: `claude` was not found")?;
+        .context("Claude Code is not installed: `claude` was not found")
+}
+
+fn spawn(config_dir: Option<&str>, model: &str, purpose: Purpose) -> Result<util::command::Child> {
+    let program = claude_program()?;
 
     // An empty folder, so that no project instructions are added to the requests.
     let working_directory = paths::data_dir().join("claude_completion");
@@ -271,23 +309,35 @@ fn spawn(config_dir: &str, model: &str, purpose: Purpose) -> Result<util::comman
     spawn_program(&program, &working_directory, config_dir, model, purpose)
 }
 
-fn spawn_program(
-    program: &Path,
-    working_directory: &Path,
-    config_dir: &str,
-    model: &str,
-    purpose: Purpose,
-) -> Result<util::command::Child> {
+/// Runs `claude` with the account's own login.
+fn claude_command(program: &Path, config_dir: Option<&str>) -> Command {
     let mut command = new_command(program);
     // An inherited `ANTHROPIC_API_KEY` would bill the API instead of using the chosen login.
     for (name, _) in std::env::vars_os() {
         let name_text = name.to_string_lossy();
+        // Without a folder of its own, the account uses the same login as the `claude` command.
+        if name_text == CLAUDE_CONFIG_DIR_VARIABLE && config_dir.is_none() {
+            continue;
+        }
         if name_text.starts_with("CLAUDE") || name_text.starts_with("ANTHROPIC") {
             command.env_remove(&name);
         }
     }
+    if let Some(config_dir) = config_dir {
+        command.env(CLAUDE_CONFIG_DIR_VARIABLE, config_dir);
+    }
     command
-        .env("CLAUDE_CONFIG_DIR", config_dir)
+}
+
+fn spawn_program(
+    program: &Path,
+    working_directory: &Path,
+    config_dir: Option<&str>,
+    model: &str,
+    purpose: Purpose,
+) -> Result<util::command::Child> {
+    let mut command = claude_command(program, config_dir);
+    command
         .current_dir(working_directory)
         .args(["-p", "--model", model, "--effort", "low"])
         .args(["--input-format", "stream-json"])
@@ -473,6 +523,13 @@ mod tests {
         let (reply, receiver) = oneshot::channel();
         let prompt = prompt.to_string();
         (Request { prompt, reply }, receiver)
+    }
+
+    #[test]
+    fn test_only_a_missing_login_counts_as_signed_out() {
+        assert!(is_signed_out(br#"{ "loggedIn": false }"#));
+        assert!(!is_signed_out(br#"{ "loggedIn": true }"#));
+        assert!(!is_signed_out(b"unknown command"));
     }
 
     #[gpui::test]

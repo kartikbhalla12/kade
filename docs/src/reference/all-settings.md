@@ -7111,7 +7111,7 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `thinking_display`                     | `"auto"`                                        | Thinking-block presentation: `"auto"`, `"preview"`, `"always_expanded"`, or `"always_collapsed"`.                 |
 | `cancel_generation_on_terminal_stop`   | `true`                                          | Cancel generation when clicking the terminal tool's Stop button.                                                  |
 | `use_modifier_to_send`                 | `false`                                         | Require the platform's primary modifier with Enter to send messages.                                              |
-| `message_editor_min_lines`             | `4`                                             | Minimum message-editor height in lines.                                                                           |
+| `message_editor_min_lines`             | `1`                                             | Minimum message-editor height in lines.                                                                           |
 | `show_turn_stats`                      | `false`                                         | Show generation time and completed-turn duration.                                                                 |
 | `show_merge_conflict_indicator`        | `true`                                          | Show the status-bar merge-conflict indicator for agent-assisted resolution.                                       |
 
@@ -7198,6 +7198,16 @@ Both types also accept:
 - `default_mode`: Mode that new threads start in, for agents that support modes.
 - `default_config_options`: Default values for the agent's session options, keyed by option ID.
 - `favorite_config_option_values`: Favorited values for the agent's session options, keyed by option ID.
+
+## Default Claude Account
+
+- Description: Whether to use the login of the `claude` command when `agent_servers` has no Claude account.
+- Setting: `default_claude_account`
+- Default: `true`
+
+**Options**
+
+`boolean` values
 
 ## Collaboration Panel
 

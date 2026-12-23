@@ -1,6 +1,8 @@
 use anyhow::Result;
 use chrono::{DateTime, Local, TimeDelta, Utc};
-use claude_completion::{ClaudeAccount, ClaudeCompletionStore, PlanLimit, UsageSummary};
+use claude_completion::{
+    AddClaudeAccountModal, ClaudeAccount, ClaudeCompletionStore, PlanLimit, UsageSummary,
+};
 use edit_prediction_types::EditPredictionDelegateHandle;
 use editor::{
     Editor, MultiBufferOffset, SelectionEffects, actions::ShowEditPrediction, scroll::Autoscroll,
@@ -42,6 +44,7 @@ actions!(
     ]
 );
 
+const CLAUDE_CODE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
 const USAGE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const USAGE_MAX_AGE: TimeDelta = TimeDelta::minutes(5);
 const USAGE_MAX_AGE_IN_MENU: TimeDelta = TimeDelta::seconds(30);
@@ -80,7 +83,7 @@ impl Render for EditPredictionButton {
                 let (problem, tooltip_meta, session_usage) = match self.claude_account(cx) {
                     Some((store, account)) => {
                         let summary = store.read(cx).usage_summary(&account);
-                        let mut status = vec![account.name.to_string()];
+                        let mut status = vec![account.label().to_string()];
                         if let Some(plan) = &summary.plan {
                             status.extend(plan.limits().iter().map(|limit| {
                                 let now = Utc::now();
@@ -96,11 +99,22 @@ impl Render for EditPredictionButton {
                             }));
                         }
                         status.extend(stale_text(&summary, Utc::now()));
-                        let session_usage =
-                            render_session_usage("claude-session".into(), &summary, cx);
-                        let is_paused = summary.paused.is_some();
+                        let session_usage = session_usage("claude-session".into(), &summary, cx)
+                            .map(|(bar, text)| {
+                                h_flex()
+                                    .gap_1()
+                                    .when(is_stale(&summary), |this| this.opacity(0.5))
+                                    .children(bar.map(|bar| div().w_12().child(bar)))
+                                    .child(
+                                        Label::new(text).size(LabelSize::Small).color(Color::Muted),
+                                    )
+                            });
+                        let has_problem = summary.paused.is_some() || summary.is_signed_out;
+                        if summary.is_signed_out {
+                            status.push("Not signed in".into());
+                        }
                         status.extend(summary.paused.map(String::from));
-                        (is_paused, status.join("\n"), session_usage)
+                        (has_problem, status.join("\n"), session_usage)
                     }
                     None => (
                         true,
@@ -130,11 +144,10 @@ impl Render for EditPredictionButton {
                                 .aria_label("Claude")
                                 .child(
                                     h_flex()
-                                        .gap_1p5()
+                                        .gap_1()
                                         .child(
                                             IconWithIndicator::new(
-                                                Icon::new(IconName::AiClaude)
-                                                    .size(IconSize::Medium),
+                                                Icon::new(IconName::AiClaude).size(IconSize::Small),
                                                 indicator
                                                     .map(|color| Indicator::dot().color(color)),
                                             )
@@ -437,10 +450,13 @@ impl EditPredictionButton {
         ContextMenu::build(window, cx, |mut menu, _, cx| {
             let current = self.claude_account(cx);
 
-            menu = menu.header("Claude Account for This Project");
-            let accounts = ClaudeAccount::all(cx);
-            if accounts.is_empty() {
-                menu = menu.label("Add an agent server that sets CLAUDE_CONFIG_DIR");
+            let mut accounts = ClaudeAccount::all(cx);
+            let has_choice = accounts.len() > 1;
+            if has_choice {
+                menu = menu.header("Claude Account for This Project");
+            } else {
+                menu = menu.header("Claude");
+                accounts.clear();
             }
             for account in accounts {
                 let is_current = current
@@ -455,9 +471,22 @@ impl EditPredictionButton {
                                 ClaudeCompletionStore::try_global(cx).and_then(|store| {
                                     let summary = store.read(cx).usage_summary(&account);
                                     let id = format!("claude-session-{}", account.name);
-                                    render_session_usage(id.into(), &summary, cx)
+                                    session_usage(id.into(), &summary, cx).map(|(bar, text)| {
+                                        h_flex()
+                                            .flex_none()
+                                            .gap_2()
+                                            .when(is_stale(&summary), |this| this.opacity(0.5))
+                                            .children(bar.map(|bar| div().w_24().child(bar)))
+                                            // A fixed width lines up the bars of all accounts.
+                                            .child(
+                                                h_flex()
+                                                    .w(rems(6.75))
+                                                    .justify_end()
+                                                    .child(Label::new(text).color(Color::Muted)),
+                                            )
+                                    })
                                 });
-                            render_account_row(account.name.clone(), is_current, session_usage)
+                            render_account_row(account.label(), is_current, session_usage)
                         }
                     },
                     move |_, cx| {
@@ -468,10 +497,48 @@ impl EditPredictionButton {
                 );
             }
 
+            let mut signed_out_account = None;
             if let Some((store, account)) = current {
-                menu = menu.separator().header("Usage").custom_row(move |_, cx| {
+                let summary = store.read(cx).usage_summary(&account);
+                if summary.is_signed_out {
+                    signed_out_account = Some(account.clone());
+                }
+                if has_choice {
+                    menu = menu.separator().header("Usage");
+                }
+                menu = menu.custom_row(move |_, cx| {
                     let summary = store.read(cx).usage_summary(&account);
                     render_usage(summary, cx).into_any_element()
+                });
+            }
+
+            menu = menu.separator();
+            if claude_completion::is_claude_installed() {
+                menu = menu
+                    .when_some(signed_out_account, |menu, account| {
+                        menu.entry("Sign In to Claude…", None, move |window, cx| {
+                            if let Some(workspace) = Workspace::for_window(window, cx) {
+                                workspace.update(cx, |workspace, cx| {
+                                    claude_completion::sign_in(
+                                        account.clone(),
+                                        workspace,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                    })
+                    .entry("Add Another Claude Account…", None, |window, cx| {
+                        if let Some(workspace) = Workspace::for_window(window, cx) {
+                            workspace.update(cx, |workspace, cx| {
+                                AddClaudeAccountModal::toggle(workspace, window, cx);
+                            });
+                        }
+                    });
+            } else {
+                menu = menu.entry("Install Claude Code…", None, |_, cx| {
+                    cx.open_url(CLAUDE_CODE_SETUP_URL);
                 });
             }
 
@@ -627,30 +694,27 @@ fn stale_text(summary: &UsageSummary, now: DateTime<Utc>) -> Option<String> {
     Some(format!("Last updated {age}"))
 }
 
-/// `None` when the account has not reported a session limit yet.
-fn render_session_usage(
+fn is_stale(summary: &UsageSummary) -> bool {
+    stale_text(summary, Utc::now()).is_some()
+}
+
+/// The bar and text for the session limit, without a bar once the session was reset. `None` when
+/// the account has not reported a session limit yet.
+fn session_usage(
     id: SharedString,
     summary: &UsageSummary,
     cx: &App,
-) -> Option<impl IntoElement + use<>> {
+) -> Option<(Option<ProgressBar>, String)> {
     let limit = summary.plan.as_ref()?.session_limit()?;
     let now = Utc::now();
-    let is_stale = stale_text(summary, now).is_some();
-    let row = h_flex()
-        .flex_none()
-        .gap_1p5()
-        .when(is_stale, |this| this.opacity(0.5));
     if limit.has_reset(now) {
-        return Some(row.child(Label::new("Session reset").color(Color::Muted)));
+        return Some((None, "Session reset".into()));
     }
     let text = match limit.resets_at {
         Some(resets_at) => format!("{:.0}% · {}", limit.percent, time_left(resets_at, now)),
         None => format!("{:.0}%", limit.percent),
     };
-    Some(
-        row.child(div().w_16().child(usage_bar(id, limit, cx)))
-            .child(Label::new(text).color(Color::Muted)),
-    )
+    Some((Some(usage_bar(id, limit, cx)), text))
 }
 
 fn render_account_row(
@@ -691,7 +755,9 @@ fn render_usage(summary: UsageSummary, cx: &App) -> impl IntoElement {
     let plan = summary.plan.as_ref();
     let mut details = Vec::new();
     details.extend(stale_text.map(detail));
-    if let Some(error) = summary.plan_error {
+    if summary.is_signed_out {
+        details.push(detail("Not signed in".into()));
+    } else if let Some(error) = summary.plan_error {
         details.push(detail(format!("Could not update usage: {error}")));
     } else if plan.is_none() {
         details.push(detail("Loading usage…".into()));
@@ -730,7 +796,7 @@ fn render_usage(summary: UsageSummary, cx: &App) -> impl IntoElement {
     )));
 
     v_flex()
-        .w_72()
+        .w(rems(24.))
         .py_1()
         .gap_2()
         .children(
@@ -900,6 +966,7 @@ mod tests {
             plan: None,
             plan_reported_at: Some(now - TimeDelta::minutes(minutes)),
             plan_error: error.map(Into::into),
+            is_signed_out: false,
             paused: None,
         };
         for (minutes, error, expected) in [
