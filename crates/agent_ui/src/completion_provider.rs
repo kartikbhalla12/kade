@@ -47,7 +47,7 @@ pub(crate) enum AgentContextSelection {
     Terminal(Vec<String>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum AgentContextSource {
     Editor(WeakEntity<Editor>),
     TerminalView(WeakEntity<TerminalView>),

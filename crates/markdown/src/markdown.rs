@@ -67,6 +67,7 @@ type LinkStyleCallback = Rc<dyn Fn(&str, &App) -> Option<TextStyleRefinement>>;
 pub type CodeSpanLinkCallback = Arc<dyn Fn(&str, &App) -> Option<SharedString> + 'static>;
 type UrlHoverCallback = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 type SourceClickCallback = Box<dyn Fn(usize, usize, &mut Window, &mut App) -> bool>;
+type SelectionEndCallback = Rc<dyn Fn(FinishedSelection, &mut Window, &mut App)>;
 type CheckboxToggleCallback = Rc<dyn Fn(Range<usize>, bool, &mut Window, &mut App)>;
 /// Invoked when a mermaid diagram's zoom level changes (via scroll gesture or
 /// the reset button), so a scroll container can keep the diagram anchored.
@@ -1202,6 +1203,35 @@ impl Markdown {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
+    fn finished_selection(
+        &self,
+        rendered_text: &RenderedText,
+        element_bounds: Bounds<Pixels>,
+        mouse_position: Point<Pixels>,
+    ) -> Option<FinishedSelection> {
+        let range = self.selection.start..self.selection.end;
+        if range.is_empty() {
+            return None;
+        }
+        let text = rendered_text.text_for_range(range.clone());
+        if text.trim().is_empty() {
+            return None;
+        }
+        let position = rendered_text
+            .bounds_for_source_range(range.clone())
+            .last()
+            .map_or(mouse_position, |bounds| bounds.bottom_left());
+        Some(FinishedSelection {
+            text: SharedString::new(text),
+            markdown: SharedString::new(
+                self.parsed_markdown
+                    .rebalanced_markdown_for_selection(range),
+            ),
+            position: position - element_bounds.origin,
+            element_width: element_bounds.size.width,
+        })
+    }
+
     fn capture_for_context_menu(
         &mut self,
         link: Option<SharedString>,
@@ -1901,6 +1931,19 @@ impl RenderOnce for MarkdownLabel {
     }
 }
 
+/// Text that was just selected with the mouse in a [`MarkdownElement`].
+#[derive(Clone, Debug)]
+pub struct FinishedSelection {
+    /// The selected text as rendered, without markdown syntax.
+    pub text: SharedString,
+    /// The selected text as markdown.
+    pub markdown: SharedString,
+    /// The bottom left corner of the last selected line, relative to the
+    /// element, so that it stays valid when the element moves.
+    pub position: Point<Pixels>,
+    pub element_width: Pixels,
+}
+
 pub struct MarkdownElement {
     markdown: Entity<Markdown>,
     style: MarkdownStyle,
@@ -1911,6 +1954,7 @@ pub struct MarkdownElement {
     on_url_hover: Option<UrlHoverCallback>,
     code_span_link: Option<CodeSpanLinkCallback>,
     on_source_click: Option<SourceClickCallback>,
+    on_selection_end: Option<SelectionEndCallback>,
     on_checkbox_toggle: Option<CheckboxToggleCallback>,
     on_mermaid_zoom: Option<MermaidZoomCallback>,
     image_resolver: Option<Box<dyn Fn(&str, &App) -> Option<ImageSource>>>,
@@ -1939,6 +1983,7 @@ impl MarkdownElement {
             on_url_hover: None,
             code_span_link: None,
             on_source_click: None,
+            on_selection_end: None,
             on_checkbox_toggle: None,
             on_mermaid_zoom: None,
             image_resolver: None,
@@ -2034,6 +2079,17 @@ impl MarkdownElement {
         handler: impl Fn(Range<usize>, bool, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_checkbox_toggle = Some(Rc::new(handler));
+        self
+    }
+
+    /// Registers a callback invoked when the mouse is released after selecting text.
+    ///
+    /// The [`Markdown`] entity is being updated during the callback, so it must not be read.
+    pub fn on_selection_end(
+        mut self,
+        handler: impl Fn(FinishedSelection, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_selection_end = Some(Rc::new(handler));
         self
     }
 
@@ -2502,6 +2558,7 @@ impl MarkdownElement {
         let on_open_url = self.on_url_click.take();
         let on_url_hover = self.on_url_hover.take();
         let on_source_click = self.on_source_click.take();
+        let on_selection_end = self.on_selection_end.take();
 
         self.on_mouse_event(window, cx, {
             let hitbox = hitbox.clone();
@@ -2661,6 +2718,7 @@ impl MarkdownElement {
         });
         self.on_mouse_event(window, cx, {
             let rendered_text = rendered_text.clone();
+            let element_bounds = hitbox.bounds;
             move |markdown, event: &MouseUpEvent, phase, window, cx| {
                 if phase.bubble() {
                     let source_index = rendered_text.source_index_for_position(event.position).ok();
@@ -2692,6 +2750,15 @@ impl MarkdownElement {
                         let text = rendered_text
                             .text_for_range(markdown.selection.start..markdown.selection.end);
                         cx.write_to_primary(ClipboardItem::new_string(text))
+                    }
+                    if let Some(on_selection_end) = on_selection_end.as_ref()
+                        && let Some(selection) = markdown.finished_selection(
+                            &rendered_text,
+                            element_bounds,
+                            event.position,
+                        )
+                    {
+                        on_selection_end(selection, window, cx);
                     }
                     cx.notify();
                 }
@@ -9096,6 +9163,53 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
         }
+    }
+
+    #[gpui::test]
+    fn test_selection_end_reports_selected_text(cx: &mut TestAppContext) {
+        struct SelectionTestView {
+            markdown: Entity<Markdown>,
+            selections: Rc<RefCell<Vec<FinishedSelection>>>,
+        }
+
+        impl Render for SelectionTestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let selections = self.selections.clone();
+                MarkdownElement::new(self.markdown.clone(), MarkdownStyle::default())
+                    .on_selection_end(move |selection, _, _| {
+                        selections.borrow_mut().push(selection);
+                    })
+            }
+        }
+
+        ensure_theme_initialized(cx);
+        let markdown = cx.new(|cx| Markdown::new("hello **world**".into(), None, None, cx));
+        cx.run_until_parked();
+        let selections = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let selections = selections.clone();
+            move |_, _| SelectionTestView {
+                markdown,
+                selections,
+            }
+        });
+        cx.run_until_parked();
+
+        let start = point(px(0.), px(8.));
+        let end = point(px(500.), px(8.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+        assert!(selections.borrow().is_empty());
+
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        assert!(selections.borrow().is_empty());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+
+        let selections = selections.borrow();
+        assert_eq!(selections.len(), 1);
+        assert_eq!(selections[0].text.as_ref(), "hello world");
+        assert!(selections[0].position.y > px(0.));
     }
 
     struct MarkdownTestView {
