@@ -109,6 +109,7 @@ pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis
 
 mod agent_update;
 mod attach_files;
+mod context_chips;
 pub(crate) mod elicitation;
 mod message_queue;
 mod stop_confirmation;
@@ -841,6 +842,9 @@ pub struct ConversationView {
     recovery: Option<ThreadRecovery>,
     saved_submissions: Vec<SavedSubmission>,
     pending_selections: Vec<AgentContextSelection>,
+    /// Kept here because reconnecting rebuilds the [`ThreadView`], and a selection
+    /// that was already sent or dismissed must not come back then.
+    context_chips: Entity<context_chips::ContextChips>,
     focus_handle: FocusHandle,
     notification_tag: Option<NotificationTag>,
     notification_for_action: bool,
@@ -1165,6 +1169,7 @@ impl ConversationView {
         .detach();
 
         let thread_id = thread_id.unwrap_or_else(ThreadId::new);
+        let context_chips = cx.new(|cx| context_chips::ContextChips::new(workspace.clone(), cx));
 
         Self {
             agent: agent.clone(),
@@ -1196,6 +1201,7 @@ impl ConversationView {
             recovery: None,
             saved_submissions: Vec::new(),
             pending_selections: Vec::new(),
+            context_chips,
             notification_tag: None,
             notification_for_action: false,
             notification_subscriptions: Vec::new(),
@@ -1865,8 +1871,9 @@ impl ConversationView {
                 })
             });
 
+        let is_subagent = thread.read(cx).parent_session_id().is_some();
         let weak = cx.weak_entity();
-        cx.new(|cx| {
+        let thread_view = cx.new(|cx| {
             ThreadView::new(
                 self.thread_id,
                 thread,
@@ -1893,7 +1900,13 @@ impl ConversationView {
                 window,
                 cx,
             )
-        })
+        });
+        if !is_subagent {
+            thread_view.update(cx, |thread_view, cx| {
+                thread_view.set_context_chips(self.context_chips.clone(), cx);
+            });
+        }
+        thread_view
     }
 
     fn handle_auth_required(
@@ -17718,6 +17731,105 @@ pub(crate) mod tests {
 
             assert_eq!(text, expected_txt);
         })
+    }
+
+    #[gpui::test]
+    async fn test_editor_selection_is_sent_once(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        fn send_and_count_selections(
+            text: &str,
+            connection: &StubAgentConnection,
+            thread_view: &Entity<ThreadView>,
+            cx: &mut VisualTestContext,
+        ) -> usize {
+            connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+                acp_v1::ContentChunk::new("Response".into()),
+            )]);
+            thread_view.update_in(cx, |view, window, cx| {
+                view.message_editor.update(cx, |editor, cx| {
+                    editor.set_text(text, window, cx);
+                });
+                view.send(window, cx);
+            });
+            cx.run_until_parked();
+            thread_view.read_with(cx, |view, cx| {
+                let thread = view.thread.read(cx);
+                let message = thread
+                    .entries()
+                    .iter()
+                    .rev()
+                    .find_map(|entry| entry.user_message())
+                    .expect("the message should have been sent");
+                message
+                    .content
+                    .source_blocks()
+                    .iter()
+                    .filter(|block| !matches!(block, acp_v2::ContentBlock::Text(_)))
+                    .count()
+            })
+        }
+
+        fn select(
+            editor: &Entity<Editor>,
+            range: std::ops::Range<usize>,
+            cx: &mut VisualTestContext,
+        ) {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([
+                        MultiBufferOffset(range.start)..MultiBufferOffset(range.end)
+                    ]);
+                });
+            });
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(context_chips::REFRESH_INTERVAL * 2);
+            cx.run_until_parked();
+        }
+
+        let connection = StubAgentConnection::new();
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        add_to_workspace(conversation_view.clone(), cx);
+        let thread_view = active_thread(&conversation_view, cx);
+
+        let (workspace, project) = conversation_view
+            .read_with(cx, |view, _| (view.workspace.clone(), view.project.clone()));
+        let buffer = project.update(cx, |project, cx| {
+            project.create_local_buffer("let a = 10 + 10;", None, false, cx)
+        });
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                let editor =
+                    cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
+                workspace.add_item_to_active_pane(
+                    Box::new(editor.clone()),
+                    None,
+                    false,
+                    window,
+                    cx,
+                );
+                editor
+            })
+            .expect("the workspace should be open");
+        cx.run_until_parked();
+
+        select(&editor, 8..15, cx);
+        assert_eq!(
+            send_and_count_selections("first", &connection, &thread_view, cx),
+            1
+        );
+        assert_eq!(
+            send_and_count_selections("second", &connection, &thread_view, cx),
+            0
+        );
+
+        select(&editor, 4..5, cx);
+        assert_eq!(
+            send_and_count_selections("third", &connection, &thread_view, cx),
+            1
+        );
     }
 
     #[gpui::test]

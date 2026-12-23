@@ -6,7 +6,10 @@ use crate::{
         AgentContextSelection, AvailableCommand, AvailableSkill, PromptCompletionProvider,
         PromptLocalCommand, SlashCommandCompletion,
     },
-    mention_set::{Mention, MentionImage, MentionSet, insert_crease_for_mention},
+    mention_set::{
+        Mention, MentionImage, MentionSet, insert_crease_for_mention, selection_uri,
+        terminal_selection_uri,
+    },
 };
 use acp_thread::{AgentDescriptionFormat, MentionUri};
 use agent::ThreadStore;
@@ -358,8 +361,7 @@ fn completion_text_for_terminal_selections(
             };
             let offset = start.to_offset(&snapshot);
 
-            let line_count = terminal_text.lines().count() as u32;
-            let mention_uri = MentionUri::TerminalSelection { line_count };
+            let mention_uri = terminal_selection_uri(&terminal_text);
             let range = snapshot.anchor_after(offset + terminal_range.start)
                 ..snapshot.anchor_after(offset + terminal_range.end);
 
@@ -843,6 +845,10 @@ impl MessageEditor {
 
     pub(crate) fn editor(&self) -> &Entity<Editor> {
         &self.editor
+    }
+
+    pub(crate) fn mention_set(&self) -> &Entity<MentionSet> {
+        &self.mention_set
     }
 
     pub fn is_empty(&self, cx: &App) -> bool {
@@ -1709,6 +1715,65 @@ impl MessageEditor {
         if let Some(confirm) = completion.confirm {
             confirm(CompletionIntent::Complete, window, cx);
         }
+    }
+
+    /// The content that [`Self::insert_selections`] would add to the message,
+    /// for a selection that is sent without being inserted.
+    pub(crate) fn content_for_selection(
+        &self,
+        selection: &AgentContextSelection,
+        cx: &App,
+    ) -> (Vec<acp_v2::ContentBlock>, Vec<Entity<Buffer>>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Default::default();
+        };
+        let project = workspace.read(cx).project().read(cx);
+        let mentions: Vec<(MentionUri, Mention)> = match selection {
+            AgentContextSelection::Editor(ranges) => ranges
+                .iter()
+                .map(|(buffer, range)| {
+                    let content = buffer
+                        .read(cx)
+                        .text_for_range(range.clone())
+                        .collect::<String>();
+                    (
+                        selection_uri(project, buffer, range, cx),
+                        Mention::Text {
+                            content,
+                            tracked_buffers: vec![buffer.clone()],
+                        },
+                    )
+                })
+                .collect(),
+            AgentContextSelection::Terminal(texts) => texts
+                .iter()
+                .map(|text| {
+                    (
+                        terminal_selection_uri(text),
+                        Mention::Text {
+                            content: text.clone(),
+                            tracked_buffers: Vec::new(),
+                        },
+                    )
+                })
+                .collect(),
+        };
+
+        let supports_embedded_context =
+            self.session_capabilities.read().supports_embedded_context();
+        let mut tracked_buffers = Vec::new();
+        let blocks = mentions
+            .iter()
+            .map(|(uri, mention)| {
+                mention_to_content_block(
+                    uri,
+                    Some(mention),
+                    supports_embedded_context,
+                    &mut tracked_buffers,
+                )
+            })
+            .collect();
+        (blocks, tracked_buffers)
     }
 
     pub(super) fn completion_for_selection(
