@@ -20,7 +20,7 @@ Kade is a personal fork of Zed. It keeps Zed's speed, makes Git work the way it 
 - **Chats:** finished work folds into one line, edits show as cards, and any message can be copied, edited or forked into a new chat.
 - **Sub-agents:** each one has its own row, and its work opens beside the chat.
 - **Chat list:** each project shows its newest chats, including those started in the terminal.
-- **Accounts:** choose a Claude account for each project, and see how much of its limit is left in the status bar.
+- **Accounts:** works with one Claude login out of the box. With several, choose one for each project. The status bar shows how much of the limit is left.
 - **Completions and commit messages** come from Claude too.
 
 ![A sub-agent's work next to the main chat](./docs/kade/screenshot-subagent.png)
@@ -54,20 +54,58 @@ There are no downloads, so you build Kade yourself. It is only used and tested o
 2. Install the [macOS build requirements](./docs/src/development/macos.md).
 3. Run `cargo run --release`.
 
-Kade keeps its settings in `~/.config/zed-fork`, separate from Zed's. To add a Claude account, add an entry like this to `settings.json`:
+That's all: Kade uses the Claude login you already have. If you aren't signed in yet, the first chat offers it.
+
+Kade keeps its settings in `~/.config/zed-fork`, separate from Zed's.
+
+## Using more than one Claude account
+
+For example, one Claude for work and one for personal projects. With a single account you can skip this.
+
+### Add an account
+
+1. Install [Node.js](https://nodejs.org), which extra accounts need.
+2. Click the Claude icon in the status bar and choose **Add Another Claude Account…**.
+3. Type a name, such as Work. It shows as "Claude Work".
+4. Sign in on Claude's own page. Kade never sees your password.
+
+Repeat this for as many accounts as you like. The login you already had stays, and is called "Claude".
+
+### Choose an account for each project
+
+The first time you open a project, Kade asks which account it should use. To change it later, click the Claude icon. The menu also shows how much of each account's session limit is used.
+
+- New chats, completions and commit messages in that project use the chosen account.
+- Chats you already started stay on the account they began with.
+- To use another account for just one chat, pick it from the **+** menu in the chat panel.
+
+### Set up accounts by hand
+
+Accounts are entries in `agent_servers`, in `~/.config/zed-fork/settings.json`. This is also how you use a Claude folder you already have, or rename or remove an account:
 
 ```json
 {
   "agent_servers": {
+    "Claude Personal": {
+      "type": "custom",
+      "command": "npx",
+      "args": ["-y", "@agentclientprotocol/claude-agent-acp@latest"]
+    },
     "Claude Work": {
       "type": "custom",
       "command": "npx",
       "args": ["-y", "@agentclientprotocol/claude-agent-acp@latest"],
-      "env": { "CLAUDE_CONFIG_DIR": "/Users/you/.claude" }
+      "env": { "CLAUDE_CONFIG_DIR": "/Users/you/.claude-work" }
     }
   }
 }
 ```
+
+- **The name** is whatever you want to see in the menus. After renaming an account, choose it again in each project.
+- **`CLAUDE_CONFIG_DIR`** is the folder that holds the account's login, settings and chat history. Give each account its own.
+- **Leave it out** for the login that the `claude` command normally uses. Don't set it to `~/.claude`: Claude Code treats that as a different login on macOS and asks you to sign in again.
+- **To sign in to a folder** from the terminal, run `CLAUDE_CONFIG_DIR=/Users/you/.claude-work claude auth login`.
+- **Removing an entry** only takes the account out of Kade. Its folder stays on your Mac. Accounts added from the menu are in `~/Library/Application Support/Zed/claude_accounts`.
 
 ## Credits and license
 
