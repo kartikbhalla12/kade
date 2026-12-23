@@ -5671,14 +5671,27 @@ impl AgentPanel {
         let Some(conversation_view) = self.active_conversation_view() else {
             return;
         };
-        let conversation_view = conversation_view.read(cx);
-        let Some(source) = conversation_view.root_thread(cx) else {
+        let Some(source) = conversation_view.read(cx).root_thread(cx) else {
             return;
         };
-        let agent = conversation_view.agent_key().clone();
+        let cursor_id = source.read(cx).fork_cursor_at_end();
+        self.fork_thread_at(source, cursor_id, window, cx);
+    }
+
+    /// `source` must belong to the active conversation, whose agent opens the fork.
+    pub(crate) fn fork_thread_at(
+        &mut self,
+        source: Entity<AcpThread>,
+        cursor_id: Option<acp_v2::CursorId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conversation_view) = self.active_conversation_view() else {
+            return;
+        };
+        let agent = conversation_view.read(cx).agent_key().clone();
         let thread = source.read(cx);
         let connection = thread.connection().clone();
-        let cursor_id = thread.fork_cursor_at_end();
         let title = thread.title();
         let work_dirs = thread
             .work_dirs()
@@ -6276,6 +6289,10 @@ impl AgentPanel {
                     thread_view.update(cx, |thread_view, cx| thread_view.render_sandbox_status(cx))
                 });
 
+            let prompts_menu = self
+                .active_thread_view(cx)
+                .and_then(|thread_view| ThreadView::render_prompts_menu(&thread_view, cx));
+
             base_container
                 .child(
                     h_flex()
@@ -6298,6 +6315,7 @@ impl AgentPanel {
                         .h_full()
                         .flex_none()
                         .gap_1()
+                        .children(prompts_menu)
                         .children(sandbox_status)
                         .when(can_create_entries, |this| this.child(new_thread_menu))
                         .child(full_screen_button)
