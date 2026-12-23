@@ -346,8 +346,9 @@ pub struct AgentSettingsContent {
     /// Default: true
     pub enable_feedback: Option<bool>,
     /// Whether to have edit cards in the agent panel expanded, showing a preview of the full diff.
+    /// Small edits always show their changes.
     ///
-    /// Default: true
+    /// Default: false
     pub expand_edit_card: Option<bool>,
     /// Whether to have terminal cards in the agent panel expanded, showing the whole command output.
     ///

@@ -61,6 +61,10 @@ use super::subagent_card::{
 };
 use super::*;
 
+mod edit_card;
+mod entry_groups;
+pub(crate) mod transcript;
+
 /// How a parent's view names a subagent. An ACP parent's own title for the subagent
 /// describes it in that view, so it wins over the subagent's title for itself.
 pub(super) fn subagent_label(thread: &AcpThread) -> SharedString {
@@ -823,6 +827,7 @@ pub struct ThreadView {
     dismissed_skill_loading_issues: HashSet<SkillLoadingIssue>,
     pub(crate) thread_search_bar: Option<Entity<super::thread_search_bar::ThreadSearchBar>>,
     pub(crate) thread_search_visible: bool,
+    transcript: transcript::Transcript,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1070,6 +1075,10 @@ impl ThreadView {
                     .remeasure_items(0..this.list_state.item_count());
                 cx.notify();
             }
+        }));
+
+        subscriptions.push(cx.subscribe(&thread, |this, _, event, cx| {
+            this.update_transcript(event, cx);
         }));
 
         let has_slash_completions = session_capabilities.read().has_slash_completions();
@@ -1418,12 +1427,14 @@ impl ThreadView {
             dismissed_skill_loading_issues: HashSet::default(),
             thread_search_bar: None,
             thread_search_visible: false,
+            transcript: transcript::Transcript::new(cx),
         };
 
         this.sync_reported_activity(cx);
         this.sync_generating_indicator(cx);
         this.sync_editor_mode(cx);
         this.sync_existing_elicitation_states(window, cx);
+        this.rebuild_transcript(cx);
         let list_state_for_scroll = this.list_state.clone();
         let thread_view = cx.entity().downgrade();
 
@@ -7817,6 +7828,7 @@ impl ThreadView {
         list(
             self.list_state.clone(),
             cx.processor(move |this, index: usize, window, cx| {
+                this.prepare_edit_card(index, window, cx);
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
                     let rendered = this.render_entry(index, entries.len(), entry, window, cx);
@@ -7856,6 +7868,7 @@ impl ThreadView {
         let mut assistant_message_is_blank = false;
 
         let primary = match &entry {
+            _ if self.is_entry_folded(entry_ix, cx) => Empty.into_any_element(),
             AgentThreadEntry::UserMessage(message) => {
                 if message.content.source_blocks().is_empty() {
                     return Empty.into_any_element();
@@ -8177,6 +8190,8 @@ impl ThreadView {
                 }
             }
         };
+
+        let primary = self.with_group_line(entry_ix, primary, cx);
 
         let is_subagent_output = self.is_subagent()
             && matches!(entry, AgentThreadEntry::AssistantMessage(msg) if msg.is_subagent_output);
@@ -8755,6 +8770,7 @@ impl ThreadView {
     }
 
     pub(crate) fn scroll_to_entry(&mut self, entry_ix: usize, cx: &mut Context<Self>) {
+        let entry_ix = self.visible_entry_for(entry_ix, cx);
         self.list_state.scroll_to(ListOffset {
             item_ix: entry_ix,
             offset_in_item: px(0.),
@@ -8936,6 +8952,7 @@ impl ThreadView {
                     let view = view.clone();
                     cx.defer(move |cx| {
                         view.update(cx, |this, cx| {
+                            this.reveal_search_result(entry_ix, cx);
                             this.list_state.scroll_to(gpui::ListOffset {
                                 item_ix: entry_ix,
                                 offset_in_item: gpui::px(0.),
@@ -10155,6 +10172,19 @@ impl ThreadView {
         let needs_confirmation =
             matches!(tool_call.status(), ToolCallStatus::WaitingForConfirmation)
                 || generic_permissions.is_some();
+        if layout == ToolCallLayout::Standalone
+            && !needs_confirmation
+            && Self::has_compact_edit_card(tool_call)
+        {
+            return self.render_edit_card(
+                active_session_id,
+                entry_ix,
+                tool_call,
+                focus_handle,
+                window,
+                cx,
+            );
+        }
         let is_terminal_tool = matches!(tool_call.kind(), acp_v2::ToolKind::Execute);
 
         let is_edit = matches!(tool_call.kind(), acp_v2::ToolKind::Edit)

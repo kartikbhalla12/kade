@@ -44,14 +44,15 @@ impl SessionCursors {
         None
     }
 
-    pub(super) fn fork_cursor_at_end(
+    pub(super) fn fork_cursor_before(
         &self,
+        index: usize,
         entries: &[AgentThreadEntry],
     ) -> Option<acp_v2::CursorId> {
         self.by_id
             .iter()
             .rev()
-            .find(|(_, cursor)| cursor.fork && cursor.next_entry(entries) == Some(entries.len()))
+            .find(|(_, cursor)| cursor.fork && cursor.next_entry(entries) == Some(index))
             .map(|(id, _)| id.clone())
     }
 

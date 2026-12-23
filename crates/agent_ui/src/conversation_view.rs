@@ -12421,6 +12421,8 @@ pub(crate) mod tests {
             // Use an isolated DB so parallel tests can't overwrite each
             // other's global keys (e.g. the last-created entry kind).
             cx.set_global(db::AppDatabase::test_new());
+            // Most tests look at how one entry is drawn, without a group around it.
+            cx.set_global(super::thread_view::transcript::ShowEveryEntry);
             ThreadMetadataStore::init_global(cx);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);

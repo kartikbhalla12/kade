@@ -1,5 +1,6 @@
 mod patch;
 
+use action_log::DiffStats;
 use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::{Result, anyhow, ensure};
 use buffer_diff::BufferDiff;
@@ -8,7 +9,7 @@ use gpui::{App, AppContext, AsyncApp, Context, Entity, SharedString, Subscriptio
 use itertools::Itertools;
 use language::{
     Anchor, Buffer, Capability, LanguageRegistry, LineEnding, OffsetRangeExt as _, Point,
-    TextBuffer,
+    TextBuffer, line_diff,
 };
 use markdown::Markdown;
 use multi_buffer::{MultiBuffer, PathKey, excerpt_context_lines};
@@ -283,6 +284,12 @@ fn diff_change_paths(change: &acp_v2::DiffChange) -> Option<(Option<&Path>, Opti
     }
 }
 
+/// The file a change leaves behind, or the file it removes.
+pub fn diff_change_path(change: &acp_v2::DiffChange) -> Option<&Path> {
+    let (old_path, new_path) = diff_change_paths(change)?;
+    new_path.or(old_path)
+}
+
 pub fn diff_change_label(change: &acp_v2::DiffChange) -> String {
     match &change.operation {
         acp_v2::DiffChangeOperation::Add(change) => format!("Added {}", change.path.0.display()),
@@ -471,6 +478,44 @@ impl Diff {
                 }),
             },
         }
+    }
+
+    /// Compares the whole texts, so callers should keep the result rather than ask again for
+    /// every frame.
+    pub fn line_stats(&self, cx: &App) -> DiffStats {
+        let new_text = match self {
+            Self::Pending(pending) => pending.new_buffer.read(cx).text(),
+            Self::Finalized(finalized) => match &finalized.state {
+                FinalizedDiffState::Deferred(deferred) => deferred.new_text.clone(),
+                // Finalizing an edit shows a snapshot, while `new_buffer` can still be the
+                // project's own buffer, which later edits change.
+                FinalizedDiffState::Resolved(resolved) => resolved
+                    .multibuffer
+                    .read(cx)
+                    .all_buffers_iter()
+                    .next()
+                    .unwrap_or_else(|| resolved.new_buffer.clone())
+                    .read(cx)
+                    .text(),
+            },
+        };
+        // Agents often send snippets without a final newline, which would make an unchanged
+        // last line count as changed once a line follows it.
+        let normalize = |mut text: String| {
+            LineEnding::normalize(&mut text);
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text
+        };
+        let old_text = normalize(self.base_text().to_string());
+        let new_text = normalize(new_text);
+        let mut stats = DiffStats::default();
+        for (old_rows, new_rows) in line_diff(&old_text, &new_text) {
+            stats.lines_removed += old_rows.len() as u32;
+            stats.lines_added += new_rows.len() as u32;
+        }
+        stats
     }
 
     pub fn needs_update(&self, old_text: &str, new_text: &str, cx: &App) -> bool {
@@ -849,6 +894,35 @@ mod tests {
             "patch": {"format": "git_patch", "text": patch}
         }))
         .expect("diff fixture")
+    }
+
+    #[gpui::test]
+    fn test_line_stats(cx: &mut App) {
+        let language_registry = Arc::new(LanguageRegistry::test(cx.background_executor().clone()));
+        for (old_text, new_text, lines_added, lines_removed) in [
+            (Some("one\ntwo"), "one\ntwo\nthree", 1, 0),
+            (Some("one\r\ntwo\r\n"), "one\n2\n", 1, 1),
+            (None, "one\ntwo\n", 2, 0),
+            (Some("one\n"), "", 0, 1),
+            (Some("one\n"), "one\n", 0, 0),
+        ] {
+            let diff = cx.new(|_| {
+                Diff::finalized(
+                    "file.rs".to_string(),
+                    old_text.map(str::to_string),
+                    new_text.to_string(),
+                    language_registry.clone(),
+                )
+            });
+            assert_eq!(
+                diff.read(cx).line_stats(cx),
+                DiffStats {
+                    lines_added,
+                    lines_removed
+                },
+                "{old_text:?} -> {new_text:?}"
+            );
+        }
     }
 
     #[test]
