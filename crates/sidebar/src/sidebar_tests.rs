@@ -987,58 +987,58 @@ async fn test_key_change_keeps_the_group_of_closed_rows_that_stay_listed(cx: &mu
     assert_eq!(
         entries,
         vec![
-            vec!["v [other]", "v [repo, tools]", "  Own root {repo:a}"],
+            vec!["v [repo, tools]", "  Own root {repo:a}", "v [other]"],
             vec![
-                "v [other]",
                 "v [repo]",
                 "  Own root {a}",
-                "  Own subfolder {a}"
+                "  Own subfolder {a}",
+                "v [other]"
             ],
             vec![
-                "v [other]",
                 "v [repo]",
                 "  Own root {repo}",
+                "v [other]",
                 "v [repo]",
                 "  Own subfolder {a}"
             ],
             vec![
-                "v [other]",
                 "v [repo]",
                 "  Own root {a}",
-                "  Own subfolder {a}"
+                "  Own subfolder {a}",
+                "v [other]"
             ],
             vec![
-                "v [other]",
                 "v [next]",
                 "  Own root {a}",
+                "v [other]",
                 "v [repo]",
                 "  Own subfolder {a}"
             ],
             vec![
-                "v [other]",
                 "v [repo]",
                 "  Own root {a}",
-                "  Own subfolder {a}"
+                "  Own subfolder {a}",
+                "v [other]"
             ],
             vec![
-                "v [other]",
                 "v [repo, tools]",
                 "  Own root {repo:a}",
+                "v [other]",
                 "v [repo]",
                 "  Other draft {b}",
                 "  Own subfolder {a}"
             ],
             vec![
-                "v [other]",
                 "v [repo]",
                 "  Own root {a}",
                 "  Other draft {b}",
-                "  Own subfolder {a}"
+                "  Own subfolder {a}",
+                "v [other]"
             ],
             vec![
-                "v [other]",
                 "v [repo, tools]",
                 "  Own root {repo:a}",
+                "v [other]",
                 "v [repo]",
                 "  Other terminal {b}",
                 "  Own subfolder {a}"
@@ -1625,9 +1625,19 @@ async fn test_sidebar_action_hover_contrasts_with_row(cx: &mut TestAppContext) {
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let (sidebar, _panel) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
     save_n_test_threads(1, &project, cx).await;
+    let project_group_key = project.read_with(cx, |project, cx| project.project_group_key(cx));
+    // The only project shows its header row only while it is collapsed.
+    let set_expanded = |expanded, cx: &mut VisualTestContext| {
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_group_expanded(&project_group_key, expanded, cx);
+            sidebar.update_entries(cx);
+        });
+        cx.run_until_parked();
+    };
 
     for (query, panel_alpha) in [("my-project", 1.0), ("", 1.0), ("", 0.0), ("", 0.2)] {
         set_sidebar_test_panel_alpha(panel_alpha, cx);
+        set_expanded(false, cx);
         type_in_search(&sidebar, query, cx);
         let row_bounds = sidebar.read_with(cx, |sidebar, _| {
             sidebar
@@ -1648,12 +1658,17 @@ async fn test_sidebar_action_hover_contrasts_with_row(cx: &mut TestAppContext) {
             assert_sidebar_action_hover(selector, row_bounds, cx);
         }
         if query.is_empty() {
-            let thread_bounds = sidebar.read_with(cx, |sidebar, _| {
+            set_expanded(true, cx);
+            let mut thread_bounds = sidebar.read_with(cx, |sidebar, _| {
                 sidebar
                     .list_state
                     .bounds_for_item(1)
                     .expect("rendered thread")
             });
+            // The date heading above the row belongs to the same list item.
+            let row_height = px(34.);
+            thread_bounds.origin.y = thread_bounds.bottom() - row_height;
+            thread_bounds.size.height = row_height;
             for selector in ["ICON-Pencil", "ICON-Archive"] {
                 assert_sidebar_action_hover(selector, thread_bounds, cx);
             }
@@ -2418,6 +2433,9 @@ async fn test_neighboring_activatable_entry_stays_within_project(cx: &mut TestAp
             highlight_positions: Vec::new(),
             worktrees: Vec::new(),
             diff_stats: DiffStats::default(),
+            running_subagent_count: 0,
+            message_count: 0,
+            is_from_terminal: false,
         }))
     };
 
@@ -2510,6 +2528,9 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                running_subagent_count: 0,
+                message_count: 0,
+                is_from_terminal: false,
             })),
             // Active thread with Running status
             ListEntry::Thread(Arc::new(ThreadEntry {
@@ -2537,6 +2558,9 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                running_subagent_count: 0,
+                message_count: 0,
+                is_from_terminal: false,
             })),
             // Active thread with Error status
             ListEntry::Thread(Arc::new(ThreadEntry {
@@ -2564,6 +2588,9 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                running_subagent_count: 0,
+                message_count: 0,
+                is_from_terminal: false,
             })),
             // Thread with WaitingForConfirmation status, not active
             // remote_connection: None,
@@ -2592,6 +2619,9 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                running_subagent_count: 0,
+                message_count: 0,
+                is_from_terminal: false,
             })),
             // Background thread that completed (should show notification)
             // remote_connection: None,
@@ -2620,6 +2650,9 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                running_subagent_count: 0,
+                message_count: 0,
+                is_from_terminal: false,
             })),
             // Collapsed project header
             ListEntry::ProjectHeader {
@@ -2690,51 +2723,28 @@ async fn test_keyboard_select_next_and_previous(cx: &mut TestAppContext) {
     multi_workspace.update_in(cx, |_, _window, cx| cx.notify());
     cx.run_until_parked();
 
-    // Entries: [header, thread3, thread2, thread1]
+    // Entries: [header, thread3, thread2, thread1]. The header of the only project is
+    // hidden, so the selection skips it.
     // Focusing the sidebar does not set a selection; select_next/select_previous
     // handle None gracefully by starting from the first or last entry.
     focus_sidebar(&sidebar, cx);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
+    let selection =
+        |cx: &mut VisualTestContext| sidebar.read_with(cx, |sidebar, _| sidebar.selection);
+    assert_eq!(selection(cx), None);
 
-    // First SelectNext from None starts at index 0
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
+    for expected in [1, 2, 3, 1, 2, 3] {
+        cx.dispatch_action(SelectNext);
+        assert_eq!(selection(cx), Some(expected));
+    }
 
-    // Move down through remaining entries
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
-
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(2));
-
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(3));
-
-    // At the end, wraps back to first entry
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
-
-    // Navigate back to the end
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(2));
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(3));
-
-    // Move back up
-    cx.dispatch_action(SelectPrevious);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(2));
-
-    cx.dispatch_action(SelectPrevious);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
-
-    cx.dispatch_action(SelectPrevious);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
+    for expected in [2, 1] {
+        cx.dispatch_action(SelectPrevious);
+        assert_eq!(selection(cx), Some(expected));
+    }
 
     // At the top, selection clears (focus returns to editor)
     cx.dispatch_action(SelectPrevious);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
+    assert_eq!(selection(cx), None);
 }
 
 #[gpui::test]
@@ -2754,9 +2764,9 @@ async fn test_keyboard_select_first_and_last(cx: &mut TestAppContext) {
     cx.dispatch_action(SelectLast);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(3));
 
-    // SelectFirst jumps to the beginning
+    // SelectFirst jumps to the first chat, past the hidden header of the only project
     cx.dispatch_action(SelectFirst);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
+    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
 }
 
 #[gpui::test]
@@ -2985,7 +2995,7 @@ async fn test_headers_follow_title_bar_visibility(cx: &mut TestAppContext) {
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let (sidebar, _panel) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
 
-    let thread_list = header_search_offsets("sidebar-header-search", cx);
+    let thread_list = header_search_offsets("sidebar-header-title", cx);
     assert_eq!(thread_list.hidden, thread_list.fullscreen);
     assert_ne!(thread_list.hidden, thread_list.shown);
 
@@ -3015,7 +3025,7 @@ async fn test_header_alignment_with_title_bar_and_tabs(cx: &mut TestAppContext) 
     let window_handle = cx.update(|window, _| window.window_handle());
 
     for (header_selector, search_selector) in [
-        ("sidebar-header", "sidebar-header-search"),
+        ("sidebar-header", "sidebar-header-title"),
         ("threads-archive-header", "threads-archive-header-search"),
     ] {
         if header_selector == "threads-archive-header" {
@@ -3247,7 +3257,6 @@ async fn test_keyboard_collapse_from_child_selects_parent(cx: &mut TestAppContex
     // Focus sidebar (selection starts at None), then navigate down to the thread (child)
     focus_sidebar(&sidebar, cx);
     cx.dispatch_action(SelectNext);
-    cx.dispatch_action(SelectNext);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
 
     assert_eq!(
@@ -3290,21 +3299,11 @@ async fn test_keyboard_navigation_on_empty_list(cx: &mut TestAppContext) {
     focus_sidebar(&sidebar, cx);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
 
-    // First SelectNext from None starts at index 0 (header)
+    // The header of the only project is hidden, so there is nothing to select.
     cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
-
-    // SelectNext with only one entry stays at index 0
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
-
-    // SelectPrevious from first entry clears selection (returns to editor)
+    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
     cx.dispatch_action(SelectPrevious);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
-
-    // SelectPrevious from None selects the last entry
-    cx.dispatch_action(SelectPrevious);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
 }
 
 #[gpui::test]
@@ -3357,7 +3356,6 @@ async fn test_selection_clamps_after_entry_removal(cx: &mut TestAppContext) {
 
     // Focus sidebar (selection starts at None), navigate down to the thread (index 1)
     focus_sidebar(&sidebar, cx);
-    cx.dispatch_action(SelectNext);
     cx.dispatch_action(SelectNext);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
 
@@ -6978,7 +6976,9 @@ impl SidebarClickFixture {
                 .bounds_for_item(entry_index)
                 .expect("sidebar entry should be measured")
         });
-        cx.simulate_click(entry_bounds.center(), gpui::Modifiers::none());
+        // The upper half can be a date heading, which is part of the same list item.
+        let position = point(entry_bounds.center().x, entry_bounds.bottom() - px(12.));
+        cx.simulate_click(position, gpui::Modifiers::none());
         cx.run_until_parked();
     }
 }
@@ -14815,11 +14815,11 @@ async fn test_unused_legacy_delta_headers_follow_their_threads(cx: &mut TestAppC
     assert_eq!(
         visible_entries_as_strings(&sidebar, cx),
         vec![
+            "v [.dotfiles]",
+            "  one {one}",
             "v [two]",
             "  two {.dotfiles}",
             "  container",
-            "v [.dotfiles]",
-            "  one {one}",
             "v [other]",
         ],
         "rows of an open checkout join its source and its unused old header goes; \
@@ -14841,7 +14841,7 @@ async fn test_unused_legacy_delta_headers_follow_their_threads(cx: &mut TestAppC
 
     assert_eq!(
         visible_entries_as_strings(&sidebar, cx),
-        vec!["v [two]", "  two {.dotfiles}", "  container", "v [other]"]
+        vec!["v [other]", "v [two]", "  two {.dotfiles}", "  container"]
     );
 
     let checkout_project =
@@ -18685,4 +18685,153 @@ fn updated_entries(sidebar: &Entity<Sidebar>, cx: &mut gpui::VisualTestContext) 
     sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
     cx.run_until_parked();
     visible_entries_as_strings(sidebar, cx)
+}
+
+fn terminal_chat_session(
+    session_id: &str,
+    folder: &str,
+    updated_at: DateTime<Utc>,
+) -> acp_thread::AgentSessionInfo {
+    acp_thread::AgentSessionInfo {
+        work_dirs: Some(PathList::new(&[Path::new(folder)])),
+        title: Some(session_id.to_string().into()),
+        updated_at: Some(updated_at),
+        ..acp_thread::AgentSessionInfo::new(session_id.to_string())
+    }
+}
+
+fn list_terminal_chats(
+    sidebar: &Entity<Sidebar>,
+    agent_id: &'static str,
+    folder: &str,
+    sessions: Vec<acp_thread::AgentSessionInfo>,
+    cx: &mut VisualTestContext,
+) {
+    sidebar.update(cx, |sidebar, cx| {
+        let key = ListingKey {
+            agent_id: AgentId::new(agent_id),
+            folder: PathBuf::from(folder),
+        };
+        let now = cx.background_executor().now();
+        sidebar
+            .terminal_chats
+            .start_refresh(key.clone(), now, Task::ready(()));
+        sidebar.terminal_chats.finish_refresh(&key, sessions);
+        // `update_entries` would drop the listing, because no such agent is configured.
+        sidebar.rebuild_contents(cx);
+    });
+}
+
+fn terminal_chat_titles(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext) -> Vec<String> {
+    sidebar.read_with(cx, |sidebar, _| {
+        sidebar
+            .contents
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Thread(thread) if thread.is_from_terminal => {
+                    Some(thread.metadata.display_title().to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn test_terminal_chats_are_listed_and_stored_only_when_opened(cx: &mut TestAppContext) {
+    let project = init_test_project("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let sidebar = setup_sidebar(&multi_workspace, cx);
+    save_n_test_threads(1, &project, cx).await;
+    let stored_count = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| ThreadMetadataStore::global(cx).read(cx).entries().count())
+    };
+    assert_eq!(stored_count(cx), 1);
+
+    let sessions = |day| chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 2, day, 0, 0, 0).unwrap();
+    list_terminal_chats(
+        &sidebar,
+        "claude-work",
+        "/my-project",
+        vec![
+            terminal_chat_session("Newer", "/my-project", sessions(2)),
+            terminal_chat_session("Older", "/my-project", sessions(1)),
+        ],
+        cx,
+    );
+    assert_eq!(
+        visible_entries_as_strings(&sidebar, cx),
+        vec!["v [my-project]", "  Newer", "  Older", "  Thread 1"]
+    );
+    assert_eq!(terminal_chat_titles(&sidebar, cx), vec!["Newer", "Older"]);
+    assert_eq!(stored_count(cx), 1, "listing must not store chats");
+
+    sidebar.update(cx, |sidebar, cx| {
+        let Some(ListEntry::Thread(thread)) = sidebar.contents.entries.get(1) else {
+            panic!("expected a terminal chat");
+        };
+        let metadata = thread.metadata.clone();
+        sidebar.store_terminal_chat(metadata, cx);
+        sidebar.rebuild_contents(cx);
+    });
+    assert_eq!(stored_count(cx), 2);
+    assert_eq!(
+        visible_entries_as_strings(&sidebar, cx),
+        vec!["v [my-project]", "  Newer", "  Older", "  Thread 1"],
+        "an opened chat keeps its place and is not listed twice"
+    );
+    assert_eq!(terminal_chat_titles(&sidebar, cx), vec!["Older"]);
+}
+
+#[gpui::test]
+async fn test_archived_terminal_chat_stays_hidden(cx: &mut TestAppContext) {
+    let project = init_test_project("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let sidebar = setup_sidebar(&multi_workspace, cx);
+    list_terminal_chats(
+        &sidebar,
+        "claude-work",
+        "/my-project",
+        vec![terminal_chat_session("Chat", "/my-project", Utc::now())],
+        cx,
+    );
+    assert_eq!(terminal_chat_titles(&sidebar, cx), vec!["Chat"]);
+
+    sidebar.update(cx, |sidebar, cx| {
+        let Some(ListEntry::Thread(thread)) = sidebar.contents.entries.get(1) else {
+            panic!("expected a terminal chat");
+        };
+        let metadata = thread.metadata.clone();
+        sidebar.archive_terminal_chat(metadata, cx);
+        sidebar.rebuild_contents(cx);
+    });
+    assert_eq!(
+        visible_entries_as_strings(&sidebar, cx),
+        vec!["v [my-project]"]
+    );
+}
+
+#[gpui::test]
+async fn test_current_project_is_listed_first(cx: &mut TestAppContext) {
+    let (fs, project_a) = init_multi_project_test(&["/project-a", "/project-b"], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
+    let sidebar = setup_sidebar(&multi_workspace, cx);
+    let workspace_a =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    let workspace_b = add_test_project("/project-b", &fs, &multi_workspace, cx).await;
+
+    for (workspace, expected) in [
+        (workspace_a, vec!["v [project-a]", "v [project-b]"]),
+        (workspace_b, vec!["v [project-b]", "v [project-a]"]),
+    ] {
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(workspace, None, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(visible_entries_as_strings(&sidebar, cx), expected);
+    }
 }

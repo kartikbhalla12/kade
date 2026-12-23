@@ -2077,6 +2077,31 @@ impl ConversationView {
         matches!(self.server_state, ServerState::Loading { .. })
     }
 
+    pub fn has_load_error(&self) -> bool {
+        matches!(self.server_state, ServerState::LoadError { .. })
+    }
+
+    /// The sessions loaded in this view: the root thread's and its sub-agents'.
+    pub fn loaded_session_ids(&self) -> impl Iterator<Item = &acp_v2::SessionId> {
+        self.as_connected()
+            .into_iter()
+            .flat_map(|connected| connected.threads.keys())
+    }
+
+    pub fn running_subagent_count(&self, cx: &App) -> usize {
+        self.as_connected().map_or(0, |connected| {
+            connected
+                .threads
+                .values()
+                .filter(|view| {
+                    let thread = view.read(cx).thread.read(cx);
+                    thread.parent_session_id().is_some()
+                        && thread.status() == ThreadStatus::Generating
+                })
+                .count()
+        })
+    }
+
     fn send_queued_after_confirmed_idle(
         &mut self,
         window: &mut Window,
