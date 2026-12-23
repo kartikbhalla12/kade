@@ -53,6 +53,7 @@ use url::Url;
 use util::markdown::source_position_from_fragment;
 use workspace::{OpenOptions, SERIALIZATION_THROTTLE_TIME, notifications::NotifyTaskExt as _};
 
+use super::context_chips::{ContextChips, SelectionBar};
 use super::elicitation::{
     ElicitationCard, ElicitationCardHandlers, ElicitationFormState, should_render_elicitation,
 };
@@ -831,6 +832,9 @@ pub struct ThreadView {
     dismissed_skill_loading_issues: HashSet<SkillLoadingIssue>,
     pub(crate) thread_search_bar: Option<Entity<super::thread_search_bar::ThreadSearchBar>>,
     pub(crate) thread_search_visible: bool,
+    /// `None` for subagents, which have no message box to add context to.
+    pub(super) context_chips: Option<Entity<ContextChips>>,
+    pub(super) selection_bar: Option<SelectionBar>,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1433,6 +1437,8 @@ impl ThreadView {
             dismissed_skill_loading_issues: HashSet::default(),
             thread_search_bar: None,
             thread_search_visible: false,
+            context_chips: None,
+            selection_bar: None,
         };
 
         this.sync_reported_activity(cx);
@@ -1457,6 +1463,7 @@ impl ThreadView {
                                 thread.set_ui_scroll_position(Some(scroll_top));
                             });
                         }
+                        this.dismiss_selection_bar(cx);
                         this.schedule_save(cx);
                     });
                 });
@@ -1597,7 +1604,9 @@ impl ThreadView {
                 .get(thread.profile())
                 .is_some_and(|profile| profile.tools.is_empty())
         });
-        message_editor.update(cx, |message_editor, cx| message_editor.contents(expand, cx))
+        let contents =
+            message_editor.update(cx, |message_editor, cx| message_editor.contents(expand, cx));
+        self.with_selection_context(message_editor, contents, cx)
     }
 
     pub fn current_model_id(&self, cx: &App) -> Option<String> {
@@ -5630,6 +5639,7 @@ impl ThreadView {
                     .flex_grow_0()
                     .justify_between()
                     .gap_2()
+                    .children(self.render_context_chips(cx))
                     .child(
                         v_flex()
                             .relative()
@@ -9088,6 +9098,7 @@ impl ThreadView {
                         .and_then(|markdown| markdown.context_menu_selected_text().cloned());
                     let selected_markdown = markdown
                         .and_then(|markdown| markdown.context_menu_selected_markdown().cloned());
+                    let quotable_text = selected_markdown.clone().filter(|_| !this.is_subagent());
 
                     let copy_this_agent_response =
                         ContextMenuEntry::new("Copy This Agent Response").handler({
@@ -9163,6 +9174,13 @@ impl ThreadView {
                                     ));
                                 },
                             )
+                        })
+                        .when_some(quotable_text, |menu, quotable_text| {
+                            menu.entry("Ask About This", None, move |window, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.ask_about(&quotable_text, window, cx);
+                                });
+                            })
                         })
                         .item(copy_this_agent_response)
                         .separator()
@@ -12058,12 +12076,12 @@ impl ThreadView {
                     cx,
                 )
             } else {
-                self.render_markdown(
+                let element = self.render_markdown(
                     markdown.clone(),
                     MarkdownStyle::themed(MarkdownFont::Agent, window, cx),
                     cx,
-                )
-                .into_any()
+                );
+                self.with_selection_bar(markdown, element, cx)
             }
         } else if let Some((resource, _)) = content.embedded_resource() {
             if tool_call.is_some() {
