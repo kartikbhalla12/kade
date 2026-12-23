@@ -64,6 +64,11 @@ use super::subagent_card::{
 use super::subagent_strip::{SubagentAttention, SubagentPhase, SubagentStripState};
 use super::*;
 
+mod edit_card;
+mod entry_groups;
+pub(crate) mod transcript;
+mod user_messages;
+
 /// How a parent's view names a subagent. An ACP parent's own title for the subagent
 /// describes it in that view, so it wins over the subagent's title for itself.
 pub(super) fn subagent_label(thread: &AcpThread) -> SharedString {
@@ -835,6 +840,7 @@ pub struct ThreadView {
     /// `None` for subagents, which have no message box to add context to.
     pub(super) context_chips: Option<Entity<ContextChips>>,
     pub(super) selection_bar: Option<SelectionBar>,
+    transcript: transcript::Transcript,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1087,6 +1093,10 @@ impl ThreadView {
                     .remeasure_items(0..this.list_state.item_count());
                 cx.notify();
             }
+        }));
+
+        subscriptions.push(cx.subscribe(&thread, |this, _, event, cx| {
+            this.update_transcript(event, cx);
         }));
 
         let has_slash_completions = session_capabilities.read().has_slash_completions();
@@ -1439,12 +1449,14 @@ impl ThreadView {
             thread_search_visible: false,
             context_chips: None,
             selection_bar: None,
+            transcript: transcript::Transcript::new(cx),
         };
 
         this.sync_reported_activity(cx);
         this.sync_generating_indicator(cx);
         this.sync_editor_mode(cx);
         this.sync_existing_elicitation_states(window, cx);
+        this.rebuild_transcript(cx);
         let list_state_for_scroll = this.list_state.clone();
         let thread_view = cx.entity().downgrade();
 
@@ -7574,6 +7586,7 @@ impl ThreadView {
         list(
             self.list_state.clone(),
             cx.processor(move |this, index: usize, window, cx| {
+                this.prepare_edit_card(index, window, cx);
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
                     let rendered = this.render_entry(index, entries.len(), entry, window, cx);
@@ -7613,6 +7626,7 @@ impl ThreadView {
         let mut assistant_message_is_blank = false;
 
         let primary = match &entry {
+            _ if self.is_entry_folded(entry_ix, cx) => Empty.into_any_element(),
             AgentThreadEntry::UserMessage(message) => {
                 if message.content.source_blocks().is_empty() {
                     return Empty.into_any_element();
@@ -7627,159 +7641,7 @@ impl ThreadView {
                     return Empty.into_any_element();
                 };
 
-                let editing = self.editing_message == Some(entry_ix);
-                let editor_focus = editor.focus_handle(cx).is_focused(window);
-                let focus_border = cx.theme().colors().border_focused;
-                // Drop shadows render as a dark halo on transparent windows.
-                let opaque_window = cx.theme().window_background_appearance()
-                    == gpui::WindowBackgroundAppearance::Opaque;
-
-                let is_subagent = self.is_subagent();
-                let rewind_target = self.thread.read(cx).edit_target(entry_ix, cx);
-                let is_editable = rewind_target.is_some();
-                let agent_name = if is_subagent {
-                    "subagents".into()
-                } else {
-                    self.agent_id.clone()
-                };
-
-                v_flex()
-                    .id(("user_message", entry_ix))
-                    .map(|this| {
-                        if is_first_indented {
-                            this.pt_0p5()
-                        } else {
-                            this.pt_2()
-                        }
-                    })
-                    .pb_3()
-                    .px_2()
-                    .gap_1p5()
-                    .w_full()
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                div()
-                                    .py_3()
-                                    .px_2()
-                                    .rounded_md()
-                                    .bg(cx.theme().colors().editor_background)
-                                    .border_1()
-                                    .when(is_indented, |this| {
-                                        this.py_2().px_2().when(opaque_window, |this| {
-                                            this.shadow_sm()
-                                        })
-                                    })
-                                    .border_color(cx.theme().colors().border)
-                                    .map(|this| {
-                                        if !is_editable {
-                                            if is_subagent {
-                                                return this.border_dashed();
-                                            }
-                                            return this;
-                                        }
-                                        if editing && editor_focus {
-                                            return this.border_color(focus_border);
-                                        }
-                                        if editing && !editor_focus {
-                                            return this.border_dashed()
-                                        }
-                                        this.when(opaque_window, |this| this.shadow_md())
-                                            .hover(|s| {
-                                                s.border_color(focus_border.opacity(0.8))
-                                            })
-                                    })
-                                    .text_xs()
-                                    .child(editor.clone().into_any_element())
-                            )
-                            .when(editor_focus, |this| {
-                                let base_container = h_flex()
-                                    .absolute()
-                                    .top_neg_3p5()
-                                    .right_3()
-                                    .gap_1()
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(cx.theme().colors().border)
-                                    .bg(cx.theme().colors().editor_background)
-                                    .overflow_hidden();
-
-                                let is_loading_contents = self.is_loading_contents;
-                                if is_editable {
-                                    this.child(
-                                        base_container
-                                            .child(
-                                                IconButton::new("cancel", IconName::Close)
-                                                    .disabled(is_loading_contents)
-                                                    .icon_color(Color::Error)
-                                                    .icon_size(IconSize::XSmall)
-                                                    .on_click(cx.listener(Self::cancel_editing))
-                                            )
-                                            .child(
-                                                if is_loading_contents {
-                                                    div()
-                                                        .id("loading-edited-message-content")
-                                                        .tooltip(Tooltip::text("Loading Added Context…"))
-                                                        .child(loading_contents_spinner(IconSize::XSmall))
-                                                        .into_any_element()
-                                                } else {
-                                                    IconButton::new("regenerate", IconName::Return)
-                                                        .icon_color(Color::Muted)
-                                                        .icon_size(IconSize::XSmall)
-                                                        .tooltip(Tooltip::text(if matches!(rewind_target, Some(RewindTarget::Cursor(_))) {
-                                                            "Editing removes later messages. File changes are kept."
-                                                        } else {
-                                                            "Editing will restart the thread from this point."
-                                                        }))
-                                                        .on_click(cx.listener({
-                                                            let editor = editor.clone();
-                                                            move |this, _, window, cx| {
-                                                                this.regenerate(
-                                                                    entry_ix, editor.clone(), window, cx,
-                                                                );
-                                                            }
-                                                        })).into_any_element()
-                                                }
-                                            )
-                                    )
-                                } else {
-                                    this.child(
-                                        base_container
-                                            .border_dashed()
-                                            .child(IconButton::new("non_editable", IconName::PencilUnavailable)
-                                                .icon_size(IconSize::Small)
-                                                .icon_color(Color::Muted)
-                                                .style(ButtonStyle::Transparent)
-                                                .tooltip(Tooltip::element({
-                                                    let source_is_representable = message.can_edit_content();
-                                                    let agent_name = agent_name.clone();
-                                                    move |_, _| {
-                                                        v_flex()
-                                                            .gap_1()
-                                                            .child(Label::new("Unavailable Editing"))
-                                                            .child(
-                                                                div().max_w_64().child(
-                                                                    Label::new(if source_is_representable {
-                                                                        format!(
-                                                                            "This message cannot be edited in {}.",
-                                                                            agent_name
-                                                                        )
-                                                                    } else {
-                                                                        "This message contains unsupported content and cannot be edited or resent.".to_string()
-                                                                    })
-                                                                    .size(LabelSize::Small)
-                                                                    .color(Color::Muted),
-                                                                ),
-                                                            )
-                                                            .into_any_element()
-                                                    }
-                                                }))),
-                                    )
-                                }
-                            }),
-                    )
-                    .into_any()
+                self.render_user_message(entry_ix, message, editor, window, cx)
             }
             AgentThreadEntry::AssistantMessage(AssistantMessage {
                 chunks,
@@ -7934,6 +7796,8 @@ impl ThreadView {
                 }
             }
         };
+
+        let primary = self.with_group_line(entry_ix, primary, cx);
 
         let is_subagent_output = self.is_subagent()
             && matches!(entry, AgentThreadEntry::AssistantMessage(msg) if msg.is_subagent_output);
@@ -8512,6 +8376,7 @@ impl ThreadView {
     }
 
     pub(crate) fn scroll_to_entry(&mut self, entry_ix: usize, cx: &mut Context<Self>) {
+        let entry_ix = self.visible_entry_for(entry_ix, cx);
         self.list_state.scroll_to(ListOffset {
             item_ix: entry_ix,
             offset_in_item: px(0.),
@@ -8697,6 +8562,7 @@ impl ThreadView {
                     let view = view.clone();
                     cx.defer(move |cx| {
                         view.update(cx, |this, cx| {
+                            this.reveal_search_result(entry_ix, cx);
                             this.list_state.scroll_to(gpui::ListOffset {
                                 item_ix: entry_ix,
                                 offset_in_item: gpui::px(0.),
@@ -9924,6 +9790,19 @@ impl ThreadView {
         let needs_confirmation =
             matches!(tool_call.status(), ToolCallStatus::WaitingForConfirmation)
                 || generic_permissions.is_some();
+        if layout == ToolCallLayout::Standalone
+            && !needs_confirmation
+            && Self::has_compact_edit_card(tool_call)
+        {
+            return self.render_edit_card(
+                active_session_id,
+                entry_ix,
+                tool_call,
+                focus_handle,
+                window,
+                cx,
+            );
+        }
         let is_terminal_tool = matches!(tool_call.kind(), acp_v2::ToolKind::Execute);
 
         let is_edit = matches!(tool_call.kind(), acp_v2::ToolKind::Edit)

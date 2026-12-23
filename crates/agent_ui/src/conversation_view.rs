@@ -11037,6 +11037,88 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_finished_work_folds_and_edits_stay_visible(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.remove_global::<super::thread_view::transcript::ShowEveryEntry>();
+        });
+        let (conversation_view, cx) =
+            setup_full_size_conversation_and_send(StubAgentConnection::new(), "Fix it", cx).await;
+        let thread_view = active_thread(&conversation_view, cx);
+        let thread = thread_view.read_with(cx, |view, _| view.thread.clone());
+        for update in [
+            json!({
+                "toolCallId": "read", "title": "Read papaya.rs", "kind": "read",
+                "status": "completed"
+            }),
+            json!({
+                "toolCallId": "search", "title": "Search fruit", "kind": "search",
+                "status": "completed"
+            }),
+            json!({
+                "toolCallId": "edit", "title": "Edit file", "kind": "edit",
+                "status": "completed",
+                "content": [{
+                    "type": "diff",
+                    "changes": [{"operation": "modify", "path": "/tmp/fruit"}],
+                    "patch": {
+                        "format": "git_patch",
+                        "text": "diff --git /tmp/fruit /tmp/fruit\n--- /tmp/fruit\n+++ /tmp/fruit\n@@ -1 +1 @@\n-old\n+new\n"
+                    }
+                }]
+            }),
+        ] {
+            let update: acp_v2::ToolCallUpdate =
+                serde_json::from_value(update).expect("tool call should deserialize");
+            thread
+                .update(cx, |thread, cx| thread.upsert_wire_tool_call(update, cx))
+                .expect("tool call should apply");
+        }
+        cx.run_until_parked();
+
+        let group = cx.debug_bounds("entry-group-1").expect("folded work");
+        assert!(cx.debug_bounds("tool-call-read-standalone").is_none());
+        assert!(cx.debug_bounds("tool-call-search-standalone").is_none());
+        assert!(cx.debug_bounds("edit-card-header-3").is_some());
+        thread_view.read_with(cx, |view, cx| {
+            assert!(
+                view.entry_view_state
+                    .read(cx)
+                    .is_tool_call_expanded(&acp_v2::ToolCallId::new("edit")),
+                "a small edit shows its changes"
+            );
+        });
+
+        cx.simulate_click(group.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-call-read-standalone").is_some());
+        assert!(cx.debug_bounds("tool-call-search-standalone").is_some());
+
+        let group = cx.debug_bounds("entry-group-1").expect("opened work");
+        cx.simulate_click(group.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-call-read-standalone").is_none());
+
+        thread_view.update_in(cx, |view, window, cx| {
+            view.toggle_search(&crate::ToggleSearch, window, cx);
+        });
+        let search_bar = thread_view
+            .read_with(cx, |view, _| view.thread_search_bar.clone())
+            .expect("search should be open");
+        search_bar.update_in(cx, |bar, window, cx| {
+            bar.query_editor.update(cx, |editor, cx| {
+                editor.set_text("papaya", window, cx);
+            });
+            bar.update_matches(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("tool-call-read-standalone").is_some(),
+            "a search match opens the group it is in"
+        );
+    }
+
+    #[gpui::test]
     async fn test_selection_query_after_streaming_hides_clicked_syntax(cx: &mut TestAppContext) {
         use gpui::Focusable as _;
 
@@ -12506,6 +12588,8 @@ pub(crate) mod tests {
             // Use an isolated DB so parallel tests can't overwrite each
             // other's global keys (e.g. the last-created entry kind).
             cx.set_global(db::AppDatabase::test_new());
+            // Most tests look at how one entry is drawn, without a group around it.
+            cx.set_global(super::thread_view::transcript::ShowEveryEntry);
             ThreadMetadataStore::init_global(cx);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);

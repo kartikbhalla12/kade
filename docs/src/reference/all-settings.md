@@ -7104,7 +7104,7 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `commit_message_include_project_rules` | `true`                                          | Include project instruction files when generating Git commit messages.                                            |
 | `notify_when_agent_waiting`            | `"primary_screen"`                              | Notification display: `"primary_screen"`, `"all_screens"`, or `"never"`.                                          |
 | `play_sound_when_agent_done`           | `"never"`                                       | Completion and input-required sounds: `"never"`, `"when_hidden"`, or `"always"`.                                  |
-| `expand_edit_card`                     | `true`                                          | Expand new edit cards to show diffs.                                                                              |
+| `expand_edit_card`                     | `false`                                         | Expand new edit cards to show diffs. Small edits always show their changes.                                       |
 | `expand_terminal_card`                 | `true`                                          | Expand new terminal cards to show output.                                                                         |
 | `terminal_init_command`                | `""`                                            | Command run when creating or recreating a Terminal Thread shell, or an empty string to disable.                   |
 | `terminal_output_limit_bytes`          | `16384`                                         | Maximum bytes of terminal tool command output sent to the agent; `head_lines` or `tail_lines` bypasses the limit. |

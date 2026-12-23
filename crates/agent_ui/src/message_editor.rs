@@ -158,6 +158,7 @@ pub struct MessageEditor {
     session_capabilities: SharedSessionCapabilities,
     completion_provider: Rc<PromptCompletionProvider>,
     agent_id: AgentId,
+    has_transparent_background: bool,
     _subscriptions: Vec<Subscription>,
     _parse_slash_command_task: Task<()>,
 }
@@ -701,6 +702,7 @@ impl MessageEditor {
             session_capabilities,
             completion_provider,
             agent_id,
+            has_transparent_background: false,
             _subscriptions: subscriptions,
             _parse_slash_command_task: Task::ready(()),
         }
@@ -1874,6 +1876,11 @@ impl MessageEditor {
             .detach_and_log_err(cx);
     }
 
+    /// Lets the element that contains the editor choose the color behind the text.
+    pub(crate) fn set_transparent_background(&mut self) {
+        self.has_transparent_background = true;
+    }
+
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         self.editor.update(cx, |message_editor, cx| {
             message_editor.set_read_only(read_only);
@@ -2271,7 +2278,11 @@ impl Render for MessageEditor {
                 EditorElement::new(
                     &self.editor,
                     EditorStyle {
-                        background: cx.theme().colors().editor_background,
+                        background: if self.has_transparent_background {
+                            cx.theme().system().transparent
+                        } else {
+                            cx.theme().colors().editor_background
+                        },
                         local_player: cx.theme().players().local(),
                         text: text_style,
                         syntax: cx.theme().syntax().clone(),

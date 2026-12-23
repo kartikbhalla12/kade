@@ -1387,9 +1387,10 @@
     // Default: true
     "prevent_idle_sleep": true,
     // Whether to have edit cards in the agent panel expanded, showing a preview of the full diff.
+    // Small edits always show their changes.
     //
-    // Default: true
-    "expand_edit_card": true,
+    // Default: false
+    "expand_edit_card": false,
     // Whether to have terminal cards in the agent panel expanded, showing the whole command output.
     //
     // Default: true
