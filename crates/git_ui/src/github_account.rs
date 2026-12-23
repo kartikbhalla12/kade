@@ -1,8 +1,10 @@
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use collections::BTreeMap;
+use futures::AsyncReadExt as _;
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, Render, SharedString, Subscription, Task, WeakEntity,
-    Window,
+    Anchor, AnyElement, App, Context, Entity, ImageSource, Render, SharedString, Subscription,
+    Task, WeakEntity, Window,
+    http_client::{AsyncBody, HttpClient},
 };
 use project::git_store::{GitStore, GitStoreEvent};
 use serde::Deserialize;
@@ -10,6 +12,7 @@ use settings::Settings as _;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use ui::{Avatar, ContextMenu, PopoverMenu, Tooltip, prelude::*};
 use util::{ResultExt as _, command::new_command};
@@ -18,6 +21,7 @@ use workspace::{HideStatusItem, StatusBarSettings, StatusItemView, Workspace, it
 const GITHUB_HOST: &str = "github.com";
 const USERNAME_KEY: &str = "credential.https://github.com.username";
 const HELPER_KEY: &str = "credential.https://github.com.helper";
+const AVATAR_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The accounts that the GitHub CLI is signed in to.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,6 +106,7 @@ pub struct GitHubAccountButton {
     account: Option<Account>,
     refresh_task: Task<()>,
     switch_task: Task<()>,
+    avatar_task: Task<()>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -130,6 +135,7 @@ impl GitHubAccountButton {
             account: None,
             refresh_task: Task::ready(()),
             switch_task: Task::ready(()),
+            avatar_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -184,12 +190,23 @@ impl GitHubAccountButton {
         self.refresh_task = cx.spawn(async move |this, cx| {
             let account = account.await;
             this.update(cx, |this, cx| {
+                this.cache_avatars(account.cli.all.clone(), cx);
                 if this.account.as_ref() != Some(&account) {
                     this.account = Some(account);
                     cx.notify();
                 }
             })
             .ok();
+        });
+    }
+
+    /// Keeps the photos on disk, so that the menu doesn't wait for GitHub to show them.
+    fn cache_avatars(&mut self, logins: Vec<SharedString>, cx: &mut Context<Self>) {
+        let http_client = cx.http_client();
+        self.avatar_task = cx.background_spawn(async move {
+            for login in logins {
+                cache_avatar(&login, &http_client).await.log_err();
+            }
         });
     }
 
@@ -249,11 +266,18 @@ impl GitHubAccountButton {
                     .is_some_and(|cli| cli.eq_ignore_ascii_case(login));
                 let can_switch = account.can_switch();
                 let row_login = login.clone();
+                let avatar = avatar_source(login);
                 let login = login.clone();
                 let this = this.clone();
                 menu = menu.custom_entry(
                     move |_, _| {
-                        render_account_row(&row_login, is_current, is_cli_account, can_switch)
+                        render_account_row(
+                            &row_login,
+                            avatar.clone(),
+                            is_current,
+                            is_cli_account,
+                            can_switch,
+                        )
                     },
                     move |_, cx| {
                         if can_switch && !is_current {
@@ -270,6 +294,7 @@ impl GitHubAccountButton {
 
 fn render_account_row(
     login: &SharedString,
+    avatar: ImageSource,
     is_current: bool,
     is_cli_account: bool,
     can_switch: bool,
@@ -286,7 +311,7 @@ fn render_account_row(
         .min_w(rems(16.))
         .py_1()
         .gap_2()
-        .child(Avatar::new(avatar_url(login)).size(rems(1.75)))
+        .child(Avatar::new(avatar).size(rems(1.75)))
         .child(
             v_flex()
                 .flex_1()
@@ -312,6 +337,58 @@ fn render_account_row(
 /// sharp on a retina display.
 fn avatar_url(login: &str) -> SharedString {
     format!("https://{GITHUB_HOST}/{login}.png?size=64").into()
+}
+
+/// `None` for names that GitHub doesn't allow, which could point outside of the folder.
+fn avatar_path(login: &str) -> Option<PathBuf> {
+    let is_valid = !login.is_empty()
+        && login
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
+    is_valid.then(|| {
+        paths::data_dir()
+            .join("github_avatars")
+            .join(login.to_ascii_lowercase())
+    })
+}
+
+fn avatar_source(login: &str) -> ImageSource {
+    match avatar_path(login).filter(|path| path.exists()) {
+        Some(path) => path.into(),
+        None => avatar_url(login).into(),
+    }
+}
+
+async fn cache_avatar(login: &str, http_client: &Arc<dyn HttpClient>) -> Result<()> {
+    let Some(path) = avatar_path(login) else {
+        return Ok(());
+    };
+    let is_fresh = std::fs::metadata(&path)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age < AVATAR_MAX_AGE));
+    if is_fresh {
+        return Ok(());
+    }
+
+    let mut response = http_client
+        .get(&avatar_url(login), AsyncBody::default(), true)
+        .await?;
+    ensure!(
+        response.status().is_success(),
+        "GitHub returned {} for the photo of {login}",
+        response.status()
+    );
+    let mut photo = Vec::new();
+    response.body_mut().read_to_end(&mut photo).await?;
+    ensure!(!photo.is_empty(), "GitHub returned no photo for {login}");
+
+    let folder = path.parent().context("the photo has no folder")?;
+    std::fs::create_dir_all(folder)?;
+    // Renamed into place, so that another window never reads half a photo.
+    let partial = folder.join(format!("{login}.{:x}.partial", rand::random::<u64>()));
+    std::fs::write(&partial, photo)?;
+    std::fs::rename(&partial, &path)?;
+    Ok(())
 }
 
 impl Render for GitHubAccountButton {
@@ -561,6 +638,15 @@ mod tests {
                 all: vec!["personal".into(), "work".into()],
                 follows_repository: false,
             },
+        }
+    }
+
+    #[test]
+    fn test_avatar_path_stays_in_its_folder() {
+        let path = avatar_path("Some-User_1").expect("valid login");
+        assert!(path.ends_with("github_avatars/some-user_1"));
+        for login in ["", "..", "../settings", "a/b", "a.b"] {
+            assert_eq!(avatar_path(login), None);
         }
     }
 

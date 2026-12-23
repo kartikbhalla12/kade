@@ -352,6 +352,7 @@ impl EntryViewState {
                             window,
                             cx,
                         );
+                        editor.set_transparent_background();
                         if !is_editable {
                             editor.set_read_only(true, cx);
                         }

@@ -107,9 +107,15 @@ const TOKEN_THRESHOLD: u64 = 250;
 
 pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis(250);
 
+mod agent_update;
+mod attach_files;
+mod context_chips;
 pub(crate) mod elicitation;
 mod message_queue;
+mod stop_confirmation;
 mod subagent_card;
+mod subagent_side_view;
+mod subagent_strip;
 mod thread_search_bar;
 mod thread_view;
 pub use message_queue::*;
@@ -524,7 +530,8 @@ impl Conversation {
         self.threads.get(session_id)
     }
 
-    pub fn subagents_awaiting_permission(&self, cx: &App) -> Vec<(acp_v2::SessionId, usize)> {
+    #[cfg(test)]
+    fn subagents_awaiting_permission(&self, cx: &App) -> Vec<(acp_v2::SessionId, usize)> {
         self.permission_requests
             .iter()
             .filter_map(|(session_id, _)| {
@@ -554,7 +561,8 @@ impl Conversation {
         )
     }
 
-    pub fn pending_tool_call_count_for_session(
+    #[cfg(test)]
+    fn pending_tool_call_count_for_session(
         &self,
         session_id: &acp_v2::SessionId,
         cx: &App,
@@ -838,6 +846,9 @@ pub struct ConversationView {
     recovery: Option<ThreadRecovery>,
     saved_submissions: Vec<SavedSubmission>,
     pending_selections: Vec<AgentContextSelection>,
+    /// Kept here because reconnecting rebuilds the [`ThreadView`], and a selection
+    /// that was already sent or dismissed must not come back then.
+    context_chips: Entity<context_chips::ContextChips>,
     focus_handle: FocusHandle,
     notification_tag: Option<NotificationTag>,
     notification_for_action: bool,
@@ -852,6 +863,7 @@ pub struct ConversationView {
     /// Shared with the child [`ThreadView`] when one is constructed.
     pub(crate) code_span_resolver: AgentCodeSpanResolver,
     request_elicitation_form_states: HashMap<ElicitationEntryId, ElicitationFormState>,
+    subagent_layout: subagent_side_view::SubagentLayout,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -861,7 +873,18 @@ impl ConversationView {
         self.agent_server_store
             .read(cx)
             .agent_display_name(&id)
-            .or_else(|| connection.agent_display_name().map(SharedString::from))
+            .or_else(|| {
+                connection
+                    .agent_display_name()
+                    .map(|name| SharedString::from(name.to_string()))
+            })
+            .map(|name| {
+                if name == "Claude Agent" {
+                    "Claude".into()
+                } else {
+                    name
+                }
+            })
             .unwrap_or(id.0)
     }
 
@@ -968,8 +991,15 @@ impl ConversationView {
             return;
         };
 
-        connected.navigate_to_thread(session_id);
-        if let Some(view) = self.active_thread() {
+        if connected.threads.contains_key(&session_id) {
+            connected.navigate_to_thread(session_id);
+            self.forget_subagent_beside();
+            self.arrange_subagent();
+        }
+        let opened_view = self
+            .subagent_beside_view()
+            .or_else(|| self.active_thread().cloned());
+        if let Some(view) = opened_view {
             view.read(cx).activation_focus_handle(cx).focus(window, cx);
         }
         cx.emit(AcpServerViewEvent::ActiveThreadChanged);
@@ -1162,6 +1192,7 @@ impl ConversationView {
         .detach();
 
         let thread_id = thread_id.unwrap_or_else(ThreadId::new);
+        let context_chips = cx.new(|cx| context_chips::ContextChips::new(workspace.clone(), cx));
 
         Self {
             agent: agent.clone(),
@@ -1193,6 +1224,7 @@ impl ConversationView {
             recovery: None,
             saved_submissions: Vec::new(),
             pending_selections: Vec::new(),
+            context_chips,
             notification_tag: None,
             notification_for_action: false,
             notification_subscriptions: Vec::new(),
@@ -1202,6 +1234,7 @@ impl ConversationView {
             draft_prompt_persist_task: None,
             code_span_resolver,
             request_elicitation_form_states: HashMap::default(),
+            subagent_layout: Default::default(),
             _subscriptions: subscriptions,
             focus_handle: cx.focus_handle(),
         }
@@ -1232,6 +1265,7 @@ impl ConversationView {
         }
 
         self.server_state = state;
+        self.forget_subagent_beside();
         cx.emit(StateChange);
         cx.emit(AcpServerViewEvent::ActiveThreadChanged);
         if matches!(&self.server_state, ServerState::Connected(_)) {
@@ -1330,6 +1364,23 @@ impl ConversationView {
                 (session_id, work_dirs, title)
             });
 
+        self.restart_session(
+            resume_session_id.map(ExistingSession::ById),
+            work_dirs,
+            title,
+            window,
+            cx,
+        );
+    }
+
+    fn restart_session(
+        &mut self,
+        existing_session: Option<ExistingSession>,
+        work_dirs: Option<PathList>,
+        title: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_resolved_request_elicitations(cx);
         self.loading_status = None;
 
@@ -1337,7 +1388,7 @@ impl ConversationView {
             self.agent.clone(),
             self.connection_store.clone(),
             self.connection_key.clone(),
-            resume_session_id.map(ExistingSession::ById),
+            existing_session,
             work_dirs,
             title,
             self.project.clone(),
@@ -1845,8 +1896,9 @@ impl ConversationView {
                 })
             });
 
+        let is_subagent = thread.read(cx).parent_session_id().is_some();
         let weak = cx.weak_entity();
-        cx.new(|cx| {
+        let thread_view = cx.new(|cx| {
             ThreadView::new(
                 self.thread_id,
                 thread,
@@ -1873,7 +1925,13 @@ impl ConversationView {
                 window,
                 cx,
             )
-        })
+        });
+        if !is_subagent {
+            thread_view.update(cx, |thread_view, cx| {
+                thread_view.set_context_chips(self.context_chips.clone(), cx);
+            });
+        }
+        thread_view
     }
 
     fn handle_auth_required(
@@ -2043,6 +2101,31 @@ impl ConversationView {
         matches!(self.server_state, ServerState::Loading { .. })
     }
 
+    pub fn has_load_error(&self) -> bool {
+        matches!(self.server_state, ServerState::LoadError { .. })
+    }
+
+    /// The sessions loaded in this view: the root thread's and its sub-agents'.
+    pub fn loaded_session_ids(&self) -> impl Iterator<Item = &acp_v2::SessionId> {
+        self.as_connected()
+            .into_iter()
+            .flat_map(|connected| connected.threads.keys())
+    }
+
+    pub fn running_subagent_count(&self, cx: &App) -> usize {
+        self.as_connected().map_or(0, |connected| {
+            connected
+                .threads
+                .values()
+                .filter(|view| {
+                    let thread = view.read(cx).thread.read(cx);
+                    thread.parent_session_id().is_some()
+                        && thread.status() == ThreadStatus::Generating
+                })
+                .count()
+        })
+    }
+
     fn send_queued_after_confirmed_idle(
         &mut self,
         window: &mut Window,
@@ -2130,6 +2213,7 @@ impl ConversationView {
                         active.sync_elicitation_state_for_entry(index, window, cx);
                         active.sync_editor_mode(cx);
                         active.sync_generating_indicator(cx);
+                        active.clear_finished_subagents_after_message(index, cx);
                     });
                 }
             }
@@ -2427,21 +2511,12 @@ impl ConversationView {
                         })
                         .unwrap_or_default();
 
-                    let agent_display_name =
-                        self.agent_display_name(thread.read(cx).connection().as_ref(), cx);
-
                     thread_view.update(cx, |thread_view, cx| {
-                        let has_slash_completions = {
-                            let mut session_capabilities = thread_view.session_capabilities.write();
-                            session_capabilities.set_available_commands(available_commands.clone());
-                            session_capabilities.set_available_skills(available_skills);
-                            session_capabilities.has_slash_completions()
-                        };
-                        let new_placeholder =
-                            placeholder_text(agent_display_name.as_ref(), has_slash_completions);
-                        thread_view.message_editor.update(cx, |editor, cx| {
-                            editor.set_placeholder_text(&new_placeholder, window, cx);
-                        });
+                        let mut session_capabilities = thread_view.session_capabilities.write();
+                        session_capabilities.set_available_commands(available_commands.clone());
+                        session_capabilities.set_available_skills(available_skills);
+                        drop(session_capabilities);
+                        cx.notify();
                     });
                 }
             }
@@ -2687,6 +2762,10 @@ impl ConversationView {
             .collect::<Vec<_>>();
         for subagent in subagents {
             self.add_subagent_thread_view(subagent, window, cx);
+        }
+        // Subagents that came with a restored chat finished their work in earlier turns.
+        if let Some(parent_view) = self.thread_view(parent_session_id) {
+            parent_view.update(cx, |view, cx| view.clear_finished_subagents(cx));
         }
         let referenced_subagent_ids =
             subagent_sessions_referenced_by_tool_calls(parent_thread.read(cx))
@@ -3802,10 +3881,13 @@ impl ConversationView {
     }
 
     fn agent_ui_font_size_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry_view_state) = self
+        for view in self
             .active_thread()
-            .map(|active| active.read(cx).entry_view_state.clone())
+            .cloned()
+            .into_iter()
+            .chain(self.subagent_beside_view())
         {
+            let entry_view_state = view.read(cx).entry_view_state.clone();
             entry_view_state.update(cx, |entry_view_state, cx| {
                 entry_view_state.agent_ui_font_size_changed(cx);
             });
@@ -3991,25 +4073,19 @@ fn native_available_skills(
         .collect()
 }
 
-fn placeholder_text(agent_name: &str, has_commands: bool) -> String {
+fn placeholder_text(agent_name: &str) -> String {
     if agent_name == agent::ZED_AGENT_ID.as_ref() {
-        format!(
-            "Message the {}, @ to include context, / for commands",
-            agent_name
-        )
-    } else if has_commands {
-        format!(
-            "Message {} — @ to include context, / for commands",
-            agent_name
-        )
+        format!("Message the {agent_name}…")
     } else {
-        format!("Message {} — @ to include context", agent_name)
+        format!("Message {agent_name}…")
     }
 }
 
 impl Focusable for ConversationView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.active_thread() {
+            // Only this view's own handle contains both the chat and the subagent.
+            Some(_) if self.subagent_beside().is_some() => self.focus_handle.clone(),
             Some(thread) => thread.read(cx).focus_handle(cx),
             None => self.focus_handle.clone(),
         }
@@ -4108,7 +4184,7 @@ impl Render for ConversationView {
                 .into_any_element(),
             ServerState::Connected(connected) => {
                 if let Some(view) = connected.active_view() {
-                    view.clone().into_any_element()
+                    self.render_chat_and_subagent(view, cx)
                 } else {
                     debug_panic!("This state should never be reached");
                     div().into_any_element()
@@ -4120,6 +4196,7 @@ impl Render for ConversationView {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().panel_background)
+            .child(self.measure_panel_width(cx))
             .child(v_flex().flex_1().min_h_0().child(content))
             .when(self.has_saved_input(), |this| {
                 let unconfirmed = self.saved_submissions.iter()
@@ -7083,7 +7160,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn test_hidden_command_marker_keeps_empty_editor_mode(cx: &mut TestAppContext) {
+    async fn test_message_box_starts_small_and_can_grow(cx: &mut TestAppContext) {
         init_test(cx);
         let connection = StubAgentConnection::new().with_receipt_submissions(true);
         let (conversation_view, cx) =
@@ -7100,9 +7177,11 @@ pub(crate) mod tests {
         thread_view.read_with(cx, |view, cx| {
             assert_eq!(view.thread.read(cx).entries().len(), 1);
             assert!(view.thread.read(cx).edit_target(0, cx).is_none());
+            assert!(!view.has_visible_conversation(cx));
             assert!(matches!(
                 view.message_editor.read(cx).editor().read(cx).mode(),
-                editor::EditorMode::Full { .. }
+                editor::EditorMode::AutoHeight { min_lines: 1, max_lines: Some(max_lines) }
+                    if *max_lines >= 10
             ));
         });
         thread.update(cx, |thread, cx| {
@@ -7116,9 +7195,11 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         thread_view.read_with(cx, |view, cx| {
+            assert!(view.has_visible_conversation(cx));
             assert!(matches!(
                 view.message_editor.read(cx).editor().read(cx).mode(),
-                editor::EditorMode::AutoHeight { .. }
+                editor::EditorMode::AutoHeight { min_lines: 1, max_lines: Some(max_lines) }
+                    if *max_lines >= 10
             ));
         });
     }
@@ -8321,6 +8402,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root_thread =
             active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
         let root_session_id = root_thread.read_with(cx, |thread, _| thread.session_id().clone());
@@ -8761,10 +8844,7 @@ pub(crate) mod tests {
             assert_eq!(available_commands[0].description(), "Get help");
         });
 
-        assert_eq!(
-            placeholder,
-            Some("Message Test — @ to include context, / for commands".to_string())
-        );
+        assert_eq!(placeholder, Some("Message Test…".to_string()));
 
         message_editor.update_in(cx, |editor, window, cx| {
             editor.set_text("/help", window, cx);
@@ -10952,6 +11032,169 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_finished_work_folds_and_edits_stay_visible(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.remove_global::<super::thread_view::transcript::ShowEveryEntry>();
+        });
+        let connection = StubAgentConnection::new();
+        // Without a reply, the turn would never end.
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentThoughtChunk(
+            acp_v1::ContentChunk::new("Looking".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_full_size_conversation_and_send(connection, "Fix it", cx).await;
+        let thread_view = active_thread(&conversation_view, cx);
+        let thread = thread_view.read_with(cx, |view, _| view.thread.clone());
+        for update in [
+            json!({
+                "toolCallId": "read", "title": "Read papaya.rs", "kind": "read",
+                "status": "completed"
+            }),
+            json!({
+                "toolCallId": "search", "title": "Search fruit", "kind": "search",
+                "status": "completed"
+            }),
+            json!({
+                "toolCallId": "edit", "title": "Edit file", "kind": "edit",
+                "status": "completed",
+                "content": [{
+                    "type": "diff",
+                    "changes": [{"operation": "modify", "path": "/tmp/fruit"}],
+                    "patch": {
+                        "format": "git_patch",
+                        "text": "diff --git /tmp/fruit /tmp/fruit\n--- /tmp/fruit\n+++ /tmp/fruit\n@@ -1 +1 @@\n-old\n+new\n"
+                    }
+                }]
+            }),
+        ] {
+            let update: acp_v2::ToolCallUpdate =
+                serde_json::from_value(update).expect("tool call should deserialize");
+            thread
+                .update(cx, |thread, cx| thread.upsert_wire_tool_call(update, cx))
+                .expect("tool call should apply");
+        }
+        cx.run_until_parked();
+
+        let group = cx.debug_bounds("entry-group-1").expect("folded work");
+        assert!(cx.debug_bounds("tool-call-read-standalone").is_none());
+        assert!(cx.debug_bounds("tool-call-search-standalone").is_none());
+        assert!(cx.debug_bounds("edit-card-header-4").is_some());
+        thread_view.read_with(cx, |view, cx| {
+            assert!(
+                view.entry_view_state
+                    .read(cx)
+                    .is_tool_call_expanded(&acp_v2::ToolCallId::new("edit")),
+                "a small edit shows its changes"
+            );
+        });
+
+        cx.simulate_click(group.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-call-read-standalone").is_some());
+        assert!(cx.debug_bounds("tool-call-search-standalone").is_some());
+
+        let group = cx.debug_bounds("entry-group-1").expect("opened work");
+        cx.simulate_click(group.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-call-read-standalone").is_none());
+
+        thread_view.update_in(cx, |view, window, cx| {
+            view.toggle_search(&crate::ToggleSearch, window, cx);
+        });
+        let search_bar = thread_view
+            .read_with(cx, |view, _| view.thread_search_bar.clone())
+            .expect("search should be open");
+        search_bar.update_in(cx, |bar, window, cx| {
+            bar.query_editor.update(cx, |editor, cx| {
+                editor.set_text("papaya", window, cx);
+            });
+            bar.update_matches(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("tool-call-read-standalone").is_some(),
+            "a search match opens the group it is in"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_failed_commands_fold_and_other_failed_tools_stay_visible(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.remove_global::<super::thread_view::transcript::ShowEveryEntry>();
+        });
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Checking".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_full_size_conversation_and_send(connection, "Check it", cx).await;
+        let thread =
+            active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
+        for (id, kind) in [
+            ("command", acp_v2::ToolKind::Execute),
+            ("fetch", acp_v2::ToolKind::Fetch),
+        ] {
+            thread
+                .update(cx, |thread, cx| {
+                    thread.upsert_wire_tool_call(
+                        acp_v2::ToolCallUpdate::new(id)
+                            .title(id)
+                            .kind(kind)
+                            .status(acp_v2::ToolCallStatus::Failed),
+                        cx,
+                    )
+                })
+                .expect("tool call should apply");
+        }
+        cx.run_until_parked();
+
+        let group = cx.debug_bounds("entry-group-2").expect("folded command");
+        assert!(cx.debug_bounds("tool-call-command-standalone").is_none());
+        assert!(cx.debug_bounds("tool-call-fetch-standalone").is_some());
+
+        cx.simulate_click(group.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-call-command-standalone").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_short_user_message_fits_on_one_line(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Done".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_full_size_conversation_and_send(connection, "let's deploy this on app4", cx)
+                .await;
+
+        let bubble = cx.debug_bounds("user-message-bubble-0").expect("bubble");
+        let editor = cx.debug_bounds("user-message-editor-0").expect("editor");
+        assert!(
+            bubble.right() - editor.right() < editor.left() - bubble.left(),
+            "the editor's free space overlaps the padding"
+        );
+        let message_editor = active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            view.entry_view_state
+                .read(cx)
+                .entry(0)
+                .and_then(|entry| entry.message_editor())
+                .cloned()
+                .expect("message editor")
+        });
+        let rows = message_editor.update_in(cx, |message_editor, window, cx| {
+            message_editor.editor().update(cx, |editor, cx| {
+                editor.snapshot(window, cx).max_point().row().0 + 1
+            })
+        });
+        assert_eq!(rows, 1);
+    }
+
+    #[gpui::test]
     async fn test_selection_query_after_streaming_hides_clicked_syntax(cx: &mut TestAppContext) {
         use gpui::Focusable as _;
 
@@ -12421,6 +12664,8 @@ pub(crate) mod tests {
             // Use an isolated DB so parallel tests can't overwrite each
             // other's global keys (e.g. the last-created entry kind).
             cx.set_global(db::AppDatabase::test_new());
+            // Most tests look at how one entry is drawn, without a group around it.
+            cx.set_global(super::thread_view::transcript::ShowEveryEntry);
             ThreadMetadataStore::init_global(cx);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
@@ -17173,51 +17418,172 @@ pub(crate) mod tests {
         )
     }
 
-    #[gpui::test]
-    async fn test_escape_cancels_generation_from_conversation_focus(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let (setup, cx) = setup_generating_thread(cx).await;
-
-        let focus_handle = setup
-            .conversation_view
-            .read_with(cx, |view, cx| view.focus_handle(cx));
-        cx.update(|window, cx| {
-            window.focus(&focus_handle, cx);
-        });
-
-        setup.conversation_view.update_in(cx, |_, window, cx| {
-            window.dispatch_action(menu::Cancel.boxed_clone(), cx);
-        });
-
+    fn press_escape(action: &dyn Action, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
         cx.run_until_parked();
+    }
 
-        setup.thread.read_with(cx, |thread, _cx| {
-            assert_eq!(thread.status(), ThreadStatus::Idle);
+    fn release_escape(cx: &mut VisualTestContext) {
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("escape").expect("valid keystroke"),
+        });
+    }
+
+    #[track_caller]
+    fn assert_stop_state(
+        setup: &GeneratingThreadSetup,
+        status: ThreadStatus,
+        awaiting_confirmation: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        let view = active_thread(&setup.conversation_view, cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.thread.read(cx).status(), status);
+            assert_eq!(
+                view.is_awaiting_stop_confirmation(cx),
+                awaiting_confirmation
+            );
         });
     }
 
     #[gpui::test]
-    async fn test_escape_cancels_generation_from_editor_focus(cx: &mut TestAppContext) {
+    async fn test_second_escape_stops_generation_from_conversation_focus(cx: &mut TestAppContext) {
         init_test(cx);
 
         let (setup, cx) = setup_generating_thread(cx).await;
-
-        let editor_focus_handle = setup
-            .message_editor
-            .read_with(cx, |editor, cx| editor.focus_handle(cx));
-        cx.update(|window, cx| {
-            window.focus(&editor_focus_handle, cx);
-        });
-
-        setup.message_editor.update_in(cx, |_, window, cx| {
-            window.dispatch_action(editor::actions::Cancel.boxed_clone(), cx);
-        });
-
+        let focus_handle = active_thread(&setup.conversation_view, cx)
+            .read_with(cx, |view, _| view.focus_handle.clone());
+        cx.update(|window, cx| window.focus(&focus_handle, cx));
         cx.run_until_parked();
 
-        setup.thread.read_with(cx, |thread, _cx| {
-            assert_eq!(thread.status(), ThreadStatus::Idle);
+        press_escape(&menu::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+
+        release_escape(cx);
+        press_escape(&menu::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Idle, false, cx);
+    }
+
+    #[gpui::test]
+    async fn test_second_escape_stops_generation_from_editor_focus(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        cx.focus(&setup.message_editor);
+
+        press_escape(&editor::actions::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+
+        release_escape(cx);
+        press_escape(&editor::actions::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Idle, false, cx);
+    }
+
+    #[gpui::test]
+    async fn test_holding_escape_does_not_stop_generation(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        cx.focus(&setup.message_editor);
+
+        for _ in 0..5 {
+            press_escape(&editor::actions::Cancel, cx);
+        }
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+    }
+
+    #[gpui::test]
+    async fn test_stop_confirmation_expires(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        cx.focus(&setup.message_editor);
+
+        press_escape(&editor::actions::Cancel, cx);
+        release_escape(cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+
+        cx.executor()
+            .advance_clock(stop_confirmation::STOP_CONFIRMATION_TIMEOUT);
+        cx.run_until_parked();
+        assert_stop_state(&setup, ThreadStatus::Generating, false, cx);
+
+        press_escape(&editor::actions::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+    }
+
+    #[gpui::test]
+    async fn test_stop_confirmation_ends_with_the_task(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        cx.focus(&setup.message_editor);
+
+        press_escape(&editor::actions::Cancel, cx);
+        release_escape(cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+
+        setup
+            .thread
+            .update(cx, |thread, cx| thread.cancel(cx))
+            .await
+            .expect("the task should end");
+        cx.run_until_parked();
+        assert_stop_state(&setup, ThreadStatus::Idle, false, cx);
+    }
+
+    #[gpui::test]
+    async fn test_escape_closes_search_before_asking_to_stop(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        let view = active_thread(&setup.conversation_view, cx);
+        view.update_in(cx, |view, window, cx| {
+            view.toggle_search(&crate::ToggleSearch, window, cx);
+        });
+        cx.focus(&setup.message_editor);
+
+        press_escape(&editor::actions::Cancel, cx);
+        view.read_with(cx, |view, _| assert!(!view.thread_search_visible));
+        assert_stop_state(&setup, ThreadStatus::Generating, false, cx);
+    }
+
+    #[gpui::test]
+    async fn test_attach_files_outside_the_project(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        add_to_workspace(conversation_view.clone(), cx);
+        let view = active_thread(&conversation_view, cx);
+        let project = view
+            .read_with(cx, |view, _| view.project.upgrade())
+            .expect("project should be alive");
+        let fs = project.read_with(cx, |project, _| project.fs().as_fake());
+        fs.insert_tree(
+            util::path!("/outside"),
+            json!({ "notes.txt": "hello", "folder": { "inner.txt": "" } }),
+        )
+        .await;
+
+        view.update_in(cx, |view, window, cx| {
+            view.attach_files(&crate::AttachFiles, window, cx);
+        });
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && options.directories && options.multiple);
+            Some(vec![
+                PathBuf::from(util::path!("/outside/notes.txt")),
+                PathBuf::from(util::path!("/outside/folder")),
+            ])
+        });
+        cx.run_until_parked();
+
+        let text =
+            message_editor(&conversation_view, cx).read_with(cx, |editor, cx| editor.text(cx));
+        assert!(text.contains("notes.txt"), "missing the file: {text}");
+        assert!(text.contains("folder"), "missing the folder: {text}");
+        project.read_with(cx, |project, cx| {
+            assert_eq!(project.visible_worktrees(cx).count(), 0);
         });
     }
 
@@ -17552,6 +17918,105 @@ pub(crate) mod tests {
 
             assert_eq!(text, expected_txt);
         })
+    }
+
+    #[gpui::test]
+    async fn test_editor_selection_is_sent_once(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        fn send_and_count_selections(
+            text: &str,
+            connection: &StubAgentConnection,
+            thread_view: &Entity<ThreadView>,
+            cx: &mut VisualTestContext,
+        ) -> usize {
+            connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+                acp_v1::ContentChunk::new("Response".into()),
+            )]);
+            thread_view.update_in(cx, |view, window, cx| {
+                view.message_editor.update(cx, |editor, cx| {
+                    editor.set_text(text, window, cx);
+                });
+                view.send(window, cx);
+            });
+            cx.run_until_parked();
+            thread_view.read_with(cx, |view, cx| {
+                let thread = view.thread.read(cx);
+                let message = thread
+                    .entries()
+                    .iter()
+                    .rev()
+                    .find_map(|entry| entry.user_message())
+                    .expect("the message should have been sent");
+                message
+                    .content
+                    .source_blocks()
+                    .iter()
+                    .filter(|block| !matches!(block, acp_v2::ContentBlock::Text(_)))
+                    .count()
+            })
+        }
+
+        fn select(
+            editor: &Entity<Editor>,
+            range: std::ops::Range<usize>,
+            cx: &mut VisualTestContext,
+        ) {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([
+                        MultiBufferOffset(range.start)..MultiBufferOffset(range.end)
+                    ]);
+                });
+            });
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(context_chips::REFRESH_INTERVAL * 2);
+            cx.run_until_parked();
+        }
+
+        let connection = StubAgentConnection::new();
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        add_to_workspace(conversation_view.clone(), cx);
+        let thread_view = active_thread(&conversation_view, cx);
+
+        let (workspace, project) = conversation_view
+            .read_with(cx, |view, _| (view.workspace.clone(), view.project.clone()));
+        let buffer = project.update(cx, |project, cx| {
+            project.create_local_buffer("let a = 10 + 10;", None, false, cx)
+        });
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                let editor =
+                    cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
+                workspace.add_item_to_active_pane(
+                    Box::new(editor.clone()),
+                    None,
+                    false,
+                    window,
+                    cx,
+                );
+                editor
+            })
+            .expect("the workspace should be open");
+        cx.run_until_parked();
+
+        select(&editor, 8..15, cx);
+        assert_eq!(
+            send_and_count_selections("first", &connection, &thread_view, cx),
+            1
+        );
+        assert_eq!(
+            send_and_count_selections("second", &connection, &thread_view, cx),
+            0
+        );
+
+        select(&editor, 4..5, cx);
+        assert_eq!(
+            send_and_count_selections("third", &connection, &thread_view, cx),
+            1
+        );
     }
 
     #[gpui::test]
@@ -19657,6 +20122,9 @@ pub(crate) mod tests {
                 .handle_session_update(acp_v1::SessionUpdate::ToolCall(spawn), cx)
                 .expect("running subagent tool should be accepted");
         });
+        conversation_view.update(cx, |view, cx| {
+            view.expand_tool_call("spawn-child".into(), cx);
+        });
         cx.run_until_parked();
         cx.focus(&root_view);
         cx.dispatch_action(crate::SelectPermissionGranularity {
@@ -21292,6 +21760,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::default_response(), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root_view = active_thread(&conversation_view, cx);
         let (root, conversation) = root_view.read_with(cx, |view, _| {
             (view.thread.clone(), view.conversation.clone())
@@ -21324,17 +21794,28 @@ pub(crate) mod tests {
         let (child_id, child_response) =
             request_test_generic_permission(&child, child_request.clone(), cx);
         cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("generic-permission-source-generic-child")
-                .is_some()
-        );
         root.read_with(cx, |thread, _| assert!(thread.entries().is_empty()));
+        let child_selector: &'static str =
+            Box::leak(format!("generic-permission-cancel-{child_id:?}").into_boxed_str());
+        assert!(
+            cx.debug_bounds(child_selector).is_none(),
+            "the strip's row stands in for the subagent's own request"
+        );
+        let review = cx
+            .debug_bounds("subagent-strip-review-generic-child")
+            .expect("a waiting subagent can be reviewed without a spawning tool anchor");
+        cx.simulate_click(review.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(active_thread(&conversation_view, cx), child_view);
         click_generic_permission(child_id, Some("custom"), cx);
         let acp_v2::RequestPermissionOutcome::Selected(outcome) = child_response.await else {
-            panic!("root must render functional child controls without a spawning tool anchor");
+            panic!("the subagent's view must render functional controls");
         };
         assert_eq!(outcome.option_id, acp_v2::PermissionOptionId::new("custom"));
         assert!(root.read_with(cx, |thread, _| thread.permission_request(root_id).is_some()));
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.navigate_to_thread(root_session_id.clone(), window, cx);
+        });
 
         upsert_permission_test_tool(&root, "shared-permission-tool", cx);
         upsert_permission_test_tool(&child, "shared-permission-tool", cx);
@@ -21364,7 +21845,7 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("generic-permission-source-generic-child")
+            cx.debug_bounds("subagent-strip-review-generic-child")
                 .is_some()
         );
         conversation.read_with(cx, |conversation, cx| {
@@ -22498,6 +22979,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root =
             active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
         let root_session_id = root.read_with(cx, |thread, _| thread.session_id().clone());
@@ -22610,6 +23093,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root =
             active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
         let root_session_id = root.read_with(cx, |thread, _| thread.session_id().clone());
@@ -22856,6 +23341,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root =
             active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
         let root_session_id = root.read_with(cx, |thread, _| thread.session_id().clone());
@@ -22985,39 +23472,25 @@ pub(crate) mod tests {
             "the unlinked message is drawn as a row"
         );
 
-        let parent_view = active_thread(&conversation_view, cx);
         let child_view = conversation_view
             .read_with(cx, |view, _| view.thread_view(&child_session_id))
             .expect("subagent view");
         let child_scroll_top = |cx: &mut VisualTestContext| {
             child_view.read_with(cx, |view, _| view.list_state.logical_scroll_top())
         };
-        let open_fullscreen = |message_id: &str,
-                               selector: &'static str,
-                               cx: &mut VisualTestContext| {
+        let open_card = |selector: &'static str, cx: &mut VisualTestContext| {
             conversation_view.update_in(cx, |view, window, cx| {
                 view.navigate_to_thread(root_session_id.clone(), window, cx)
             });
-            parent_view.update(cx, |view, cx| {
-                view.entry_view_state.update(cx, |state, _| {
-                    if !state.is_session_message_card_expanded(&acp_v2::MessageId::new(message_id))
-                    {
-                        state.toggle_session_message_card_expansion(&acp_v2::MessageId::new(
-                            message_id,
-                        ));
-                    }
-                });
-                cx.notify();
-            });
             cx.run_until_parked();
-            let toggle = cx.debug_bounds(selector).expect("full screen button");
-            cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+            let card = cx.debug_bounds(selector).expect("subagent card");
+            cx.simulate_click(card.center(), gpui::Modifiers::default());
             cx.run_until_parked();
             assert_eq!(active_thread(&conversation_view, cx), child_view);
         };
 
         child_view.update(cx, |view, cx| view.scroll_to_entry(4, cx));
-        open_fullscreen("follow-up", "subagent-fullscreen-1", cx);
+        open_card("subagent-open-1", cx);
         assert_eq!(
             child_scroll_top(cx).item_ix,
             2,
@@ -23025,11 +23498,104 @@ pub(crate) mod tests {
         );
 
         child_view.update(cx, |view, cx| view.scroll_to_entry(3, cx));
-        open_fullscreen("retry", "subagent-fullscreen-2", cx);
+        open_card("subagent-open-2", cx);
         assert_eq!(
             child_scroll_top(cx).item_ix,
             3,
             "a running card leaves the subagent where it was"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_subagent_opens_beside_the_chat_and_survives_resizing(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        let root_view = active_thread(&conversation_view, cx);
+        let root = root_view.read_with(cx, |view, _| view.thread.clone());
+        let root_session_id = root.read_with(cx, |thread, _| thread.session_id().clone());
+        let child_session_id = acp_v2::SessionId::new("child");
+        let child = conversation_view.update(cx, |view, cx| {
+            create_test_acp_subagent(
+                root_session_id,
+                "child",
+                Rc::new(connection.clone()),
+                view.project.clone(),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| root.register_subagent(child.clone(), cx));
+        let report = |state: acp_v2::StateUpdate, cx: &mut VisualTestContext| {
+            child
+                .update(cx, |child, cx| child.update_session_state(state, cx))
+                .expect("reported state");
+            cx.run_until_parked();
+        };
+        report(
+            acp_v2::StateUpdate::Running(acp_v2::RunningStateUpdate::new()),
+            cx,
+        );
+        let child_view = conversation_view
+            .read_with(cx, |view, _| view.thread_view(&child_session_id))
+            .expect("subagent view");
+        let has_focus = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+            let focus_handle = view.read_with(cx, |view, _| view.focus_handle.clone());
+            cx.update(|window, cx| focus_handle.contains_focused(window, cx))
+        };
+
+        let row = cx
+            .debug_bounds("subagent-strip-child")
+            .expect("a running subagent has a row");
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("subagent-side-view").is_some());
+        assert!(cx.debug_bounds("subagent-running-note").is_some());
+        assert_eq!(
+            active_thread(&conversation_view, cx),
+            root_view,
+            "the chat keeps the message box"
+        );
+        assert!(has_focus(&child_view, cx));
+
+        cx.simulate_resize(size(px(700.), px(900.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("subagent-side-view").is_none());
+        assert_eq!(active_thread(&conversation_view, cx), child_view);
+
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("subagent-side-view").is_some());
+        assert_eq!(active_thread(&conversation_view, cx), root_view);
+
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("subagent-side-view").is_none());
+        assert!(has_focus(&root_view, cx));
+        assert!(
+            connection.take_cancel_calls().is_empty(),
+            "Escape closes the side view without stopping anything"
+        );
+
+        report(
+            acp_v2::StateUpdate::Idle(
+                acp_v2::IdleStateUpdate::new().stop_reason(acp_v2::StopReason::EndTurn),
+            ),
+            cx,
+        );
+        assert!(
+            cx.debug_bounds("subagent-strip-child").is_some(),
+            "a finished subagent keeps its row"
+        );
+        root.update(cx, |root, cx| {
+            root.push_user_content_block(None, "Next".into(), cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("subagent-strip").is_none(),
+            "the next message clears the strip"
         );
     }
 

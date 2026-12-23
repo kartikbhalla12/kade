@@ -8,16 +8,16 @@ use client::proto;
 use db::kvp::KeyValueStore;
 
 use gpui::{
-    Action, Anchor, AnyView, App, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
-    Render, SharedString, StyleRefinement, Styled, Subscription, WeakEntity, Window, deferred, div,
-    px,
+    Action, Anchor, AnyView, App, Axis, ClickEvent, Context, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseUpEvent,
+    ParentElement, Render, SharedString, StyleRefinement, Styled, Subscription, WeakEntity, Window,
+    deferred, div, px,
 };
 use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
-    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
+    ButtonLike, ContextMenu, Divider, DividerColor, IconButton, Tooltip, prelude::*,
     right_click_menu,
 };
 use util::ResultExt as _;
@@ -1524,31 +1524,52 @@ impl Render for PanelButtons {
                         .trigger(move |is_active, _window, _cx| {
                             // Include active state in element ID to invalidate the cached
                             // tooltip when panel state changes (e.g., via keyboard shortcut)
-                            let button = IconButton::new((name, is_active_button as u64), icon)
-                                .icon_size(IconSize::Small)
-                                .toggle_state(is_active_button)
-                                .tab_index(0isize)
-                                .aria_label(icon_tooltip)
-                                .on_click({
-                                    let action = action.boxed_clone();
-                                    move |_, window, cx| {
-                                        window.focus(&focus_handle, cx);
-                                        window.dispatch_action(action.boxed_clone(), cx)
-                                    }
-                                })
-                                .when(!is_active, |this| {
-                                    this.tooltip(move |_window, cx| {
-                                        Tooltip::for_action(tooltip.clone(), &*action, cx)
-                                    })
-                                });
+                            let id = (name, is_active_button as u64);
+                            let count = icon_label
+                                .filter(|_| !is_active_button)
+                                .and_then(|label| label.parse::<usize>().ok());
+                            let on_click = {
+                                let action = action.boxed_clone();
+                                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                    window.focus(&focus_handle, cx);
+                                    window.dispatch_action(action.boxed_clone(), cx)
+                                }
+                            };
+                            let tooltip = move |_: &mut Window, cx: &mut App| {
+                                Tooltip::for_action(tooltip.clone(), &*action, cx)
+                            };
 
-                            div().relative().child(button).when_some(
-                                icon_label
-                                    .clone()
-                                    .filter(|_| !is_active_button)
-                                    .and_then(|label| label.parse::<usize>().ok()),
-                                |this, count| this.child(CountBadge::new(count)),
-                            )
+                            let button = match count {
+                                Some(count) => ButtonLike::new(id)
+                                    .tab_index(0isize)
+                                    .aria_label(format!("{icon_tooltip}, {count}"))
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .child(Icon::new(icon).size(IconSize::Small))
+                                            .child(
+                                                Label::new(if count > 99 {
+                                                    "99+".to_string()
+                                                } else {
+                                                    count.to_string()
+                                                })
+                                                .size(LabelSize::Small),
+                                            ),
+                                    )
+                                    .on_click(on_click)
+                                    .when(!is_active, |this| this.tooltip(tooltip))
+                                    .into_any_element(),
+                                None => IconButton::new(id, icon)
+                                    .icon_size(IconSize::Small)
+                                    .toggle_state(is_active_button)
+                                    .tab_index(0isize)
+                                    .aria_label(icon_tooltip)
+                                    .on_click(on_click)
+                                    .when(!is_active, |this| this.tooltip(tooltip))
+                                    .into_any_element(),
+                            };
+
+                            div().child(button)
                         }),
                 )
             })

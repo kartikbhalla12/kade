@@ -7104,14 +7104,14 @@ See [Agent Panel](#agent-panel) for width, flexible sizing, and Threads Sidebar 
 | `commit_message_include_project_rules` | `true`                                          | Include project instruction files when generating Git commit messages.                                            |
 | `notify_when_agent_waiting`            | `"primary_screen"`                              | Notification display: `"primary_screen"`, `"all_screens"`, or `"never"`.                                          |
 | `play_sound_when_agent_done`           | `"never"`                                       | Completion and input-required sounds: `"never"`, `"when_hidden"`, or `"always"`.                                  |
-| `expand_edit_card`                     | `true`                                          | Expand new edit cards to show diffs.                                                                              |
+| `expand_edit_card`                     | `false`                                         | Expand new edit cards to show diffs. Small edits always show their changes.                                       |
 | `expand_terminal_card`                 | `true`                                          | Expand new terminal cards to show output.                                                                         |
 | `terminal_init_command`                | `""`                                            | Command run when creating or recreating a Terminal Thread shell, or an empty string to disable.                   |
 | `terminal_output_limit_bytes`          | `16384`                                         | Maximum bytes of terminal tool command output sent to the agent; `head_lines` or `tail_lines` bypasses the limit. |
 | `thinking_display`                     | `"auto"`                                        | Thinking-block presentation: `"auto"`, `"preview"`, `"always_expanded"`, or `"always_collapsed"`.                 |
 | `cancel_generation_on_terminal_stop`   | `true`                                          | Cancel generation when clicking the terminal tool's Stop button.                                                  |
 | `use_modifier_to_send`                 | `false`                                         | Require the platform's primary modifier with Enter to send messages.                                              |
-| `message_editor_min_lines`             | `4`                                             | Minimum message-editor height in lines.                                                                           |
+| `message_editor_min_lines`             | `1`                                             | Minimum message-editor height in lines.                                                                           |
 | `show_turn_stats`                      | `false`                                         | Show generation time and completed-turn duration.                                                                 |
 | `show_merge_conflict_indicator`        | `true`                                          | Show the status-bar merge-conflict indicator for agent-assisted resolution.                                       |
 
@@ -7198,6 +7198,16 @@ Both types also accept:
 - `default_mode`: Mode that new threads start in, for agents that support modes.
 - `default_config_options`: Default values for the agent's session options, keyed by option ID.
 - `favorite_config_option_values`: Favorited values for the agent's session options, keyed by option ID.
+
+## Default Claude Account
+
+- Description: Whether to use the login of the `claude` command when `agent_servers` has no Claude account.
+- Setting: `default_claude_account`
+- Default: `true`
+
+**Options**
+
+`boolean` values
 
 ## Collaboration Panel
 

@@ -3513,31 +3513,13 @@ mod tests {
             cx,
         )
         .await;
-        // Toggling the flag rewrites user settings, which drops the overridden defaults.
-        let set_beta_with_defaults = |enabled, cx: &mut TestAppContext| {
-            cx.update(|cx| crate::acp::set_acp_beta(enabled, cx));
-            set_startup_defaults(
-                HashMap::from_iter([
-                    ("model".into(), ValueId("large".into())),
-                    ("enabled".into(), Boolean(true)),
-                ]),
-                cx,
-            );
-        };
-        set_beta_with_defaults(false, cx);
-        let mut creation = harness.create(cx);
-        let (request, _) = harness.new_request(&mut creation, cx).await;
-        assert!(
-            request.config_options.is_empty(),
-            "initial config options require the ACP beta flag"
+        set_startup_defaults(
+            HashMap::from_iter([
+                ("model".into(), ValueId("large".into())),
+                ("enabled".into(), Boolean(true)),
+            ]),
+            cx,
         );
-        harness
-            .new_responses
-            .try_send(Ok(acp::NewSessionResponse::new("without-beta")))
-            .expect("new response");
-        bounded(creation, cx).await.expect("initialized");
-
-        set_beta_with_defaults(true, cx);
         let mut creation = harness.create(cx);
         let (request, _) = harness.new_request(&mut creation, cx).await;
         assert_eq!(
@@ -4609,7 +4591,6 @@ done
             cx,
         )
         .await;
-        cx.update(|cx| crate::acp::set_acp_beta(false, cx));
         assert!(
             cx.update(|cx| unsupported
                 .client
@@ -4620,7 +4601,6 @@ done
         let capabilities = acp::AgentCapabilities::new()
             .session(acp::SessionCapabilities::new().title(acp::SessionTitleCapabilities::new()));
         let harness = SessionHarness::new(capabilities, vec![], vec![], cx).await;
-        cx.update(|cx| crate::acp::set_acp_beta(false, cx));
         let task = cx
             .update(|cx| {
                 harness

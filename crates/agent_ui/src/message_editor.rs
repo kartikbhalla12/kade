@@ -6,7 +6,10 @@ use crate::{
         AgentContextSelection, AvailableCommand, AvailableSkill, PromptCompletionProvider,
         PromptLocalCommand, SlashCommandCompletion,
     },
-    mention_set::{Mention, MentionImage, MentionSet, insert_crease_for_mention},
+    mention_set::{
+        Mention, MentionImage, MentionSet, insert_crease_for_mention, selection_uri,
+        terminal_selection_uri,
+    },
 };
 use acp_thread::{AgentDescriptionFormat, MentionUri};
 use agent::ThreadStore;
@@ -155,6 +158,7 @@ pub struct MessageEditor {
     session_capabilities: SharedSessionCapabilities,
     completion_provider: Rc<PromptCompletionProvider>,
     agent_id: AgentId,
+    has_transparent_background: bool,
     _subscriptions: Vec<Subscription>,
     _parse_slash_command_task: Task<()>,
 }
@@ -358,8 +362,7 @@ fn completion_text_for_terminal_selections(
             };
             let offset = start.to_offset(&snapshot);
 
-            let line_count = terminal_text.lines().count() as u32;
-            let mention_uri = MentionUri::TerminalSelection { line_count };
+            let mention_uri = terminal_selection_uri(&terminal_text);
             let range = snapshot.anchor_after(offset + terminal_range.start)
                 ..snapshot.anchor_after(offset + terminal_range.end);
 
@@ -699,6 +702,7 @@ impl MessageEditor {
             session_capabilities,
             completion_provider,
             agent_id,
+            has_transparent_background: false,
             _subscriptions: subscriptions,
             _parse_slash_command_task: Task::ready(()),
         }
@@ -843,6 +847,10 @@ impl MessageEditor {
 
     pub(crate) fn editor(&self) -> &Entity<Editor> {
         &self.editor
+    }
+
+    pub(crate) fn mention_set(&self) -> &Entity<MentionSet> {
+        &self.mention_set
     }
 
     pub fn is_empty(&self, cx: &App) -> bool {
@@ -1711,6 +1719,65 @@ impl MessageEditor {
         }
     }
 
+    /// The content that [`Self::insert_selections`] would add to the message,
+    /// for a selection that is sent without being inserted.
+    pub(crate) fn content_for_selection(
+        &self,
+        selection: &AgentContextSelection,
+        cx: &App,
+    ) -> (Vec<acp_v2::ContentBlock>, Vec<Entity<Buffer>>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Default::default();
+        };
+        let project = workspace.read(cx).project().read(cx);
+        let mentions: Vec<(MentionUri, Mention)> = match selection {
+            AgentContextSelection::Editor(ranges) => ranges
+                .iter()
+                .map(|(buffer, range)| {
+                    let content = buffer
+                        .read(cx)
+                        .text_for_range(range.clone())
+                        .collect::<String>();
+                    (
+                        selection_uri(project, buffer, range, cx),
+                        Mention::Text {
+                            content,
+                            tracked_buffers: vec![buffer.clone()],
+                        },
+                    )
+                })
+                .collect(),
+            AgentContextSelection::Terminal(texts) => texts
+                .iter()
+                .map(|text| {
+                    (
+                        terminal_selection_uri(text),
+                        Mention::Text {
+                            content: text.clone(),
+                            tracked_buffers: Vec::new(),
+                        },
+                    )
+                })
+                .collect(),
+        };
+
+        let supports_embedded_context =
+            self.session_capabilities.read().supports_embedded_context();
+        let mut tracked_buffers = Vec::new();
+        let blocks = mentions
+            .iter()
+            .map(|(uri, mention)| {
+                mention_to_content_block(
+                    uri,
+                    Some(mention),
+                    supports_embedded_context,
+                    &mut tracked_buffers,
+                )
+            })
+            .collect();
+        (blocks, tracked_buffers)
+    }
+
     pub(super) fn completion_for_selection(
         message_editor: WeakEntity<Self>,
         source_range: Range<text::Anchor>,
@@ -1764,23 +1831,37 @@ impl MessageEditor {
             .spawn(cx, async move |cx| {
                 let paths = match paths_receiver.await {
                     Ok(Ok(Some(paths))) => paths,
-                    _ => return Ok::<(), anyhow::Error>(()),
+                    Ok(Err(error)) => {
+                        return workspace
+                            .update(cx, |workspace, cx| workspace.show_error(error, cx));
+                    }
+                    Ok(Ok(None)) | Err(_) => return Ok::<(), anyhow::Error>(()),
                 };
 
                 let default_image_name: SharedString = "Image".into();
-                let images = cx
+                let (images, unreadable_paths) = cx
                     .background_spawn(async move {
-                        paths
-                            .into_iter()
-                            .filter_map(|path| {
-                                crate::mention_set::load_external_image_from_path(
-                                    &path,
-                                    &default_image_name,
-                                )
-                            })
-                            .collect::<Vec<_>>()
+                        let mut images = Vec::new();
+                        let mut unreadable_paths = Vec::new();
+                        for path in paths {
+                            match crate::mention_set::load_external_image_from_path(
+                                &path,
+                                &default_image_name,
+                            ) {
+                                Some(image) => images.push(image),
+                                None => unreadable_paths.push(path.display().to_string()),
+                            }
+                        }
+                        (images, unreadable_paths)
                     })
                     .await;
+                if !unreadable_paths.is_empty() {
+                    let message = format!(
+                        "Could not attach as an image: {}",
+                        unreadable_paths.join(", ")
+                    );
+                    workspace.update(cx, |workspace, cx| workspace.show_error(message, cx))?;
+                }
 
                 crate::mention_set::insert_images_as_context(
                     images,
@@ -1793,6 +1874,11 @@ impl MessageEditor {
                 Ok(())
             })
             .detach_and_log_err(cx);
+    }
+
+    /// Lets the element that contains the editor choose the color behind the text.
+    pub(crate) fn set_transparent_background(&mut self) {
+        self.has_transparent_background = true;
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -2180,11 +2266,11 @@ impl Render for MessageEditor {
 
                 let text_style = TextStyle {
                     color: cx.theme().colors().text,
-                    font_family: settings.agent_buffer_font_family().clone(),
-                    font_fallbacks: settings.buffer_font.fallbacks.clone(),
-                    font_features: settings.buffer_font.features.clone(),
-                    font_size: settings.agent_buffer_font_size(cx).into(),
-                    font_weight: settings.buffer_font.weight,
+                    font_family: settings.ui_font.family.clone(),
+                    font_fallbacks: settings.ui_font.fallbacks.clone(),
+                    font_features: settings.ui_font.features.clone(),
+                    font_size: settings.agent_ui_font_size(cx).into(),
+                    font_weight: settings.ui_font.weight,
                     line_height: relative(settings.buffer_line_height.value()),
                     ..Default::default()
                 };
@@ -2192,7 +2278,11 @@ impl Render for MessageEditor {
                 EditorElement::new(
                     &self.editor,
                     EditorStyle {
-                        background: cx.theme().colors().editor_background,
+                        background: if self.has_transparent_background {
+                            cx.theme().system().transparent
+                        } else {
+                            cx.theme().colors().editor_background
+                        },
                         local_player: cx.theme().players().local(),
                         text: text_style,
                         syntax: cx.theme().syntax().clone(),

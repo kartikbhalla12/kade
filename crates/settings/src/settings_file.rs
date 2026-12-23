@@ -162,6 +162,11 @@ pub fn test_settings() -> &'static str {
             }),
             &mut value,
         );
+        // Tests choose their own agents.
+        util::merge_non_null_json_value_into(
+            serde_json::json!({ "default_claude_account": false }),
+            &mut value,
+        );
         value.as_object_mut().unwrap().remove("languages");
         serde_json::to_string(&value).unwrap()
     });

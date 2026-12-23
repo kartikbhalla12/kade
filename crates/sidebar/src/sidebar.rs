@@ -1,6 +1,7 @@
+mod chat_list;
 mod thread_switcher;
 
-use acp_thread::ThreadStatus;
+use acp_thread::{AgentThreadEntry, ThreadStatus};
 use action_log::DiffStats;
 use agent::{ThreadStore, ZED_AGENT_ID};
 use agent_client_protocol::v2::schema as acp;
@@ -23,7 +24,7 @@ use agent_ui::{
     ThreadTitleRegenerationResult, channels_with_threads, import_threads_from_other_channels,
 };
 use agent_ui::{MessageEditorEvent, StateChange, thread_worktree_archive};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use editor::Editor;
 use feature_flags::{
     AgentThreadWorktreeLabel, AgentThreadWorktreeLabelFlag, FeatureFlag, FeatureFlagAppExt as _,
@@ -60,7 +61,7 @@ use ui::{
     AgentThreadStatus, CommonAnimationExt, ContextMenu, ContextMenuEntry, GradientFade,
     HighlightedLabel, KeyBinding, PopoverMenu, PopoverMenuHandle, ProjectEmptyState, ScrollAxes,
     Scrollbars, Tab, ThreadItem, ThreadItemWorktreeInfo, TintColor, Tooltip, WithScrollbar,
-    prelude::*, render_modifiers, right_click_menu,
+    WorktreeKind, prelude::*, render_modifiers, right_click_menu,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 use util::ResultExt as _;
@@ -82,6 +83,10 @@ use zed_actions::{CreateWorktree, NewWorktreeBranchTarget, OpenRecent};
 
 use zed_actions::agents_sidebar::{FocusSidebarFilter, ToggleThreadSwitcher};
 
+use crate::chat_list::{
+    DateGroup, KnownSessions, ListingKey, TerminalChat, TerminalChats, chat_detail, chat_timestamp,
+    date_headings, list_sessions,
+};
 use crate::thread_switcher::{
     ThreadSwitcher, ThreadSwitcherEntry, ThreadSwitcherEvent, ThreadSwitcherSelection,
     ThreadSwitcherTerminalEntry, ThreadSwitcherThreadEntry,
@@ -107,6 +112,9 @@ gpui::actions!(
         DumpWorkspaceInfo,
     ]
 );
+
+const INITIAL_CHATS_PER_PROJECT: usize = 5;
+const MORE_CHATS_PER_CLICK: usize = 10;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum SerializedSidebarView {
@@ -216,6 +224,8 @@ struct ActiveThreadInfo {
     is_background: bool,
     is_title_generating: bool,
     diff_stats: DiffStats,
+    running_subagent_count: usize,
+    message_count: usize,
 }
 
 #[derive(Clone)]
@@ -356,6 +366,11 @@ struct ThreadEntry {
     highlight_positions: Vec<usize>,
     worktrees: Vec<ThreadItemWorktreeInfo>,
     diff_stats: DiffStats,
+    running_subagent_count: usize,
+    /// Only known while the chat is loaded, so zero means unknown.
+    message_count: usize,
+    /// Started outside of Kade and not opened here yet, so it has no stored metadata.
+    is_from_terminal: bool,
 }
 
 #[derive(Clone)]
@@ -382,7 +397,32 @@ impl ThreadEntry {
         self.is_background = info.is_background;
         self.is_title_generating = info.is_title_generating;
         self.diff_stats = info.diff_stats;
+        self.running_subagent_count = info.running_subagent_count;
+        self.message_count = info.message_count;
     }
+
+    fn detail(&self) -> Option<SharedString> {
+        if self.draft.is_some() {
+            return Some("Draft".into());
+        }
+        chat_detail(self.status, self.running_subagent_count, self.message_count)
+    }
+
+    fn has_second_line(&self) -> bool {
+        self.is_from_terminal
+            || self.detail().is_some()
+            || self.diff_stats.lines_added > 0
+            || self.diff_stats.lines_removed > 0
+            || shows_worktree(&self.worktrees)
+    }
+}
+
+/// Matches the worktrees that [`ThreadItem`] shows.
+fn shows_worktree(worktrees: &[ThreadItemWorktreeInfo]) -> bool {
+    worktrees.iter().any(|worktree| {
+        worktree.kind == WorktreeKind::Linked
+            && (worktree.worktree_name.is_some() || worktree.branch_name.is_some())
+    })
 }
 
 #[derive(Clone)]
@@ -399,6 +439,12 @@ enum ListEntry {
     },
     Thread(Arc<ThreadEntry>),
     Terminal(TerminalEntry),
+    /// Ends the section of a project that has more chats than the list shows at first.
+    ShowMore {
+        key: ProjectGroupKey,
+        hidden: Vec<ListEntry>,
+        can_show_less: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -410,6 +456,7 @@ enum RenameTarget {
 impl RenameTarget {
     fn from_entry(entry: &ListEntry) -> Option<(Self, SharedString)> {
         match entry {
+            ListEntry::Thread(thread) if thread.is_from_terminal => None,
             ListEntry::Thread(thread) => Some((
                 Self::Thread(thread.metadata.thread_id),
                 thread.metadata.display_title(),
@@ -418,7 +465,7 @@ impl RenameTarget {
                 Self::Terminal(terminal.metadata.terminal_id),
                 terminal.metadata.editable_title(),
             )),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => None,
         }
     }
 }
@@ -437,6 +484,8 @@ enum ActivatableEntry {
 impl ActivatableEntry {
     fn from_list_entry(entry: &ListEntry) -> Option<Self> {
         match entry {
+            // Closing another row must not load, and so store, a terminal chat.
+            ListEntry::Thread(thread) if thread.is_from_terminal => None,
             ListEntry::Thread(thread) => Some(Self::Thread {
                 metadata: thread.metadata.clone(),
             }),
@@ -444,7 +493,7 @@ impl ActivatableEntry {
                 metadata: terminal.metadata.clone(),
                 workspace: terminal.workspace.clone(),
             }),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => None,
         }
     }
 }
@@ -454,7 +503,9 @@ impl ListEntry {
     fn session_id(&self) -> Option<&acp::SessionId> {
         match self {
             ListEntry::Thread(thread_entry) => thread_entry.metadata.session_id.as_ref(),
-            ListEntry::Terminal(_) | ListEntry::ProjectHeader { .. } => None,
+            ListEntry::Terminal(_)
+            | ListEntry::ProjectHeader { .. }
+            | ListEntry::ShowMore { .. } => None,
         }
     }
 
@@ -476,6 +527,35 @@ impl ListEntry {
                 .workspaces_for_project_group(key, cx)
                 .cloned()
                 .collect(),
+            ListEntry::ShowMore { .. } => Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EntryId {
+    ShowMore(ProjectGroupKey),
+    Project(ProjectGroupKey),
+    Thread(ThreadId),
+    Terminal(TerminalId),
+}
+
+impl ListEntry {
+    fn id(&self) -> EntryId {
+        match self {
+            ListEntry::ProjectHeader { key, .. } => EntryId::Project(key.clone()),
+            ListEntry::Thread(thread) => EntryId::Thread(thread.metadata.thread_id),
+            ListEntry::Terminal(terminal) => EntryId::Terminal(terminal.metadata.terminal_id),
+            ListEntry::ShowMore { key, .. } => EntryId::ShowMore(key.clone()),
+        }
+    }
+
+    fn date(&self) -> Option<DateTime<Utc>> {
+        match self {
+            ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => None,
+            ListEntry::Thread(thread) if thread.draft == Some(DraftKind::Empty) => Some(Utc::now()),
+            ListEntry::Thread(thread) => Some(Sidebar::thread_display_time(&thread.metadata)),
+            ListEntry::Terminal(terminal) => Some(terminal.metadata.created_at),
         }
     }
 }
@@ -498,6 +578,11 @@ struct SidebarContents {
     notified_threads: HashSet<agent_ui::ThreadId>,
     notified_terminals: HashSet<TerminalId>,
     project_header_indices: Vec<usize>,
+    /// The heading above each entry. Headings are not entries, so that the keyboard
+    /// selection never stops on one.
+    date_headings: Vec<Option<DateGroup>>,
+    /// Includes projects that the search hides.
+    project_count: usize,
     has_open_projects: bool,
 }
 
@@ -508,23 +593,90 @@ struct SidebarContents {
 enum EntryShape {
     ProjectHeader {
         key: ProjectGroupKey,
-        // Toggles the "No threads yet" empty-state row when not collapsed.
+        // Toggles the "No chats yet" empty-state row when not collapsed.
         has_threads: bool,
-        // Determines whether the "No threads yet" row is rendered (only shown when
+        // Determines whether the "No chats yet" row is rendered (only shown when
         // `!is_collapsed && !has_threads`).
         is_collapsed: bool,
+        is_hidden: bool,
     },
-    Thread(ThreadId),
-    Terminal(TerminalId),
+    Thread {
+        thread_id: ThreadId,
+        date_heading: Option<DateGroup>,
+        has_second_line: bool,
+    },
+    Terminal {
+        terminal_id: TerminalId,
+        date_heading: Option<DateGroup>,
+        has_second_line: bool,
+    },
+    ShowMore(ProjectGroupKey),
 }
 
 impl SidebarContents {
+    fn entries_with_hidden(&self) -> impl Iterator<Item = &ListEntry> {
+        self.entries.iter().flat_map(|entry| {
+            let hidden = match entry {
+                ListEntry::ShowMore { hidden, .. } => hidden.as_slice(),
+                _ => &[],
+            };
+            std::iter::once(entry).chain(hidden)
+        })
+    }
+
+    fn date_heading(&self, ix: usize) -> Option<DateGroup> {
+        self.date_headings.get(ix).copied().flatten()
+    }
+
+    fn first_project_key(&self) -> Option<&ProjectGroupKey> {
+        match self.entries.first() {
+            Some(ListEntry::ProjectHeader { key, .. }) => Some(key),
+            _ => None,
+        }
+    }
+
     fn is_thread_notified(&self, thread_id: &agent_ui::ThreadId) -> bool {
         self.notified_threads.contains(thread_id)
     }
 
     fn is_terminal_notified(&self, terminal_id: TerminalId) -> bool {
         self.notified_terminals.contains(&terminal_id)
+    }
+}
+
+/// Moves the current project's section to the top. This runs after the sections are built,
+/// because a thread that matches two projects goes to the one that is built first.
+fn move_active_project_first(entries: &mut [ListEntry], project_header_indices: &mut [usize]) {
+    let Some(position) = project_header_indices.iter().position(|&ix| {
+        matches!(
+            entries.get(ix),
+            Some(ListEntry::ProjectHeader {
+                is_active: true,
+                ..
+            })
+        )
+    }) else {
+        return;
+    };
+    let Some(&section_start) = project_header_indices.get(position) else {
+        return;
+    };
+    let section_end = project_header_indices
+        .get(position + 1)
+        .copied()
+        .unwrap_or(entries.len());
+    let Some(entries_to_rotate) = entries.get_mut(..section_end) else {
+        return;
+    };
+    entries_to_rotate.rotate_right(section_end - section_start);
+
+    let header_indices = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| matches!(entry, ListEntry::ProjectHeader { .. }))
+        .map(|(ix, _)| ix);
+    for (header_index, ix) in project_header_indices.iter_mut().zip(header_indices) {
+        *header_index = ix;
     }
 }
 
@@ -960,6 +1112,11 @@ pub struct Sidebar {
     /// that when a draft that was empty gains content again, we refresh
     /// its interaction time.
     draft_kinds: HashMap<ThreadId, DraftKind>,
+    /// How many chats to show for the projects where the user asked for more.
+    chat_limits: HashMap<ProjectGroupKey, usize>,
+    terminal_chats: TerminalChats,
+    /// Terminal chats that were stored because they were opened, until they load.
+    opening_terminal_chats: HashSet<ThreadId>,
     view: SidebarView,
     restoring_tasks: HashMap<agent_ui::ThreadId, Task<()>>,
     recent_projects_popover_handle: PopoverMenuHandle<SidebarRecentProjects>,
@@ -992,6 +1149,13 @@ impl Sidebar {
 
         AgentThreadWorktreeLabelFlag::watch(cx);
 
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.refresh_terminal_chats(cx);
+            }
+        })
+        .detach();
+
         let mut previous_default_width =
             AgentSettings::get_global(cx).threads_sidebar.default_width;
         cx.observe_global::<SettingsStore>(move |this, cx| {
@@ -1006,7 +1170,7 @@ impl Sidebar {
 
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search threads…", window, cx);
+            editor.set_placeholder_text("Search chats", window, cx);
             editor
         });
         let rename_editor = cx.new(|cx| Editor::single_line(window, cx));
@@ -1136,6 +1300,9 @@ impl Sidebar {
             pending_thread_activation: None,
             live_thread_statuses: HashMap::new(),
             draft_kinds: HashMap::new(),
+            chat_limits: HashMap::new(),
+            terminal_chats: TerminalChats::default(),
+            opening_terminal_chats: HashSet::new(),
             view: SidebarView::default(),
             restoring_tasks: HashMap::new(),
             recent_projects_popover_handle: PopoverMenuHandle::default(),
@@ -1347,6 +1514,12 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let connection_store = agent_panel.read(cx).connection_store().clone();
+        cx.observe(&connection_store, |this, _, cx| {
+            this.refresh_terminal_chats(cx);
+        })
+        .detach();
+
         let workspace = workspace.downgrade();
         cx.subscribe_in(
             agent_panel,
@@ -1355,6 +1528,7 @@ impl Sidebar {
                 AgentPanelEvent::ActiveViewChanged
                 | AgentPanelEvent::ActiveViewFocused
                 | AgentPanelEvent::EntryChanged => {
+                    this.settle_opening_terminal_chats(agent_panel, cx);
                     this.sync_active_entry_from_panel(agent_panel, cx);
                     this.schedule_update_entries(false, cx);
                 }
@@ -1641,6 +1815,7 @@ impl Sidebar {
         };
 
         let groups = mw.project_groups(cx);
+        let known_sessions = self.known_sessions(&workspaces, cx);
         let mut live_notified_terminal_ids: HashSet<TerminalId> = HashSet::new();
         for workspace in &workspaces {
             if let Some(agent_panel) = workspace.read(cx).panel::<AgentPanel>(cx) {
@@ -1835,6 +2010,9 @@ impl Sidebar {
                             highlight_positions: Vec::new(),
                             worktrees,
                             diff_stats: DiffStats::default(),
+                            running_subagent_count: 0,
+                            message_count: 0,
+                            is_from_terminal: false,
                         })
                     };
 
@@ -1918,6 +2096,21 @@ impl Sidebar {
                                 project_group_key: group_key.clone(),
                             },
                         ));
+                    }
+                }
+
+                if let Some(known_sessions) = &known_sessions {
+                    for ws in group_workspaces {
+                        for (metadata, workspace) in
+                            self.terminal_chats_for_workspace(ws, known_sessions, cx)
+                        {
+                            if !seen_thread_ids.insert(metadata.thread_id) {
+                                continue;
+                            }
+                            let mut thread = make_thread_entry(metadata, workspace);
+                            Arc::make_mut(&mut thread).is_from_terminal = true;
+                            threads.push(thread);
+                        }
                     }
                 }
 
@@ -2196,13 +2389,20 @@ impl Sidebar {
                     continue;
                 }
 
+                let mut chats = Vec::new();
                 Self::push_entries_by_display_time(
-                    &mut entries,
+                    &mut chats,
                     terminals,
                     threads,
                     &mut current_session_ids,
                     &mut current_thread_ids,
                 );
+                entries.extend(self.limit_chats(
+                    group_key,
+                    chats,
+                    &notified_threads,
+                    &notified_terminals,
+                ));
             }
         }
 
@@ -2215,13 +2415,244 @@ impl Sidebar {
 
         self.live_thread_statuses = new_live_statuses;
 
+        move_active_project_first(&mut entries, &mut project_header_indices);
+        let date_headings = date_headings(
+            entries.iter().map(|entry| {
+                entry
+                    .date()
+                    .map(|date| date.with_timezone(&Local).date_naive())
+            }),
+            Local::now().date_naive(),
+        );
+        let project_count = groups
+            .iter()
+            .filter(|group| !group.key.path_list().paths().is_empty())
+            .count();
+
         self.contents = SidebarContents {
             entries,
             notified_threads,
             notified_terminals,
             project_header_indices,
+            date_headings,
+            project_count,
             has_open_projects,
         };
+    }
+
+    /// Lists the sessions of the agents that are already connected. It never starts an
+    /// agent: a process that nobody asked for would be slow and surprising.
+    fn refresh_terminal_chats(&mut self, cx: &mut Context<Self>) {
+        let Some(multi_workspace) = self.multi_workspace.upgrade() else {
+            return;
+        };
+
+        let mut configured_agents = HashSet::new();
+        let mut connections: Vec<agent_ui::ActiveAcpConnection> = Vec::new();
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for workspace in multi_workspace.read(cx).workspaces() {
+            let workspace = workspace.read(cx);
+            let project = workspace.project().read(cx);
+            if !project.is_local() {
+                continue;
+            }
+            configured_agents.extend(
+                project
+                    .agent_server_store()
+                    .read(cx)
+                    .external_agents()
+                    .cloned(),
+            );
+            for root_path in workspace.root_paths(cx) {
+                if !folders.iter().any(|folder| **folder == *root_path) {
+                    folders.push(root_path.to_path_buf());
+                }
+            }
+            let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) else {
+                continue;
+            };
+            let connection_store = agent_panel.read(cx).connection_store().read(cx);
+            for connection in connection_store.active_acp_connections(cx) {
+                if !connections
+                    .iter()
+                    .any(|existing| existing.agent_id == connection.agent_id)
+                {
+                    connections.push(connection);
+                }
+            }
+        }
+
+        if self.terminal_chats.retain_agents(&configured_agents) {
+            self.schedule_update_entries(false, cx);
+        }
+
+        let now = cx.background_executor().now();
+        for connection in connections {
+            for folder in &folders {
+                let key = ListingKey {
+                    agent_id: connection.agent_id.clone(),
+                    folder: folder.clone(),
+                };
+                if !self.terminal_chats.needs_refresh(&key, now) {
+                    continue;
+                }
+                let Some(list) = connection.connection.session_list(cx) else {
+                    break;
+                };
+                let task = cx.spawn({
+                    let key = key.clone();
+                    async move |this, cx| {
+                        let sessions = match list_sessions(list, key.folder.clone(), cx).await {
+                            Ok(sessions) => sessions,
+                            Err(error) => {
+                                log::warn!(
+                                    "Failed to list the chats of {}: {error:#}",
+                                    key.agent_id
+                                );
+                                return;
+                            }
+                        };
+                        this.update(cx, |this, cx| {
+                            if this.terminal_chats.finish_refresh(&key, sessions) {
+                                this.schedule_update_entries(false, cx);
+                            }
+                        })
+                        .ok();
+                    }
+                });
+                self.terminal_chats.start_refresh(key, now, task);
+            }
+        }
+    }
+
+    /// Returns `None` when there are no terminal chats to compare with, or when the stored
+    /// chats are not loaded yet and would all look like terminal chats.
+    fn known_sessions(&self, workspaces: &[Entity<Workspace>], cx: &App) -> Option<KnownSessions> {
+        let store = ThreadMetadataStore::global(cx).read(cx);
+        if self.terminal_chats.is_empty() || !store.is_loaded() {
+            return None;
+        }
+        let stored = store
+            .entries()
+            .filter_map(|metadata| Some((metadata.agent_id.clone(), metadata.session_id.clone()?)))
+            .collect();
+        let mut open = HashSet::new();
+        for workspace in workspaces {
+            let Some(agent_panel) = workspace.read(cx).panel::<AgentPanel>(cx) else {
+                continue;
+            };
+            for conversation_view in agent_panel.read(cx).conversation_views() {
+                open.extend(conversation_view.read(cx).loaded_session_ids().cloned());
+            }
+        }
+        Some(KnownSessions { stored, open })
+    }
+
+    fn terminal_chats_for_workspace(
+        &self,
+        workspace: &Entity<Workspace>,
+        known_sessions: &KnownSessions,
+        cx: &App,
+    ) -> Vec<(ThreadMetadata, ThreadEntryWorkspace)> {
+        let project = workspace.read(cx).project().read(cx);
+        if !project.is_local() {
+            return Vec::new();
+        }
+
+        let mut chats = Vec::new();
+        for (folder_index, folder) in workspace.read(cx).root_paths(cx).iter().enumerate() {
+            // An agent resumes a session in the first folder of the project. A session of
+            // another folder has to open that folder as its own project.
+            let (worktree_paths, entry_workspace) = if folder_index == 0 {
+                (
+                    project.worktree_paths(cx),
+                    ThreadEntryWorkspace::Open(workspace.clone()),
+                )
+            } else {
+                let folder_paths = PathList::new(std::slice::from_ref(folder));
+                (
+                    WorktreePaths::from_folder_paths(&folder_paths),
+                    ThreadEntryWorkspace::Closed {
+                        folder_paths: folder_paths.clone(),
+                        project_group_key: ProjectGroupKey::new(None, folder_paths),
+                    },
+                )
+            };
+            for TerminalChat {
+                thread_id,
+                agent_id,
+                session,
+            } in self
+                .terminal_chats
+                .unopened_in_folder(folder, known_sessions)
+            {
+                let updated_at = session.updated_at.unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+                chats.push((
+                    ThreadMetadata {
+                        thread_id,
+                        session_id: Some(session.session_id),
+                        agent_id,
+                        title: session.title,
+                        title_override: None,
+                        updated_at,
+                        created_at: session.created_at,
+                        // Loading a chat updates `updated_at`. This keeps the row in its place.
+                        interacted_at: Some(updated_at),
+                        worktree_paths: worktree_paths.clone(),
+                        remote_connection: None,
+                        archived: false,
+                    },
+                    entry_workspace.clone(),
+                ));
+            }
+        }
+        chats
+    }
+
+    /// Stores a terminal chat, which the agent panel needs to resume its session.
+    fn store_terminal_chat(&mut self, metadata: ThreadMetadata, cx: &mut Context<Self>) {
+        let store = ThreadMetadataStore::global(cx);
+        if store.read(cx).entry(metadata.thread_id).is_some() {
+            return;
+        }
+        if !metadata.archived {
+            self.opening_terminal_chats.insert(metadata.thread_id);
+        }
+        store.update(cx, |store, cx| store.save(metadata, cx));
+    }
+
+    /// Forgets a terminal chat that could not be loaded, for example because its session
+    /// was deleted. If the agent still lists the session, it is a terminal chat again.
+    fn settle_opening_terminal_chats(
+        &mut self,
+        agent_panel: &Entity<AgentPanel>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.opening_terminal_chats.is_empty() {
+            return;
+        }
+        let mut failed_agents = Vec::new();
+        for conversation_view in agent_panel.read(cx).conversation_views() {
+            let conversation_view = conversation_view.read(cx);
+            let thread_id = conversation_view.parent_id();
+            if !self.opening_terminal_chats.contains(&thread_id) {
+                continue;
+            }
+            if conversation_view.has_load_error() {
+                self.opening_terminal_chats.remove(&thread_id);
+                failed_agents.push((thread_id, conversation_view.agent_key().id()));
+            } else if conversation_view.root_thread_view().is_some() {
+                self.opening_terminal_chats.remove(&thread_id);
+            }
+        }
+        if failed_agents.is_empty() {
+            return;
+        }
+        for (thread_id, agent_id) in failed_agents {
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| store.delete(thread_id, cx));
+            self.terminal_chats.refresh_soon(&agent_id);
+        }
+        self.refresh_terminal_chats(cx);
     }
 
     fn schedule_update_entries(&mut self, select_first_after_update: bool, cx: &mut Context<Self>) {
@@ -2258,12 +2689,35 @@ impl Sidebar {
         let previous_shapes: Vec<EntryShape> =
             self.entry_shapes(multi_workspace.read(cx)).collect();
 
+        let previous_first_project = self.contents.first_project_key().cloned();
+        let selected_entry = self
+            .selection
+            .and_then(|ix| self.contents.entries.get(ix))
+            .map(ListEntry::id);
+
         self.rebuild_contents(cx);
+        self.refresh_terminal_chats(cx);
         self.refresh_refilled_draft_times(cx);
         self.refresh_draft_editor_observations(cx);
 
         // Preserve measurements for unchanged entries so sticky headers do not flicker.
         self.apply_list_state_diff(&previous_shapes, multi_workspace.read(cx));
+
+        // The current project moves to the top, so follow it there.
+        if previous_first_project.is_some()
+            && self.contents.first_project_key() != previous_first_project.as_ref()
+        {
+            self.selection = selected_entry.and_then(|selected| {
+                self.contents
+                    .entries
+                    .iter()
+                    .position(|entry| entry.id() == selected)
+            });
+            self.list_state.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        }
 
         self.prefetch_worktree_default_branches(cx);
 
@@ -2310,20 +2764,63 @@ impl Sidebar {
         &'a self,
         multi_workspace: &'a MultiWorkspace,
     ) -> impl Iterator<Item = EntryShape> + 'a {
-        self.contents.entries.iter().map(move |entry| match entry {
-            ListEntry::ProjectHeader {
-                key, has_threads, ..
-            } => EntryShape::ProjectHeader {
-                key: key.clone(),
-                has_threads: *has_threads,
-                is_collapsed: multi_workspace
-                    .group_state_by_key(key)
-                    .map(|state| !state.expanded)
-                    .unwrap_or(false),
-            },
-            ListEntry::Thread(thread) => EntryShape::Thread(thread.metadata.thread_id),
-            ListEntry::Terminal(terminal) => EntryShape::Terminal(terminal.metadata.terminal_id),
-        })
+        self.contents
+            .entries
+            .iter()
+            .enumerate()
+            .map(move |(ix, entry)| match entry {
+                ListEntry::ProjectHeader {
+                    key, has_threads, ..
+                } => {
+                    let is_collapsed = multi_workspace
+                        .group_state_by_key(key)
+                        .map(|state| !state.expanded)
+                        .unwrap_or(false);
+                    EntryShape::ProjectHeader {
+                        key: key.clone(),
+                        has_threads: *has_threads,
+                        is_collapsed,
+                        is_hidden: self.hides_project_header(is_collapsed),
+                    }
+                }
+                ListEntry::Thread(thread) => EntryShape::Thread {
+                    thread_id: thread.metadata.thread_id,
+                    date_heading: self.contents.date_heading(ix),
+                    has_second_line: thread.has_second_line(),
+                },
+                ListEntry::Terminal(terminal) => EntryShape::Terminal {
+                    terminal_id: terminal.metadata.terminal_id,
+                    date_heading: self.contents.date_heading(ix),
+                    has_second_line: shows_worktree(&terminal.worktrees),
+                },
+                ListEntry::ShowMore { key, .. } => EntryShape::ShowMore(key.clone()),
+            })
+    }
+
+    /// The title of the list already names the only project. A collapsed project keeps its
+    /// header, which is the only way to expand it.
+    fn hides_project_header(&self, is_collapsed: bool) -> bool {
+        self.contents.project_count == 1
+            && !is_collapsed
+            && matches!(
+                self.contents.entries.first(),
+                Some(ListEntry::ProjectHeader {
+                    is_active: true,
+                    ..
+                })
+            )
+    }
+
+    fn is_selectable(&self, ix: usize, cx: &App) -> bool {
+        match self.contents.entries.get(ix) {
+            Some(ListEntry::ProjectHeader { key, .. }) => {
+                !self.hides_project_header(self.is_group_collapsed(key, cx))
+            }
+            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::ShowMore { .. }) => {
+                true
+            }
+            None => false,
+        }
     }
 
     /// Detects drafts that just went from empty back to having content and
@@ -2333,7 +2830,7 @@ impl Sidebar {
         let mut new_kinds: HashMap<ThreadId, DraftKind> = HashMap::new();
         let mut refilled: Vec<ThreadId> = Vec::new();
 
-        for entry in &self.contents.entries {
+        for entry in self.contents.entries_with_hidden() {
             let ListEntry::Thread(thread) = entry else {
                 continue;
             };
@@ -2432,6 +2929,7 @@ impl Sidebar {
 
         let is_group_header_after_first =
             ix > 0 && matches!(entry, ListEntry::ProjectHeader { .. });
+        let date_heading = self.contents.date_heading(ix);
 
         let is_active = self
             .active_entry
@@ -2454,6 +2952,15 @@ impl Sidebar {
                     .entry(ix)
                     .or_default();
 
+                if self.hides_project_header(self.is_group_collapsed(key, cx)) {
+                    return div()
+                        .w_full()
+                        .when(!*has_threads, |this| {
+                            this.px_1().child(Self::render_no_chats_in_project(cx))
+                        })
+                        .into_any_element();
+                }
+
                 self.render_project_header(
                     ix,
                     false,
@@ -2474,12 +2981,26 @@ impl Sidebar {
             ListEntry::Terminal(terminal) => {
                 self.render_terminal(ix, terminal, is_active, is_selected, cx)
             }
+            ListEntry::ShowMore {
+                key,
+                hidden,
+                can_show_less,
+            } => Self::render_show_more(ix, key, hidden.len(), *can_show_less, is_selected, cx),
         };
 
         v_flex()
             .w_full()
             .px_1()
             .when(is_group_header_after_first, |this| this.pt_2())
+            .when_some(date_heading, |this, date_heading| {
+                this.child(
+                    div().px_1p5().pt_2().pb_1().child(
+                        Label::new(date_heading.label())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+            })
             .child(rendered)
             .into_any_element()
     }
@@ -2721,25 +3242,175 @@ impl Sidebar {
             v_flex()
                 .w_full()
                 .child(header)
-                .child(
-                    h_flex()
-                        .px_2()
-                        .pt_1()
-                        .pb_2()
-                        .gap(px(7.))
-                        .child(Icon::new(IconName::Circle).size(IconSize::Small).color(
-                            Color::Custom(cx.theme().colors().icon_placeholder.opacity(0.1)),
-                        ))
-                        .child(
-                            Label::new("No threads yet")
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder),
-                        ),
-                )
+                .child(Self::render_no_chats_in_project(cx))
                 .into_any_element()
         } else {
             header.into_any_element()
         }
+    }
+
+    /// Hides the older chats of a project, except for those that the user has to see.
+    fn limit_chats(
+        &self,
+        key: &ProjectGroupKey,
+        chats: Vec<ListEntry>,
+        notified_threads: &HashSet<ThreadId>,
+        notified_terminals: &HashSet<TerminalId>,
+    ) -> Vec<ListEntry> {
+        let limit = self
+            .chat_limits
+            .get(key)
+            .copied()
+            .unwrap_or(INITIAL_CHATS_PER_PROJECT);
+        let is_always_shown = |entry: &ListEntry| {
+            let needs_attention = match entry {
+                ListEntry::Thread(thread) => {
+                    matches!(
+                        thread.status,
+                        AgentThreadStatus::Running
+                            | AgentThreadStatus::WaitingForConfirmation
+                            | AgentThreadStatus::Unconfirmed
+                    ) || notified_threads.contains(&thread.metadata.thread_id)
+                }
+                ListEntry::Terminal(terminal) => {
+                    notified_terminals.contains(&terminal.metadata.terminal_id)
+                }
+                ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => true,
+            };
+            needs_attention
+                || self
+                    .active_entry
+                    .as_ref()
+                    .is_some_and(|active| active.matches_entry(entry))
+                || self.rename_target.is_some_and(|target| {
+                    RenameTarget::from_entry(entry).is_some_and(|(renamed, _)| renamed == target)
+                })
+        };
+
+        let is_shown = chats
+            .iter()
+            .enumerate()
+            .map(|(ix, entry)| ix < limit || is_always_shown(entry))
+            .collect::<Vec<_>>();
+        // The row that shows a single chat would take as much space as the chat.
+        let shows_all = is_shown.iter().filter(|is_shown| !**is_shown).count() <= 1;
+        let can_show_less =
+            limit > INITIAL_CHATS_PER_PROJECT && chats.len() > INITIAL_CHATS_PER_PROJECT + 1;
+
+        let mut shown = Vec::new();
+        let mut hidden = Vec::new();
+        for (entry, is_shown) in chats.into_iter().zip(is_shown) {
+            if is_shown || shows_all {
+                shown.push(entry);
+            } else {
+                hidden.push(entry);
+            }
+        }
+        if !hidden.is_empty() || can_show_less {
+            shown.push(ListEntry::ShowMore {
+                key: key.clone(),
+                hidden,
+                can_show_less,
+            });
+        }
+        shown
+    }
+
+    fn show_more_chats(&mut self, key: &ProjectGroupKey, cx: &mut Context<Self>) {
+        *self
+            .chat_limits
+            .entry(key.clone())
+            .or_insert(INITIAL_CHATS_PER_PROJECT) += MORE_CHATS_PER_CLICK;
+        self.update_entries(cx);
+    }
+
+    fn show_less_chats(&mut self, key: &ProjectGroupKey, cx: &mut Context<Self>) {
+        self.chat_limits.remove(key);
+        self.update_entries(cx);
+
+        // The rows above are gone, so keep the end of this project in view.
+        let row = EntryId::ShowMore(key.clone());
+        let row_ix = self
+            .contents
+            .entries
+            .iter()
+            .position(|entry| entry.id() == row);
+        if self.selection.is_some() {
+            self.selection = row_ix;
+        }
+        if let Some(row_ix) = row_ix {
+            self.list_state.scroll_to_reveal_item(row_ix);
+        }
+    }
+
+    fn render_show_more(
+        ix: usize,
+        key: &ProjectGroupKey,
+        hidden_count: usize,
+        can_show_less: bool,
+        is_selected: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let button = |id: &'static str, label: String| {
+            Button::new((id, ix), label)
+                .label_size(LabelSize::Small)
+                .color(Color::Muted)
+        };
+        h_flex()
+            .w_full()
+            .justify_between()
+            .rounded_md()
+            .border_1()
+            .border_color(if is_selected {
+                cx.theme().colors().panel_focused_border
+            } else {
+                gpui::transparent_black()
+            })
+            .when(hidden_count > 0, |this| {
+                let key = key.clone();
+                this.child(
+                    button("show-more-chats", format!("Show more ({hidden_count})"))
+                        .start_icon(
+                            Icon::new(IconName::ChevronDown)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_more_chats(&key, cx);
+                        })),
+                )
+            })
+            .when(can_show_less, |this| {
+                let key = key.clone();
+                this.child(
+                    button("show-less-chats", "Show less".into()).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.show_less_chats(&key, cx);
+                        },
+                    )),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_no_chats_in_project(cx: &App) -> impl IntoElement + use<> {
+        h_flex()
+            .px_2()
+            .pt_1()
+            .pb_2()
+            .gap(px(7.))
+            .child(
+                Icon::new(IconName::Circle)
+                    .size(IconSize::Small)
+                    .color(Color::Custom(
+                        cx.theme().colors().icon_placeholder.opacity(0.1),
+                    )),
+            )
+            .child(
+                Label::new("No chats yet")
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder),
+            )
     }
 
     fn render_new_thread_button(
@@ -3508,6 +4179,9 @@ impl Sidebar {
         else {
             return None;
         };
+        if self.hides_project_header(self.is_group_collapsed(key, cx)) {
+            return None;
+        }
 
         let is_focused = self.focus_handle.is_focused(window);
         let is_selected = is_focused && self.selection == Some(header_idx);
@@ -3866,53 +4540,48 @@ impl Sidebar {
         }
     }
 
-    fn select_next(&mut self, _: &SelectNext, _window: &mut Window, cx: &mut Context<Self>) {
-        let next = match self.selection {
-            Some(ix) if ix + 1 < self.contents.entries.len() => ix + 1,
-            Some(_) if !self.contents.entries.is_empty() => 0,
-            None if !self.contents.entries.is_empty() => 0,
-            _ => return,
-        };
-        self.selection = Some(next);
-        self.list_state.scroll_to_reveal_item(next);
+    fn select_entry(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.selection = Some(ix);
+        self.list_state.scroll_to_reveal_item(ix);
         cx.notify();
     }
 
+    fn select_next(&mut self, _: &SelectNext, _window: &mut Window, cx: &mut Context<Self>) {
+        let entry_count = self.contents.entries.len();
+        let start = self.selection.map_or(0, |ix| ix + 1);
+        let next = (0..entry_count)
+            .map(|offset| (start + offset) % entry_count)
+            .find(|&ix| self.is_selectable(ix, cx));
+        if let Some(next) = next {
+            self.select_entry(next, cx);
+        }
+    }
+
     fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
-        match self.selection {
-            Some(0) => {
-                self.selection = None;
-                self.filter_editor.focus_handle(cx).focus(window, cx);
-                cx.notify();
-            }
-            Some(ix) => {
-                self.selection = Some(ix - 1);
-                self.list_state.scroll_to_reveal_item(ix - 1);
-                cx.notify();
-            }
-            None if !self.contents.entries.is_empty() => {
-                let last = self.contents.entries.len() - 1;
-                self.selection = Some(last);
-                self.list_state.scroll_to_reveal_item(last);
-                cx.notify();
-            }
-            None => {}
+        let end = self.selection.unwrap_or(self.contents.entries.len());
+        let previous = (0..end).rev().find(|&ix| self.is_selectable(ix, cx));
+        if let Some(previous) = previous {
+            self.select_entry(previous, cx);
+        } else if self.selection.is_some() {
+            self.selection = None;
+            self.filter_editor.focus_handle(cx).focus(window, cx);
+            cx.notify();
         }
     }
 
     fn select_first(&mut self, _: &SelectFirst, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.contents.entries.is_empty() {
-            self.selection = Some(0);
-            self.list_state.scroll_to_reveal_item(0);
-            cx.notify();
+        let first = (0..self.contents.entries.len()).find(|&ix| self.is_selectable(ix, cx));
+        if let Some(first) = first {
+            self.select_entry(first, cx);
         }
     }
 
     fn select_last(&mut self, _: &SelectLast, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(last) = self.contents.entries.len().checked_sub(1) {
-            self.selection = Some(last);
-            self.list_state.scroll_to_reveal_item(last);
-            cx.notify();
+        let last = (0..self.contents.entries.len())
+            .rev()
+            .find(|&ix| self.is_selectable(ix, cx));
+        if let Some(last) = last {
+            self.select_entry(last, cx);
         }
     }
 
@@ -3932,11 +4601,14 @@ impl Sidebar {
                 self.toggle_collapse(&key, window, cx);
             }
             ListEntry::Thread(thread) => {
+                let thread = thread.clone();
                 let metadata = thread.metadata.clone();
+                if thread.is_from_terminal {
+                    self.store_terminal_chat(metadata.clone(), cx);
+                }
                 match &thread.workspace {
                     ThreadEntryWorkspace::Open(workspace) => {
-                        let workspace = workspace.clone();
-                        self.activate_thread(metadata, &workspace, false, window, cx);
+                        self.activate_thread(metadata, workspace, false, window, cx);
                     }
                     ThreadEntryWorkspace::Closed {
                         folder_paths,
@@ -3958,6 +4630,14 @@ impl Sidebar {
                 let metadata = terminal.metadata.clone();
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, false, window, cx);
+            }
+            ListEntry::ShowMore { key, hidden, .. } => {
+                let key = key.clone();
+                if hidden.is_empty() {
+                    self.show_less_chats(&key, cx);
+                } else {
+                    self.show_more_chats(&key, cx);
+                }
             }
         }
     }
@@ -4639,7 +5319,7 @@ impl Sidebar {
                     self.update_entries(cx);
                 }
             }
-            Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => {
+            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::ShowMore { .. }) => {
                 for i in (0..ix).rev() {
                     if let Some(ListEntry::ProjectHeader { key, .. }) = self.contents.entries.get(i)
                     {
@@ -4666,12 +5346,14 @@ impl Sidebar {
         // Find the group header for the current selection.
         let header_ix = match self.contents.entries.get(ix) {
             Some(ListEntry::ProjectHeader { .. }) => Some(ix),
-            Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => (0..ix).rev().find(|&i| {
-                matches!(
-                    self.contents.entries.get(i),
-                    Some(ListEntry::ProjectHeader { .. })
-                )
-            }),
+            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::ShowMore { .. }) => {
+                (0..ix).rev().find(|&i| {
+                    matches!(
+                        self.contents.entries.get(i),
+                        Some(ListEntry::ProjectHeader { .. })
+                    )
+                })
+            }
             None => None,
         };
 
@@ -5656,15 +6338,18 @@ impl Sidebar {
             .entry_by_session(session_id)
             .cloned();
         let metadata_thread_id = metadata.as_ref().map(|metadata| metadata.thread_id);
-        let thread_entry = self.contents.entries.iter().find_map(|entry| match entry {
-            ListEntry::Thread(thread) => metadata_thread_id
-                .map_or_else(
-                    || thread.metadata.session_id.as_ref() == Some(session_id),
-                    |thread_id| thread.metadata.thread_id == thread_id,
-                )
-                .then(|| thread.clone()),
-            _ => None,
-        });
+        let thread_entry = self
+            .contents
+            .entries_with_hidden()
+            .find_map(|entry| match entry {
+                ListEntry::Thread(thread) => metadata_thread_id
+                    .map_or_else(
+                        || thread.metadata.session_id.as_ref() == Some(session_id),
+                        |thread_id| thread.metadata.thread_id == thread_id,
+                    )
+                    .then(|| thread.clone()),
+                _ => None,
+            });
         (metadata, thread_entry)
     }
 
@@ -6040,6 +6725,9 @@ impl Sidebar {
                     let workspace = thread.workspace.clone();
                     let draft_id = thread.metadata.thread_id;
                     self.remove_draft(draft_id, &workspace, window, cx);
+                } else if thread.is_from_terminal {
+                    let metadata = thread.metadata.clone();
+                    self.archive_terminal_chat(metadata, cx);
                 } else if let Some(session_id) = thread.metadata.session_id.clone() {
                     self.archive_thread(&session_id, window, cx);
                 }
@@ -6051,6 +6739,16 @@ impl Sidebar {
             }
             _ => {}
         }
+    }
+
+    fn archive_terminal_chat(&mut self, metadata: ThreadMetadata, cx: &mut Context<Self>) {
+        self.store_terminal_chat(
+            ThreadMetadata {
+                archived: true,
+                ..metadata
+            },
+            cx,
+        );
     }
 
     fn rename_selected_thread(
@@ -6106,7 +6804,7 @@ impl Sidebar {
                 }
                 ListEntry::Thread(thread) => Sidebar::thread_display_time(&thread.metadata),
                 ListEntry::Terminal(terminal) => terminal.metadata.created_at,
-                ListEntry::ProjectHeader { .. } => unreachable!(),
+                ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => unreachable!(),
             }
         }
 
@@ -6156,16 +6854,17 @@ impl Sidebar {
         let mut current_header_key: Option<ProjectGroupKey> = None;
         let mut entries: Vec<ThreadSwitcherEntry> = self
             .contents
-            .entries
-            .iter()
+            .entries_with_hidden()
             .filter_map(|entry| match entry {
+                ListEntry::ShowMore { .. } => None,
                 ListEntry::ProjectHeader { label, key, .. } => {
                     current_header_label = Some(label.clone());
                     current_header_key = Some(key.clone());
                     None
                 }
                 ListEntry::Thread(thread) => {
-                    if thread.draft == Some(DraftKind::Empty) {
+                    // The switcher loads a chat to preview it, which would store the chat.
+                    if thread.draft == Some(DraftKind::Empty) || thread.is_from_terminal {
                         return None;
                     }
                     if let ThreadEntryWorkspace::Closed { .. } = &thread.workspace {
@@ -6567,19 +7266,18 @@ impl Sidebar {
         let timestamp: SharedString = if is_empty_draft {
             SharedString::default()
         } else {
-            format_history_entry_timestamp(Self::thread_display_time(&thread.metadata)).into()
+            chat_timestamp(
+                Self::thread_display_time(&thread.metadata),
+                Utc::now(),
+                &Local,
+            )
         };
+        let is_from_terminal = thread.is_from_terminal;
 
         let worktrees = apply_worktree_label_mode(
             thread.worktrees.clone(),
             cx.flag_value::<AgentThreadWorktreeLabelFlag>(),
         );
-
-        let (icon, icon_svg) = if is_draft {
-            (IconName::Circle, None)
-        } else {
-            (thread.icon, thread.icon_from_external_svg.clone())
-        };
 
         let title_generating = thread.is_title_generating
             || self
@@ -6588,16 +7286,13 @@ impl Sidebar {
 
         let thread_item = ThreadItem::new(id, title.clone())
             .base_bg(sidebar_bg)
-            .icon(icon)
-            .when(is_draft, |this| {
-                this.icon_color(Color::Custom(cx.theme().colors().icon_muted.opacity(0.2)))
-            })
+            .without_icon()
             .status(thread.status)
-            .when_some(icon_svg, |this, svg| {
-                this.custom_icon_from_external_svg(svg)
-            })
+            .when_some(thread.detail(), |this, detail| this.detail(detail))
+            .when(is_from_terminal, |this| this.tag("Terminal"))
             .worktrees(worktrees)
             .timestamp(timestamp)
+            .timestamp_beside_title()
             .highlight_positions(thread.highlight_positions.to_vec())
             .title_generating(title_generating)
             .notified(has_notification)
@@ -6708,8 +7403,11 @@ impl Sidebar {
                                 })
                                 .on_click({
                                     let session_id = session_id_for_delete.clone();
+                                    let metadata = metadata.clone();
                                     cx.listener(move |this, _, window, cx| {
-                                        if let Some(ref session_id) = session_id {
+                                        if is_from_terminal {
+                                            this.archive_terminal_chat(metadata.clone(), cx);
+                                        } else if let Some(ref session_id) = session_id {
                                             this.archive_thread(session_id, window, cx);
                                         }
                                     })
@@ -6722,7 +7420,7 @@ impl Sidebar {
                 this.action_slot(
                     h_flex()
                         .gap_0p5()
-                        .child(rename_button)
+                        .when(!is_from_terminal, |this| this.child(rename_button))
                         .when_some(contextual_action, |this, action| this.child(action)),
                 )
             })
@@ -6730,6 +7428,9 @@ impl Sidebar {
                 let thread_workspace = thread_workspace.clone();
                 cx.listener(move |this, _, window, cx| {
                     this.selection = None;
+                    if is_from_terminal {
+                        this.store_terminal_chat(metadata.clone(), cx);
+                    }
                     match &thread_workspace {
                         ThreadEntryWorkspace::Open(workspace) => {
                             this.activate_thread(metadata.clone(), workspace, false, window, cx);
@@ -6750,7 +7451,7 @@ impl Sidebar {
                 })
             });
 
-        if is_draft || thread.metadata.session_id.is_none() {
+        if is_draft || is_from_terminal || thread.metadata.session_id.is_none() {
             return thread_item.into_any_element();
         }
 
@@ -6889,7 +7590,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = ElementId::from(format!("terminal-{}", terminal.metadata.terminal_id));
-        let timestamp = format_history_entry_timestamp(terminal.metadata.created_at);
+        let timestamp = chat_timestamp(terminal.metadata.created_at, Utc::now(), &Local);
         let is_hovered = self.hovered_thread_index == Some(ix);
         let color = cx.theme().colors();
         let sidebar_bg = color.panel_background;
@@ -6919,6 +7620,7 @@ impl Sidebar {
             .when_some(icon_char, |this, icon_char| this.icon_char(icon_char))
             .worktrees(worktrees)
             .timestamp(timestamp)
+            .timestamp_beside_title()
             .notified(terminal.has_notification)
             .highlight_positions(highlight_positions)
             .selected(is_active)
@@ -7393,7 +8095,9 @@ impl Sidebar {
     fn selected_group_key(&self) -> Option<ProjectGroupKey> {
         let ix = self.selection?;
         match self.contents.entries.get(ix) {
-            Some(ListEntry::ProjectHeader { key, .. }) => Some(key.clone()),
+            Some(ListEntry::ProjectHeader { key, .. } | ListEntry::ShowMore { key, .. }) => {
+                Some(key.clone())
+            }
             Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => {
                 (0..ix)
                     .rev()
@@ -7450,17 +8154,36 @@ impl Sidebar {
         Some(multi_workspace.project_group_key_for_workspace(multi_workspace.workspace(), cx))
     }
 
-    fn active_project_header_position(&self, cx: &App) -> Option<usize> {
-        let active_key = self.active_project_group_key(cx)?;
-        self.contents
-            .project_header_indices
-            .iter()
-            .position(|&entry_ix| {
-                matches!(
-                    &self.contents.entries[entry_ix],
-                    ListEntry::ProjectHeader { key, .. } if *key == active_key
-                )
+    /// The start and end of each project's entries, in the window's project order. The list
+    /// itself always starts with the current project, so stepping through it in displayed
+    /// order would go back and forth between two projects.
+    fn sections_in_project_order(
+        &self,
+        cx: &App,
+    ) -> Vec<(ProjectGroupKey, std::ops::Range<usize>)> {
+        let Some(multi_workspace) = self.multi_workspace.upgrade() else {
+            return Vec::new();
+        };
+        let header_indices = &self.contents.project_header_indices;
+        multi_workspace
+            .read(cx)
+            .project_group_keys()
+            .into_iter()
+            .filter_map(|project_key| {
+                let position = header_indices.iter().position(|&ix| {
+                    matches!(
+                        self.contents.entries.get(ix),
+                        Some(ListEntry::ProjectHeader { key, .. }) if *key == project_key
+                    )
+                })?;
+                let start = *header_indices.get(position)?;
+                let end = header_indices
+                    .get(position + 1)
+                    .copied()
+                    .unwrap_or(self.contents.entries.len());
+                Some((project_key, start..end))
             })
+            .collect()
     }
 
     fn cycle_project_impl(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -7468,30 +8191,25 @@ impl Sidebar {
             return;
         };
 
-        let header_count = self.contents.project_header_indices.len();
-        if header_count == 0 {
-            return;
-        }
-
-        let current_pos = self.active_project_header_position(cx);
+        let project_keys = self
+            .sections_in_project_order(cx)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        let project_count = project_keys.len();
+        let active_key = self.active_project_group_key(cx);
+        let current_pos = project_keys
+            .iter()
+            .position(|key| Some(key) == active_key.as_ref());
 
         let next_pos = match current_pos {
-            Some(pos) => {
-                if forward {
-                    (pos + 1) % header_count
-                } else {
-                    (pos + header_count - 1) % header_count
-                }
-            }
+            Some(pos) if forward => (pos + 1) % project_count,
+            Some(pos) => (pos + project_count - 1) % project_count,
             None => 0,
         };
-
-        let header_entry_ix = self.contents.project_header_indices[next_pos];
-        let Some(ListEntry::ProjectHeader { key, .. }) = self.contents.entries.get(header_entry_ix)
-        else {
+        let Some(key) = project_keys.get(next_pos).cloned() else {
             return;
         };
-        let key = key.clone();
 
         // Uncollapse the target group so that threads become visible.
         self.set_group_expanded(&key, true, cx);
@@ -7524,13 +8242,14 @@ impl Sidebar {
 
     fn cycle_thread_impl(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let thread_indices: Vec<usize> = self
-            .contents
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, entry)| match entry {
-                ListEntry::Thread(_) | ListEntry::Terminal(_) => Some(ix),
-                _ => None,
+            .sections_in_project_order(cx)
+            .into_iter()
+            .flat_map(|(_, section)| section)
+            .filter(|&ix| match self.contents.entries.get(ix) {
+                // Stepping past a terminal chat would load, and so store, it.
+                Some(ListEntry::Thread(thread)) => !thread.is_from_terminal,
+                Some(ListEntry::Terminal(_)) => true,
+                Some(ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. }) | None => false,
             })
             .collect();
 
@@ -7586,7 +8305,7 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, true, window, cx);
             }
-            ListEntry::ProjectHeader { .. } => {}
+            ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => {}
         }
     }
 
@@ -7606,9 +8325,9 @@ impl Sidebar {
     fn render_no_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_query = self.has_filter_query(cx);
         let message = if has_query {
-            "No threads match your search."
+            "No chats match your search."
         } else {
-            "No threads yet"
+            "No chats yet"
         };
 
         v_flex()
@@ -7655,7 +8374,6 @@ impl Sidebar {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let has_query = self.has_filter_query(cx);
         let SidebarWindowControls {
             traffic_lights,
             left: left_window_controls,
@@ -7668,8 +8386,36 @@ impl Sidebar {
             Tab::container_height(cx)
         };
 
+        let group_name = SharedString::new_static("sidebar-header");
+        let current_project = match self.contents.entries.first() {
+            Some(ListEntry::ProjectHeader {
+                key,
+                label,
+                is_active: true,
+                has_threads,
+                ..
+            }) => Some((key.clone(), label.clone(), *has_threads)),
+            _ => None,
+        };
+        let project_name = current_project.as_ref().map(|(_, label, _)| label.clone());
+        let project_menu = current_project
+            .filter(|(key, _, _)| self.hides_project_header(self.is_group_collapsed(key, cx)))
+            .map(|(key, _, has_threads)| {
+                self.render_project_header_ellipsis_menu(
+                    0,
+                    "title-",
+                    &key,
+                    true,
+                    has_threads,
+                    &group_name,
+                    cx,
+                )
+            });
+
         h_flex()
             .debug_selector(|| "sidebar-header".into())
+            .group(&group_name)
+            .flex_none()
             .h(header_height)
             .map(|header| {
                 if !title_bar_visible {
@@ -7702,35 +8448,26 @@ impl Sidebar {
             .when(!no_open_projects, |this| {
                 this.child(
                     div()
-                        .debug_selector(|| "sidebar-header-search".into())
+                        .debug_selector(|| "sidebar-header-title".into())
+                        .flex_none()
                         .ml_1()
-                        .child(
-                            Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        ),
+                        .child(Label::new("Chats").weight(gpui::FontWeight::SEMIBOLD)),
                 )
-                .child(self.render_filter_input(cx))
                 .child(
-                    h_flex()
-                        .gap_1()
-                        .when(
-                            self.selection.is_some()
-                                && !self.filter_editor.focus_handle(cx).is_focused(window),
-                            |this| this.child(KeyBinding::for_action(&FocusSidebarFilter, cx)),
-                        )
-                        .when(has_query, |this| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when_some(project_name, |this, project_name| {
                             this.child(
-                                IconButton::new("clear_filter", IconName::Close)
-                                    .icon_size(IconSize::Small)
-                                    .tooltip(Tooltip::text("Clear Search"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.reset_filter_editor_text(window, cx);
-                                        this.update_entries(cx);
-                                    })),
+                                Label::new(project_name)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
                             )
                         }),
                 )
+                .children(project_menu)
+                .child(self.render_new_chat_button(cx))
             })
             .when(right_window_controls, |this| {
                 this
@@ -7738,6 +8475,66 @@ impl Sidebar {
                     // to the edge.
                     .when(no_open_projects, |this| this.justify_end())
                     .children(Self::render_right_window_controls(window, cx))
+            })
+    }
+
+    fn render_new_chat_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus_handle = self.focus_handle.clone();
+        Button::new("new-chat", "New")
+            .style(ButtonStyle::Filled)
+            .label_size(LabelSize::Small)
+            .start_icon(
+                Icon::new(IconName::Plus)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .tooltip(move |_, cx| {
+                Tooltip::for_action_in("Start a New Chat", &NewThread, &focus_handle, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(key) = this.active_project_group_key(cx) {
+                    this.set_group_expanded(&key, true, cx);
+                }
+                this.selection = None;
+                if let Some(workspace) = this.active_workspace(cx) {
+                    this.create_new_thread(&workspace, window, cx);
+                }
+                this.update_entries(cx);
+            }))
+    }
+
+    fn render_search_box(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_query = self.has_filter_query(cx);
+        h_flex()
+            .debug_selector(|| "sidebar-search".into())
+            .flex_none()
+            .mx_2()
+            .mb_1()
+            .px_2()
+            .h_7()
+            .gap_1p5()
+            .rounded_md()
+            .bg(cx.theme().colors().element_background)
+            .child(
+                Icon::new(IconName::MagnifyingGlass)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(self.render_filter_input(cx))
+            .when(
+                self.selection.is_some() && !self.filter_editor.focus_handle(cx).is_focused(window),
+                |this| this.child(KeyBinding::for_action(&FocusSidebarFilter, cx)),
+            )
+            .when(has_query, |this| {
+                this.child(
+                    IconButton::new("clear_filter", IconName::Close)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::text("Clear Search"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_filter_editor_text(window, cx);
+                            this.update_entries(cx);
+                        })),
+                )
             })
     }
 
@@ -8392,7 +9189,7 @@ impl Render for Sidebar {
                         if no_open_projects {
                             this.child(self.render_empty_state(cx))
                         } else {
-                            this.child(
+                            this.child(self.render_search_box(window, cx)).child(
                                 v_flex()
                                     .relative()
                                     .flex_1()
@@ -8484,6 +9281,18 @@ fn all_thread_infos_for_workspace(
 
             let diff_stats = thread.action_log().read(cx).diff_stats(cx);
 
+            let running_subagent_count = conversation_view.read(cx).running_subagent_count(cx);
+            let message_count = thread
+                .entries()
+                .iter()
+                .filter(|entry| {
+                    matches!(
+                        entry,
+                        AgentThreadEntry::UserMessage(_) | AgentThreadEntry::AssistantMessage(_)
+                    )
+                })
+                .count();
+
             Some(ActiveThreadInfo {
                 session_id,
                 title,
@@ -8493,6 +9302,8 @@ fn all_thread_infos_for_workspace(
                 is_background,
                 is_title_generating,
                 diff_stats,
+                running_subagent_count,
+                message_count,
             })
         });
 

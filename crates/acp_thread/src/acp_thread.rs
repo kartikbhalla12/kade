@@ -4478,7 +4478,13 @@ impl AcpThread {
     /// The cursor to send with `session/fork` to fork at the end of this thread, if the
     /// agent announced one.
     pub fn fork_cursor_at_end(&self) -> Option<acp_v2::CursorId> {
-        self.cursors.fork_cursor_at_end(&self.entries)
+        self.fork_cursor_before(self.entries.len())
+    }
+
+    /// The cursor to send with `session/fork` so that the fork keeps only the entries before
+    /// `index`, if the agent announced one.
+    pub fn fork_cursor_before(&self, index: usize) -> Option<acp_v2::CursorId> {
+        self.cursors.fork_cursor_before(index, &self.entries)
     }
 
     pub fn notices(&self) -> &[(usize, acp_v2::Notice)] {
@@ -15486,6 +15492,7 @@ mod tests {
                 thread.apply_cursor_update(update, cx);
             }
             assert_eq!(thread.fork_cursor_at_end(), Some("second-end".into()));
+            assert_eq!(thread.fork_cursor_before(0), Some("before-reply".into()));
 
             thread.apply_cursor_update(
                 acp_v2::CursorUpdate::new("second-end").capabilities(MaybeUndefined::Null),

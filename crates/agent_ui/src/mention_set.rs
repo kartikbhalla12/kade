@@ -1,5 +1,5 @@
 use crate::diagnostics::{DiagnosticsOptions, codeblock_fence_for_path, collect_diagnostics};
-use acp_thread::{MentionUri, selection_name};
+use acp_thread::MentionUri;
 use agent::{ThreadStore, outline};
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::{AgentServer, AgentServerDelegate};
@@ -191,6 +191,29 @@ impl MentionSet {
 
     pub fn mentions(&self) -> HashSet<MentionUri> {
         self.mentions.values().map(|(uri, _)| uri.clone()).collect()
+    }
+
+    /// Whether the message already has this selection, with the same content.
+    pub(crate) fn contains_selection(
+        &self,
+        selection_uri: &MentionUri,
+        selected_text: impl FnOnce() -> String,
+    ) -> bool {
+        let mut matching_tasks = self
+            .mentions
+            .values()
+            .filter(|(uri, _)| uri == selection_uri)
+            .map(|(_, task)| task)
+            .peekable();
+        if matching_tasks.peek().is_none() {
+            return false;
+        }
+        let selected_text = selected_text();
+        matching_tasks.any(|task| match task.clone().now_or_never() {
+            Some(Ok(Mention::Text { content, .. })) => content == selected_text,
+            Some(Ok(Mention::Link)) => true,
+            _ => false,
+        })
     }
 
     pub fn mention_uri_for_crease(&self, crease_id: &CreaseId) -> Option<MentionUri> {
@@ -563,25 +586,13 @@ impl MentionSet {
             let range = snapshot.anchor_after(offset + range_to_fold.start)
                 ..snapshot.anchor_after(offset + range_to_fold.end);
 
-            let abs_path = buffer
+            let uri = selection_uri(project.read(cx), &buffer, &selection_range, cx);
+            let text = buffer
                 .read(cx)
-                .project_path(cx)
-                .and_then(|project_path| project.read(cx).absolute_path(&project_path, cx));
-            let snapshot = buffer.read(cx).snapshot();
-
-            let text = snapshot
-                .text_for_range(selection_range.clone())
+                .text_for_range(selection_range)
                 .collect::<String>();
-            let point_range = selection_range.to_point(&snapshot);
-            let line_range = point_range.start.row..=point_range.end.row;
-
-            let uri = MentionUri::Selection {
-                abs_path: abs_path.clone(),
-                line_range: line_range.clone(),
-                column: None,
-            };
             let crease = crease_for_mention(
-                selection_name(abs_path.as_deref(), &line_range).into(),
+                uri.name().into(),
                 uri.icon_path(cx),
                 uri.tooltip_text(),
                 Some(uri.clone()),
@@ -725,6 +736,30 @@ impl MentionSet {
                 })
             }
         })
+    }
+}
+
+pub(crate) fn selection_uri(
+    project: &Project,
+    buffer: &Entity<Buffer>,
+    range: &Range<text::Anchor>,
+    cx: &App,
+) -> MentionUri {
+    let buffer = buffer.read(cx);
+    let abs_path = buffer
+        .project_path(cx)
+        .and_then(|project_path| project.absolute_path(&project_path, cx));
+    let point_range = range.to_point(&buffer.text_snapshot());
+    MentionUri::Selection {
+        abs_path,
+        line_range: point_range.start.row..=point_range.end.row,
+        column: None,
+    }
+}
+
+pub(crate) fn terminal_selection_uri(text: &str) -> MentionUri {
+    MentionUri::TerminalSelection {
+        line_count: text.lines().count() as u32,
     }
 }
 

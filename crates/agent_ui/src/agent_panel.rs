@@ -1887,6 +1887,30 @@ impl AgentPanel {
             return;
         }
 
+        self.select_project_claude_account(cx);
+        self.activate_new_thread_with_selected_agent(focus, source, window, cx);
+    }
+
+    /// Showing a chat selects its agent, but a new chat should use the account that the user
+    /// chose for the project.
+    fn select_project_claude_account(&mut self, cx: &mut Context<Self>) {
+        if self.project.read(cx).is_via_collab() {
+            return;
+        }
+        if let Some(account) = ClaudeCompletionStore::try_global(cx)
+            .and_then(|store| store.read(cx).account_for_project(&self.project, cx))
+        {
+            self.set_selected_agent_and_persist(AgentId(account.name).into(), cx);
+        }
+    }
+
+    fn activate_new_thread_with_selected_agent(
+        &mut self,
+        focus: bool,
+        source: AgentThreadSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_last_created_entry_kind_from_user_action(AgentPanelEntryKind::Thread, cx);
 
         if let Some(draft) = self.draft_thread.clone() {
@@ -2055,7 +2079,12 @@ impl AgentPanel {
         }
 
         self.selected_agent = action.agent.clone().into();
-        self.activate_new_thread(true, AgentThreadSource::AgentPanel, window, cx);
+        self.activate_new_thread_with_selected_agent(
+            true,
+            AgentThreadSource::AgentPanel,
+            window,
+            cx,
+        );
     }
 
     fn set_selected_agent_and_persist(&mut self, agent: Agent, cx: &mut Context<Self>) {
@@ -5671,14 +5700,52 @@ impl AgentPanel {
         let Some(conversation_view) = self.active_conversation_view() else {
             return;
         };
-        let conversation_view = conversation_view.read(cx);
-        let Some(source) = conversation_view.root_thread(cx) else {
+        let Some(source) = conversation_view.read(cx).root_thread(cx) else {
             return;
         };
-        let agent = conversation_view.agent_key().clone();
+        let cursor_id = source.read(cx).fork_cursor_at_end();
+        self.fork_thread_at(source, cursor_id, window, cx);
+    }
+
+    /// `source` must belong to the active conversation, whose agent opens the fork.
+    pub(crate) fn edit_in_new_chat(
+        &mut self,
+        blocks: Vec<acp_v2::ContentBlock>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agent = self
+            .active_conversation_view()
+            .map(|conversation_view| conversation_view.read(cx).agent_key().clone());
+        self.external_thread(
+            agent,
+            None,
+            None,
+            None,
+            Some(AgentInitialContent::ContentBlock {
+                blocks,
+                auto_submit: false,
+            }),
+            true,
+            AgentThreadSource::AgentPanel,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn fork_thread_at(
+        &mut self,
+        source: Entity<AcpThread>,
+        cursor_id: Option<acp_v2::CursorId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conversation_view) = self.active_conversation_view() else {
+            return;
+        };
+        let agent = conversation_view.read(cx).agent_key().clone();
         let thread = source.read(cx);
         let connection = thread.connection().clone();
-        let cursor_id = thread.fork_cursor_at_end();
         let title = thread.title();
         let work_dirs = thread
             .work_dirs()
@@ -6276,6 +6343,10 @@ impl AgentPanel {
                     thread_view.update(cx, |thread_view, cx| thread_view.render_sandbox_status(cx))
                 });
 
+            let prompts_menu = self
+                .active_thread_view(cx)
+                .and_then(|thread_view| ThreadView::render_prompts_menu(&thread_view, cx));
+
             base_container
                 .child(
                     h_flex()
@@ -6298,6 +6369,7 @@ impl AgentPanel {
                         .h_full()
                         .flex_none()
                         .gap_1()
+                        .children(prompts_menu)
                         .children(sandbox_status)
                         .when(can_create_entries, |this| this.child(new_thread_menu))
                         .child(full_screen_button)
@@ -12546,6 +12618,23 @@ mod tests {
         panel.read_with(cx, |panel, _| {
             assert_eq!(panel.selected_agent.label(), "Claude Work")
         });
+
+        panel.update_in(cx, |panel, window, cx| {
+            // Showing a chat selects its agent.
+            panel.selected_agent = Agent::from(AgentId::new("Claude Personal"));
+            panel.new_thread(&NewThread, window, cx);
+            assert_eq!(panel.selected_agent.label(), "Claude Work");
+
+            panel.new_external_agent_thread(
+                &NewExternalAgentThread {
+                    agent: AgentId::new("Claude Personal"),
+                },
+                window,
+                cx,
+            );
+            assert_eq!(panel.selected_agent.label(), "Claude Personal");
+        });
+        cx.run_until_parked();
 
         let kvp = cx.update(|_, cx| KeyValueStore::global(cx));
         write_global_last_used_agent(kvp, Agent::from(AgentId::new("Claude Personal"))).await;

@@ -125,7 +125,7 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     async fn auth_status_stdio_is_negotiated_and_connection_scoped(cx: &mut TestAppContext) {
-        use crate::acp::{connect, set_acp_beta};
+        use crate::acp::connect;
         use collections::HashMap;
         use gpui::{FutureExt as _, WeakEntity};
         use project::{
@@ -144,14 +144,7 @@ mod tests {
         cx.executor().allow_parking();
         let directory = tempfile::tempdir().expect("project");
         let project = Project::example([directory.path()], &mut cx.to_async()).await;
-        for (version, beta, advertised) in [
-            (1, true, true),
-            (2, true, true),
-            (1, false, true),
-            (1, false, false),
-            (2, true, false),
-        ] {
-            cx.update(|cx| set_acp_beta(beta, cx));
+        for (version, advertised) in [(1, true), (2, true), (1, false), (2, false)] {
             let mut auth = json!({"logout": {}});
             if advertised {
                 auth["status"] = json!({});

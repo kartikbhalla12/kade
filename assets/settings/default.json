@@ -1387,9 +1387,10 @@
     // Default: true
     "prevent_idle_sleep": true,
     // Whether to have edit cards in the agent panel expanded, showing a preview of the full diff.
+    // Small edits always show their changes.
     //
-    // Default: true
-    "expand_edit_card": true,
+    // Default: false
+    "expand_edit_card": false,
     // Whether to have terminal cards in the agent panel expanded, showing the whole command output.
     //
     // Default: true
@@ -1424,8 +1425,8 @@
     "use_modifier_to_send": false,
     // Minimum number of lines to display in the agent message editor.
     //
-    // Default: 4
-    "message_editor_min_lines": 4,
+    // Default: 1
+    "message_editor_min_lines": 1,
     // Whether to show turn statistics (elapsed time during generation, final turn duration).
     //
     // Default: false
@@ -2057,8 +2058,8 @@
     "mercury": {
       "prediction_debounce": 0,
     },
-    // Completions through a Claude login. The accounts are the `agent_servers`
-    // that set `CLAUDE_CONFIG_DIR`, and each project asks which one to use.
+    // Completions through a Claude login. With more than one account in
+    // `agent_servers`, each project asks which one to use.
     "claude": {
       "model": "claude-sonnet-5-6",
       // When to request completions:
@@ -3011,6 +3012,9 @@
   "context_servers": {},
   // Configures agent servers available in the agent panel.
   "agent_servers": {},
+  // Whether to use the login of the `claude` command when `agent_servers` has
+  // no Claude account.
+  "default_claude_account": true,
   "debugger": {
     "stepping_granularity": "line",
     "save_breakpoints": true,

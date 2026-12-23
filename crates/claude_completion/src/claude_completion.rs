@@ -1,9 +1,10 @@
+mod login;
 mod session;
 
 use std::{ops::Range, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result, anyhow};
-use chrono::{DateTime, Local, TimeDelta};
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use collections::{BTreeMap, HashMap};
 use db::kvp::KeyValueStore;
 use edit_prediction_types::{
@@ -20,7 +21,12 @@ use language::{
     Anchor, Buffer, BufferSnapshot, EditPreview, ToOffset as _,
     language_settings::{ClaudeCompletionTrigger, EditPredictionProvider, all_language_settings},
 };
-use project::{DisableAiSettings, Project, agent_server_store::AllAgentServersSettings};
+pub use login::{AddClaudeAccountModal, is_claude_installed, sign_in};
+use project::{
+    DisableAiSettings, Project,
+    agent_server_store::{AllAgentServersSettings, CLAUDE_AGENT_ID},
+};
+use serde::{Deserialize, Serialize};
 pub use session::{ActivityPeriod, PlanLimit, PlanUsage, WeeklyShare};
 use session::{Purpose, Reply, Request};
 use settings::{Settings as _, SettingsStore};
@@ -33,6 +39,7 @@ use workspace::{
 
 const PROJECT_ACCOUNTS_KEY: &str = "claude_project_accounts";
 const USAGE_KEY: &str = "claude_completion_usage";
+const PLANS_KEY: &str = "claude_plan_usage";
 const CONTEXT_BEFORE_CURSOR: usize = 3000;
 const CONTEXT_AFTER_CURSOR: usize = 1000;
 /// Every request stays in the session's history, which makes later requests cost more.
@@ -125,9 +132,10 @@ fn ask_for_account(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
                             .flex_wrap()
                             .children(accounts.iter().map(|account| {
                                 let name = account.name.clone();
+                                let label = account.label();
                                 let project = project.clone();
                                 let notification = notification.clone();
-                                Button::new(name.clone(), name.clone())
+                                Button::new(name.clone(), label)
                                     .style(ButtonStyle::Filled)
                                     .on_click(move |_, _, cx| {
                                         choose_account(&project, name.clone(), cx);
@@ -153,28 +161,34 @@ pub fn choose_account(project: &Entity<Project>, account_name: SharedString, cx:
     }
 }
 
-/// A Claude login, taken from the `agent_servers` that set their own `CLAUDE_CONFIG_DIR`.
+/// A Claude login that one of the `agent_servers` uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaudeAccount {
     /// Also the id of the agent server.
     pub name: SharedString,
-    config_dir: String,
+    /// `None` for the login that the `claude` command uses on its own.
+    config_dir: Option<String>,
 }
 
 impl ClaudeAccount {
     pub fn all(cx: &App) -> Vec<Self> {
         let mut accounts = AllAgentServersSettings::get_global(cx)
-            .iter()
-            .filter_map(|(name, server)| {
-                let config_dir = server.command()?.env.as_ref()?.get("CLAUDE_CONFIG_DIR")?;
-                Some(Self {
-                    name: name.clone().into(),
-                    config_dir: config_dir.clone(),
-                })
+            .claude_logins()
+            .map(|(name, config_dir)| Self {
+                name: name.clone().into(),
+                config_dir: config_dir.cloned(),
             })
             .collect::<Vec<_>>();
         accounts.sort_by(|left, right| left.name.cmp(&right.name));
         accounts
+    }
+
+    pub fn label(&self) -> SharedString {
+        if self.name == CLAUDE_AGENT_ID {
+            "Claude".into()
+        } else {
+            self.name.clone()
+        }
     }
 }
 
@@ -204,7 +218,7 @@ impl AccountChosen {
 pub struct ClaudeCompletionStore {
     project_accounts: BTreeMap<String, SharedString>,
     usage: HashMap<SharedString, AccountUsage>,
-    sessions: HashMap<(String, String), Session>,
+    sessions: HashMap<(Option<String>, String), Session>,
 }
 
 impl EventEmitter<AccountChosen> for ClaudeCompletionStore {}
@@ -213,10 +227,18 @@ impl EventEmitter<AccountChosen> for ClaudeCompletionStore {}
 struct AccountUsage {
     day: String,
     requests: u32,
-    plan: Option<PlanUsage>,
+    plan: Option<ReportedPlan>,
     plan_error: Option<SharedString>,
+    is_signed_out: bool,
     plan_requested_at: Option<DateTime<Local>>,
     pause: Option<Pause>,
+}
+
+/// Saved, so that the last known usage can be shown until Claude reports it again.
+#[derive(Clone, Serialize, Deserialize)]
+struct ReportedPlan {
+    usage: PlanUsage,
+    reported_at: DateTime<Utc>,
 }
 
 #[derive(Clone)]
@@ -236,7 +258,9 @@ struct Session {
 pub struct UsageSummary {
     pub requests_today: u32,
     pub plan: Option<PlanUsage>,
+    pub plan_reported_at: Option<DateTime<Utc>>,
     pub plan_error: Option<SharedString>,
+    pub is_signed_out: bool,
     pub paused: Option<SharedString>,
 }
 
@@ -254,7 +278,7 @@ impl ClaudeCompletionStore {
             .flatten()
             .and_then(|json| serde_json::from_str(&json).log_err())
             .unwrap_or_default();
-        let usage = database
+        let mut usage: HashMap<SharedString, AccountUsage> = database
             .read_kvp(USAGE_KEY)
             .log_err()
             .flatten()
@@ -274,6 +298,17 @@ impl ClaudeCompletionStore {
                 )
             })
             .collect();
+        let plans = database
+            .read_kvp(PLANS_KEY)
+            .log_err()
+            .flatten()
+            .and_then(|json| {
+                serde_json::from_str::<BTreeMap<SharedString, ReportedPlan>>(&json).log_err()
+            })
+            .unwrap_or_default();
+        for (account, plan) in plans {
+            usage.entry(account).or_default().plan = Some(plan);
+        }
         Self {
             project_accounts,
             usage,
@@ -286,12 +321,13 @@ impl ClaudeCompletionStore {
         project: &Entity<Project>,
         cx: &App,
     ) -> Option<ClaudeAccount> {
-        let name = self
-            .project_accounts
-            .get(&project_key(project.read(cx), cx)?)?;
-        ClaudeAccount::all(cx)
-            .into_iter()
-            .find(|account| account.name == *name)
+        let key = project_key(project.read(cx), cx)?;
+        let mut accounts = ClaudeAccount::all(cx);
+        if accounts.len() == 1 {
+            return accounts.pop();
+        }
+        let name = self.project_accounts.get(&key)?;
+        accounts.into_iter().find(|account| account.name == *name)
     }
 
     fn choose_account(
@@ -317,14 +353,20 @@ impl ClaudeCompletionStore {
 
     pub fn usage_summary(&self, account: &ClaudeAccount) -> UsageSummary {
         let usage = self.usage.get(&account.name).cloned().unwrap_or_default();
+        let (plan, plan_reported_at) = usage
+            .plan
+            .map(|plan| (plan.usage, plan.reported_at))
+            .unzip();
         UsageSummary {
             requests_today: if usage.day == today() {
                 usage.requests
             } else {
                 0
             },
-            plan: usage.plan,
+            plan,
+            plan_reported_at,
             plan_error: usage.plan_error,
+            is_signed_out: usage.is_signed_out,
             paused: self.active_pause(&account.name).map(|pause| {
                 format!(
                     "Paused until {}: {}",
@@ -367,21 +409,73 @@ impl ClaudeCompletionStore {
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                let usage = this.usage.entry(account_name).or_default();
-                match result {
-                    Ok(plan) => {
-                        usage.plan = Some(plan);
-                        usage.plan_error = None;
-                    }
-                    Err(error) => {
-                        log::warn!("failed to load Claude usage: {error:#}");
-                        usage.plan_error = Some(format!("{error:#}").into());
-                    }
-                }
-                cx.notify();
+                this.record_plan(account_name, result, cx);
             })
         })
         .detach_and_log_err(cx);
+    }
+
+    fn record_plan(
+        &mut self,
+        account_name: SharedString,
+        result: Result<PlanUsage>,
+        cx: &mut Context<Self>,
+    ) {
+        let usage = self.usage.entry(account_name).or_default();
+        let had_limits = usage
+            .plan
+            .as_ref()
+            .is_some_and(|plan| !plan.usage.limits().is_empty());
+        // Claude can answer without any limits when it fails to load them itself.
+        let result = result.and_then(|plan| {
+            anyhow::ensure!(
+                !had_limits || !plan.limits().is_empty(),
+                "Claude did not report any limits"
+            );
+            Ok(plan)
+        });
+        usage.is_signed_out = result
+            .as_ref()
+            .is_err_and(|error| error.is::<session::SignedOut>());
+        match result {
+            Ok(plan) => {
+                usage.plan = Some(ReportedPlan {
+                    usage: plan,
+                    reported_at: Utc::now(),
+                });
+                usage.plan_error = None;
+                self.save_plans(cx);
+            }
+            Err(error) => {
+                log::warn!("failed to load Claude usage: {error:#}");
+                usage.plan_error = Some(format!("{error:#}").into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_plans(&self, cx: &App) {
+        let plans = self
+            .usage
+            .iter()
+            .filter_map(|(account, usage)| Some((account, usage.plan.as_ref()?)))
+            .collect::<BTreeMap<_, _>>();
+        if let Some(json) = serde_json::to_string(&plans).log_err() {
+            let database = KeyValueStore::global(cx);
+            cx.background_spawn(async move { database.write_kvp(PLANS_KEY.into(), json).await })
+                .detach_and_log_err(cx);
+        }
+    }
+
+    /// Asks for the usage again, because it was missing without a login.
+    fn signed_in(&mut self, account: &ClaudeAccount, cx: &mut Context<Self>) {
+        if let Some(usage) = self.usage.get_mut(&account.name) {
+            usage.pause = None;
+        }
+        self.sessions
+            .retain(|(config_dir, _), _| *config_dir != account.config_dir);
+        self.refresh_usage(account, TimeDelta::zero(), cx);
+        cx.notify();
     }
 
     fn active_pause(&self, account_name: &SharedString) -> Option<&Pause> {
@@ -839,6 +933,84 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_single_account_needs_no_choice(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_user_settings(r#"{ "default_claude_account": true }"#, cx)
+                    .unwrap();
+            });
+        });
+        let file_system = FakeFs::new(cx.executor());
+        file_system
+            .insert_tree(path!("/project"), json!({ "main.rs": "" }))
+            .await;
+        let project = Project::test(file_system, [path!("/project").as_ref()], cx).await;
+        let store = cx.new(ClaudeCompletionStore::new);
+        let account_for_project = |cx: &mut TestAppContext| {
+            store.read_with(cx, |store, cx| store.account_for_project(&project, cx))
+        };
+
+        let account = account_for_project(cx).expect("the automatic account");
+        assert_eq!(account.label(), "Claude");
+        assert_eq!(account.config_dir, None);
+
+        cx.update(|cx| set_settings("automatic", cx));
+        assert_eq!(account_for_project(cx), None, "two accounts need a choice");
+    }
+
+    #[gpui::test]
+    async fn test_last_reported_plan_is_kept(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            set_settings("automatic", cx);
+        });
+        let account = cx.update(|cx| ClaudeAccount::all(cx).remove(0));
+        let plan: PlanUsage = serde_json::from_value(json!({
+            "rate_limits": { "limits": [
+                { "kind": "session", "percent": 5, "resets_at": "2026-12-23T20:10:00Z" },
+                { "kind": "weekly_scoped", "percent": 38, "resets_at": null,
+                  "scope": { "model": { "display_name": "Opus" } } }
+            ]}
+        }))
+        .unwrap();
+        let store = cx.new(ClaudeCompletionStore::new);
+        store.update(cx, |store, cx| {
+            store.record_plan(account.name.clone(), Ok(plan), cx)
+        });
+        cx.run_until_parked();
+
+        for result in [Ok(PlanUsage::default()), Err(anyhow!("timed out"))] {
+            store.update(cx, |store, cx| {
+                store.record_plan(account.name.clone(), result, cx)
+            });
+            let summary = store.read_with(cx, |store, _| store.usage_summary(&account));
+            assert_eq!(summary.plan.unwrap().session_limit().unwrap().percent, 5.);
+            assert!(summary.plan_error.is_some());
+            assert!(!summary.is_signed_out);
+        }
+        store.update(cx, |store, cx| {
+            store.record_plan(account.name.clone(), Err(session::SignedOut.into()), cx)
+        });
+        assert!(store.read_with(cx, |store, _| store.usage_summary(&account).is_signed_out));
+
+        let reloaded = cx.new(ClaudeCompletionStore::new);
+        let summary = reloaded.read_with(cx, |store, _| store.usage_summary(&account));
+        assert!(summary.plan_reported_at.is_some());
+        let plan = summary.plan.unwrap();
+        assert_eq!(plan.limits()[1].title(), "Current week (Opus)");
+        let session = plan.session_limit().unwrap();
+        let resets_at = session.resets_at.unwrap();
+        assert!(!session.has_reset(resets_at - TimeDelta::minutes(1)));
+        assert!(session.has_reset(resets_at));
+    }
+
+    #[gpui::test]
     async fn test_account_trigger_and_limit(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.set_global(db::AppDatabase::test_new());
@@ -863,7 +1035,7 @@ mod tests {
         let (session, mut requests) = mpsc::unbounded();
         store.update(cx, |store, _| {
             store.sessions.insert(
-                ("/work".into(), "test-model".into()),
+                (Some("/work".into()), "test-model".into()),
                 Session {
                     requests: session,
                     sent: 0,
@@ -890,7 +1062,7 @@ mod tests {
         let account = reloaded
             .read_with(cx, |store, cx| store.account_for_project(&project, cx))
             .unwrap();
-        assert_eq!(account.config_dir, "/work");
+        assert_eq!(account.config_dir.as_deref(), Some("/work"));
 
         refresh(EditPredictionRequestTrigger::BufferEdit, cx);
         let request = requests.next().await.unwrap();
@@ -957,7 +1129,7 @@ mod tests {
         store.update(cx, |store, cx| {
             store.choose_account(&project, "Claude Work".into(), cx);
             store.sessions.insert(
-                ("/work".into(), "test-model".into()),
+                (Some("/work".into()), "test-model".into()),
                 Session {
                     requests: session,
                     sent: 0,
@@ -1008,6 +1180,11 @@ mod tests {
                     "type": "custom",
                     "command": "npx",
                     "env": { "CLAUDE_CONFIG_DIR": "/work" }
+                },
+                "Claude Personal": {
+                    "type": "custom",
+                    "command": "npx",
+                    "env": { "CLAUDE_CONFIG_DIR": "/personal" }
                 },
                 "Other Agent": { "type": "custom", "command": "other" }
             },

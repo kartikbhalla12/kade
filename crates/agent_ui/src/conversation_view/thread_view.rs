@@ -1,5 +1,5 @@
 use crate::{
-    CycleResponseSpeed, DEFAULT_THREAD_TITLE, SelectPermissionGranularity,
+    AttachFiles, CycleResponseSpeed, DEFAULT_THREAD_TITLE, SelectPermissionGranularity,
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},
     entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
     open_abs_path_at_point, project_path_for_file_link,
@@ -47,19 +47,27 @@ use project::ResolvedPath;
 use settings::update_settings_file_with_completion;
 use ui::{
     ButtonLike, CalloutBorderPosition, Checkbox, Indicator, SpinnerLabel, SpinnerVariant,
-    SplitButton, SplitButtonStyle, Tab, ToggleState,
+    SplitButton, SplitButtonStyle, ToggleState,
 };
 use url::Url;
 use util::markdown::source_position_from_fragment;
 use workspace::{OpenOptions, SERIALIZATION_THROTTLE_TIME, notifications::NotifyTaskExt as _};
 
+use super::context_chips::{ContextChips, SelectionBar};
 use super::elicitation::{
     ElicitationCard, ElicitationCardHandlers, ElicitationFormState, should_render_elicitation,
 };
+use super::stop_confirmation::StopConfirmation;
 use super::subagent_card::{
     AcpSubagentCard, SubagentCardId, SubagentCardState, SubagentStatus, acp_subagent_card,
 };
+use super::subagent_strip::{SubagentAttention, SubagentPhase, SubagentStripState};
 use super::*;
+
+mod edit_card;
+mod entry_groups;
+pub(crate) mod transcript;
+mod user_messages;
 
 /// How a parent's view names a subagent. An ACP parent's own title for the subagent
 /// describes it in that view, so it wins over the subagent's title for itself.
@@ -97,6 +105,10 @@ pub(super) struct SavedSubmission {
 }
 
 impl ThreadRecovery {
+    pub(super) fn is_empty(&self) -> bool {
+        self.submissions.is_empty() && self.draft.is_empty() && self.queued.is_empty()
+    }
+
     pub(super) fn to_json(
         session_id: Option<&acp_v2::SessionId>,
         recovery: Option<&Self>,
@@ -767,6 +779,7 @@ pub struct ThreadView {
     /// has explicitly acknowledged. Until a prompt's tool call is in this set,
     /// its allow buttons stay disabled. See [`Self::sandbox_confusable_findings`].
     acknowledged_confusable_warnings: HashSet<acp_v2::ToolCallId>,
+    pub(super) subagent_strip: SubagentStripState,
     pub subagent_scroll_handles: RefCell<HashMap<acp_v2::SessionId, ScrollHandle>>,
     pub edits_expanded: bool,
     pub plan_expanded: bool,
@@ -782,6 +795,7 @@ pub struct ThreadView {
     pub history_unavailable: bool,
     elicitation_form_states: HashMap<ElicitationEntryId, ElicitationFormState>,
     pub _cancel_task: Option<Task<()>>,
+    pub(super) stop_confirmation: Option<StopConfirmation>,
     _save_task: Option<Task<()>>,
     _draft_resolve_task: Option<Task<()>>,
     _sandbox_status_refresh_task: Option<Task<()>>,
@@ -823,6 +837,10 @@ pub struct ThreadView {
     dismissed_skill_loading_issues: HashSet<SkillLoadingIssue>,
     pub(crate) thread_search_bar: Option<Entity<super::thread_search_bar::ThreadSearchBar>>,
     pub(crate) thread_search_visible: bool,
+    /// `None` for subagents, which have no message box to add context to.
+    pub(super) context_chips: Option<Entity<ContextChips>>,
+    pub(super) selection_bar: Option<SelectionBar>,
+    transcript: transcript::Transcript,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -972,6 +990,11 @@ impl ThreadView {
         if !thread.uses_reported_activity() || !thread.is_observation_closed() {
             return None;
         }
+        Some(self.snapshot_input(cx))
+    }
+
+    pub(super) fn snapshot_input(&self, cx: &App) -> ThreadRecovery {
+        let thread = self.thread.read(cx);
         let editor = self.message_editor.read(cx);
         let draft = if editor.editor().read(cx).read_only(cx) {
             thread
@@ -981,7 +1004,7 @@ impl ThreadView {
         } else {
             editor.draft_content_blocks_snapshot(cx)
         };
-        Some(ThreadRecovery {
+        ThreadRecovery {
             session_id: thread.session_id().clone(),
             work_dirs: thread.work_dirs().cloned(),
             title: thread.title(),
@@ -1008,7 +1031,7 @@ impl ThreadView {
                     }
                 })
                 .collect(),
-        })
+        }
     }
 
     pub(super) fn restore_recovery(
@@ -1072,8 +1095,11 @@ impl ThreadView {
             }
         }));
 
-        let has_slash_completions = session_capabilities.read().has_slash_completions();
-        let placeholder = placeholder_text(agent_display_name.as_ref(), has_slash_completions);
+        subscriptions.push(cx.subscribe(&thread, |this, _, event, cx| {
+            this.update_transcript(event, cx);
+        }));
+
+        let placeholder = placeholder_text(agent_display_name.as_ref());
 
         let mut should_auto_submit = false;
         let mut show_external_source_prompt_warning = false;
@@ -1378,6 +1404,7 @@ impl ThreadView {
             collapsed_sandbox_authorization_details: HashSet::default(),
             collapsed_sandbox_network_details: HashSet::default(),
             acknowledged_confusable_warnings: HashSet::default(),
+            subagent_strip: SubagentStripState::default(),
             subagent_scroll_handles: RefCell::new(HashMap::default()),
             edits_expanded: false,
             plan_expanded: false,
@@ -1392,6 +1419,7 @@ impl ThreadView {
             new_server_version_available: None,
             elicitation_form_states: HashMap::default(),
             _cancel_task: None,
+            stop_confirmation: None,
             _save_task: None,
             _draft_resolve_task: None,
             _sandbox_status_refresh_task: None,
@@ -1418,12 +1446,16 @@ impl ThreadView {
             dismissed_skill_loading_issues: HashSet::default(),
             thread_search_bar: None,
             thread_search_visible: false,
+            context_chips: None,
+            selection_bar: None,
+            transcript: transcript::Transcript::new(cx),
         };
 
         this.sync_reported_activity(cx);
         this.sync_generating_indicator(cx);
         this.sync_editor_mode(cx);
         this.sync_existing_elicitation_states(window, cx);
+        this.rebuild_transcript(cx);
         let list_state_for_scroll = this.list_state.clone();
         let thread_view = cx.entity().downgrade();
 
@@ -1442,6 +1474,7 @@ impl ThreadView {
                                 thread.set_ui_scroll_position(Some(scroll_top));
                             });
                         }
+                        this.dismiss_selection_bar(cx);
                         this.schedule_save(cx);
                     });
                 });
@@ -1500,11 +1533,7 @@ impl ThreadView {
         match event {
             MessageEditorEvent::Send => self.send(window, cx),
             MessageEditorEvent::SendImmediately => self.interrupt_and_send(window, cx),
-            MessageEditorEvent::Cancel => {
-                if !self.close_thread_search(window, cx) {
-                    self.cancel_generation(cx);
-                }
-            }
+            MessageEditorEvent::Cancel => self.handle_escape(window, cx),
             MessageEditorEvent::Focus => {
                 self.cancel_editing(&Default::default(), window, cx);
             }
@@ -1586,7 +1615,9 @@ impl ThreadView {
                 .get(thread.profile())
                 .is_some_and(|profile| profile.tools.is_empty())
         });
-        message_editor.update(cx, |message_editor, cx| message_editor.contents(expand, cx))
+        let contents =
+            message_editor.update(cx, |message_editor, cx| message_editor.contents(expand, cx));
+        self.with_selection_context(message_editor, contents, cx)
     }
 
     pub fn current_model_id(&self, cx: &App) -> Option<String> {
@@ -1608,7 +1639,7 @@ impl ThreadView {
         self.parent_session_id.is_some()
     }
 
-    fn has_visible_conversation(&self, cx: &App) -> bool {
+    pub(crate) fn has_visible_conversation(&self, cx: &App) -> bool {
         self.generating_indicator_in_list
             || self.thread.read(cx).entries().iter().any(|entry| {
                 !matches!(entry, AgentThreadEntry::UserMessage(message)
@@ -1696,6 +1727,11 @@ impl ThreadView {
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::SendImmediately) => {}
             ViewEvent::MessageEditorEvent(editor, MessageEditorEvent::Send) => {
                 self.regenerate(event.entry_index, editor.clone(), window, cx);
+            }
+            ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::Cancel)
+                if self.is_subagent() =>
+            {
+                self.close_subagent(window, cx);
             }
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::Cancel) => {
                 self.cancel_editing(&Default::default(), window, cx);
@@ -2853,6 +2889,7 @@ impl ThreadView {
     }
 
     pub fn cancel_generation(&mut self, cx: &mut Context<Self>) {
+        self.stop_confirmation.take();
         self.thread_retry_status.take();
         self.thread_error.take();
         self.message_queue.pause();
@@ -2887,7 +2924,11 @@ impl ThreadView {
         .detach();
     }
 
-    fn cancel_thread(&self, thread: &Entity<AcpThread>, cx: &mut Context<Self>) -> Task<()> {
+    pub(super) fn cancel_thread(
+        &self,
+        thread: &Entity<AcpThread>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         let cancellation = thread.update(cx, |thread, cx| thread.cancel(cx));
         cx.spawn(async move |this, cx| {
             if let Err(error) = cancellation.await {
@@ -4248,9 +4289,7 @@ impl ThreadView {
         let has_plan = plan.is_some();
         let queue_is_empty = !self.has_queued_messages();
 
-        let awaiting_permission = self
-            .render_main_agent_awaiting_permission(window, cx)
-            .or_else(|| self.render_subagents_awaiting_permission(cx));
+        let awaiting_permission = self.render_main_agent_awaiting_permission(window, cx);
         let generic_permissions = self.render_generic_permissions(cx);
         let awaiting_permission = match (generic_permissions, awaiting_permission) {
             (Some(generic), Some(legacy)) => Some(
@@ -4298,9 +4337,8 @@ impl ThreadView {
                     .max_w_full()
                     .bg(self.activity_bar_bg(cx))
                     .border_1()
-                    .border_b_0()
                     .border_color(cx.theme().colors().border)
-                    .rounded_t_md()
+                    .rounded_lg()
                     .when(opaque_window, |this| {
                         this.shadow(vec![
                             gpui::BoxShadow::new(px(1.), px(-1.), gpui::black().opacity(0.12))
@@ -4586,35 +4624,6 @@ impl ThreadView {
             )
     }
 
-    fn collect_subagent_items_for_sessions(
-        entries: &[AgentThreadEntry],
-        awaiting_session_ids: &[acp_v2::SessionId],
-        cx: &App,
-    ) -> Vec<(SharedString, usize)> {
-        let tool_calls_by_session: HashMap<_, _> = entries
-            .iter()
-            .enumerate()
-            .filter_map(|(entry_ix, entry)| {
-                let AgentThreadEntry::ToolCall(tool_call) = entry else {
-                    return None;
-                };
-                let info = tool_call.subagent_session_info.as_ref()?;
-                let summary_text = tool_call.label.read(cx).source().to_string();
-                let subagent_summary = if summary_text.is_empty() {
-                    SharedString::from("Subagent")
-                } else {
-                    SharedString::from(summary_text)
-                };
-                Some((info.session_id.clone(), (subagent_summary, entry_ix)))
-            })
-            .collect();
-
-        awaiting_session_ids
-            .iter()
-            .filter_map(|session_id| tool_calls_by_session.get(session_id).cloned())
-            .collect()
-    }
-
     fn permission_tool_call<'a>(
         thread: &'a AcpThread,
         request: &acp_v2::RequestPermissionRequest,
@@ -4675,7 +4684,13 @@ impl ThreadView {
         let conversation = self.conversation.read(cx);
         let mut cards = Vec::new();
         for (session_id, request_ids) in &conversation.permission_requests {
-            if self.is_subagent() && session_id != &self.session_id {
+            // The strip's row opens the subagent at its request, once there is a view to open.
+            if session_id != &self.session_id
+                && (self.is_subagent()
+                    || self.server_view.upgrade().is_some_and(|server_view| {
+                        server_view.read(cx).thread_view(session_id).is_some()
+                    }))
+            {
                 continue;
             }
             let Some(thread) = conversation.threads.get(session_id) else {
@@ -4844,104 +4859,6 @@ impl ThreadView {
                     ),
             )
             .into_any()
-    }
-
-    fn render_subagents_awaiting_permission(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let awaiting = self.conversation.read(cx).subagents_awaiting_permission(cx);
-
-        if awaiting.is_empty() {
-            return None;
-        }
-
-        let awaiting_session_ids: Vec<_> = awaiting
-            .iter()
-            .map(|(session_id, _)| session_id.clone())
-            .collect();
-
-        let thread = self.thread.read(cx);
-        let entries = thread.entries();
-        let subagent_items =
-            Self::collect_subagent_items_for_sessions(entries, &awaiting_session_ids, cx);
-
-        if subagent_items.is_empty() {
-            return None;
-        }
-
-        let item_count = subagent_items.len();
-
-        Some(
-            v_flex()
-                .child(
-                    h_flex()
-                        .py_1()
-                        .px_2()
-                        .w_full()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(cx.theme().colors().border)
-                        .child(
-                            Label::new("Subagents Awaiting Permission:")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(Label::new(item_count.to_string()).size(LabelSize::Small)),
-                )
-                .child(
-                    v_flex().children(subagent_items.into_iter().enumerate().map(
-                        |(ix, (label, entry_ix))| {
-                            let is_last = ix == item_count - 1;
-                            let group = format!("group-{}", entry_ix);
-
-                            h_flex()
-                                .cursor_pointer()
-                                .id(format!("subagent-permission-{}", entry_ix))
-                                .group(&group)
-                                .p_1()
-                                .pl_2()
-                                .min_w_0()
-                                .w_full()
-                                .gap_1()
-                                .justify_between()
-                                .bg(cx.theme().colors().editor_background)
-                                .hover(|s| s.bg(cx.theme().colors().element_hover))
-                                .when(!is_last, |this| {
-                                    this.border_b_1().border_color(cx.theme().colors().border)
-                                })
-                                .child(
-                                    h_flex()
-                                        .gap_1p5()
-                                        .child(
-                                            Icon::new(IconName::Circle)
-                                                .size(IconSize::XSmall)
-                                                .color(Color::Warning),
-                                        )
-                                        .child(
-                                            Label::new(label)
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted)
-                                                .truncate(),
-                                        ),
-                                )
-                                .child(
-                                    div().visible_on_hover(&group).child(
-                                        Label::new("Scroll to Subagent")
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted)
-                                            .truncate(),
-                                    ),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.list_state.scroll_to(ListOffset {
-                                        item_ix: entry_ix,
-                                        offset_in_item: px(0.0),
-                                    });
-                                    cx.notify();
-                                }))
-                        },
-                    )),
-                )
-                .into_any(),
-        )
     }
 
     pub(crate) fn render_main_agent_awaiting_permission(
@@ -5666,147 +5583,13 @@ impl ThreadView {
             )
     }
 
-    fn is_subagent_canceled_or_failed(&self, cx: &App) -> bool {
-        let Some(parent_session_id) = self.parent_session_id.as_ref() else {
-            return false;
-        };
-
-        // A subagent that reports its own state shows that. Otherwise, as for a native
-        // subagent saved before it recorded outcomes, its outcome is its parent's tool call.
-        let thread = self.thread.read(cx);
-        if thread.subagent_association().is_some() && thread.has_received_session_state() {
-            return SubagentCardState::from_acp_subagent(thread, None)
-                .status
-                .is_failed_or_canceled();
-        }
-
-        let my_session_id = thread.session_id().clone();
-
-        self.server_view
-            .upgrade()
-            .and_then(|sv| sv.read(cx).thread_view(parent_session_id))
-            .is_some_and(|parent_view| {
-                parent_view
-                    .read(cx)
-                    .thread
-                    .read(cx)
-                    .tool_call_for_subagent(&my_session_id)
-                    .is_some_and(|tool_call| {
-                        SubagentStatus::from_tool_call(tool_call, cx).is_failed_or_canceled()
-                    })
-            })
-    }
-
-    pub(crate) fn render_subagent_titlebar(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.parent_session_id.is_none() {
-            return None;
-        }
-        let parent_session_id = self.thread.read(cx).parent_session_id()?.clone();
-
-        let server_view = self.server_view.clone();
-        let thread = self.thread.clone();
-        let is_done = thread.read(cx).status() == ThreadStatus::Idle;
-        let is_canceled_or_failed = self.is_subagent_canceled_or_failed(cx);
-        // An ACP subagent can only be cancelled when its parent advertises `cancel` for it.
-        let can_stop = !is_done
-            && thread
-                .read(cx)
-                .subagent_association()
-                .is_none_or(|association| association.can_cancel);
-
-        let max_content_width = AgentSettings::get_global(cx).max_content_width;
-
-        Some(
-            h_flex()
-                .w_full()
-                .h(Tab::container_height(cx))
-                .border_b_1()
-                .when(is_done && is_canceled_or_failed, |this| {
-                    this.border_dashed()
-                })
-                .border_color(cx.theme().colors().border)
-                .bg(cx.theme().colors().editor_background.opacity(0.2))
-                .child(
-                    h_flex()
-                        .size_full()
-                        .when_some(max_content_width, |this, max_w| this.max_w(max_w).mx_auto())
-                        .pl_2()
-                        .pr_1()
-                        .flex_shrink_0()
-                        .justify_between()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .gap_2()
-                                .child(
-                                    Icon::new(IconName::ForwardArrowUp)
-                                        .size(IconSize::Small)
-                                        .color(Color::Muted),
-                                )
-                                .child(self.title_editor.clone())
-                                .when(is_done && is_canceled_or_failed, |this| {
-                                    this.child(Icon::new(IconName::Close).color(Color::Error))
-                                })
-                                .when(is_done && !is_canceled_or_failed, |this| {
-                                    this.child(Icon::new(IconName::Check).color(Color::Success))
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_0p5()
-                                .when(can_stop, |this| {
-                                    this.child(
-                                        div()
-                                            .debug_selector(|| "subagent-titlebar-stop".into())
-                                            .child(
-                                                IconButton::new("stop_subagent", IconName::Stop)
-                                                    .icon_size(IconSize::Small)
-                                                    .icon_color(Color::Error)
-                                                    .tooltip(Tooltip::text("Stop Subagent"))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.cancel_thread(&thread, cx)
-                                                                .detach();
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                })
-                                .child(
-                                    IconButton::new("minimize_subagent", IconName::Dash)
-                                        .icon_size(IconSize::Small)
-                                        .tooltip(Tooltip::text("Minimize Subagent"))
-                                        .on_click(move |_, window, cx| {
-                                            let _ = server_view.update(cx, |server_view, cx| {
-                                                server_view.navigate_to_thread(
-                                                    parent_session_id.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                ),
-                        ),
-                ),
-        )
-    }
-
     pub(crate) fn render_message_editor(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.is_subagent() {
-            return h_flex()
-                .px_2()
-                .py_1()
-                .children(
-                    self.config_options_view
-                        .clone()
-                        .filter(|view| view.read(cx).is_read_only()),
-                )
-                .into_any_element();
+            return self.render_subagent_footer(cx);
         }
 
         let focus_handle = self.message_editor.focus_handle(cx);
@@ -5821,7 +5604,6 @@ impl ThreadView {
 
         let max_content_width = AgentSettings::get_global(cx).max_content_width;
         let has_messages = self.has_visible_conversation(cx);
-        let fills_container = !has_messages || editor_expanded;
         let composer_is_read_only = self.message_editor.read(cx).editor().read(cx).read_only(cx);
         let discard_draft_button = composer_is_read_only.then(|| {
             div()
@@ -5842,17 +5624,14 @@ impl ThreadView {
 
         h_flex()
             .py_2()
-            .bg(editor_bg_color)
             .justify_center()
             .on_action(cx.listener(Self::handle_message_editor_move_up))
             .map(|this| {
                 if has_messages {
                     this.on_action(cx.listener(Self::expand_message_editor))
-                        .border_t_1()
-                        .border_color(cx.theme().colors().border)
                         .when(editor_expanded, |this| this.h(vh(0.8, window)))
                 } else {
-                    this.flex_1().size_full()
+                    this.flex_1().size_full().items_end()
                 }
             })
             .child(
@@ -5860,99 +5639,116 @@ impl ThreadView {
                     .when_some(max_content_width, |this, max_w| this.flex_basis(max_w))
                     .when(max_content_width.is_none(), |this| this.w_full())
                     .min_w_0()
-                    .when(fills_container, |this| this.h_full())
+                    .when(editor_expanded, |this| this.h_full())
                     .px_2()
                     .flex_shrink_1()
                     .flex_grow_0()
-                    .justify_between()
                     .gap_2()
+                    .children(self.render_context_chips(cx))
                     .child(
                         v_flex()
-                            .relative()
+                            .debug_selector(|| "message-box".into())
                             .w_full()
                             .min_h_0()
-                            .when(fills_container, |this| this.flex_1())
-                            .pt_1()
-                            .pr_2p5()
-                            .capture_action(
-                                cx.listener(Self::handle_message_editor_toggle_soft_wrap),
-                            )
-                            .capture_action(
-                                cx.listener(Self::handle_message_editor_chat_with_follow),
-                            )
-                            .child(self.message_editor.clone())
-                            .when(has_messages, |this| {
-                                this.child(
-                                    h_flex()
-                                        .absolute()
-                                        .top_0()
-                                        .right_0()
-                                        .opacity(0.5)
-                                        .hover(|s| s.opacity(1.0))
-                                        .child(
-                                            IconButton::new("toggle-height", expand_icon)
-                                                .icon_size(IconSize::Small)
-                                                .icon_color(Color::Muted)
-                                                .tooltip({
-                                                    move |_window, cx| {
-                                                        Tooltip::for_action_in(
-                                                            expand_tooltip,
-                                                            &ExpandMessageEditor,
-                                                            &focus_handle,
-                                                            cx,
-                                                        )
-                                                    }
-                                                })
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.expand_message_editor(
-                                                        &ExpandMessageEditor,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
-                                        ),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .flex_none()
-                            .flex_wrap()
+                            .when(editor_expanded, |this| this.flex_1())
                             .justify_between()
+                            .gap_1p5()
+                            .p_1p5()
+                            .rounded_xl()
+                            .border_1()
+                            .border_color(cx.theme().colors().border)
+                            .bg(editor_bg_color)
                             .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .flex_wrap()
-                                    .gap_0p5()
-                                    .child(self.render_add_context_button(cx))
-                                    .child(self.render_follow_toggle(cx))
-                                    .map(|this| match &self.config_options_view {
-                                        Some(config_view) => this
-                                            .children(config_view.read(cx).response_controls(cx)),
-                                        None => this
-                                            .children(self.render_fast_mode_control(cx))
-                                            .children(self.render_thinking_control(cx)),
+                                v_flex()
+                                    .relative()
+                                    .w_full()
+                                    .min_h_0()
+                                    .when(editor_expanded, |this| this.flex_1())
+                                    .pt_1()
+                                    .px_1()
+                                    .pr_6()
+                                    .capture_action(
+                                        cx.listener(Self::handle_message_editor_toggle_soft_wrap),
+                                    )
+                                    .capture_action(
+                                        cx.listener(Self::handle_message_editor_chat_with_follow),
+                                    )
+                                    .child(self.message_editor.clone())
+                                    .when(has_messages, |this| {
+                                        this.child(
+                                            h_flex()
+                                                .absolute()
+                                                .top_0()
+                                                .right_0()
+                                                .opacity(0.5)
+                                                .hover(|s| s.opacity(1.0))
+                                                .child(
+                                                    IconButton::new("toggle-height", expand_icon)
+                                                        .icon_size(IconSize::Small)
+                                                        .icon_color(Color::Muted)
+                                                        .tooltip({
+                                                            move |_window, cx| {
+                                                                Tooltip::for_action_in(
+                                                                    expand_tooltip,
+                                                                    &ExpandMessageEditor,
+                                                                    &focus_handle,
+                                                                    cx,
+                                                                )
+                                                            }
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.expand_message_editor(
+                                                                    &ExpandMessageEditor,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
                                     }),
                             )
                             .child(
                                 h_flex()
+                                    .w_full()
                                     .min_w_0()
+                                    .flex_none()
                                     .flex_wrap()
-                                    .gap_1()
-                                    .children(self.render_activity_status_label(cx))
-                                    .children(discard_draft_button)
-                                    .children(self.render_token_usage(cx))
-                                    .children(self.render_thread_only_indicator(cx))
-                                    .children(self.profile_selector.clone())
-                                    .map(|this| match self.config_options_view.clone() {
-                                        Some(config_view) => this.child(config_view),
-                                        None => this
-                                            .children(self.mode_selector.clone())
-                                            .children(self.model_selector.clone()),
-                                    })
-                                    .child(self.render_send_button(cx)),
+                                    .justify_between()
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .gap_0p5()
+                                            .child(self.render_add_context_button(cx))
+                                            .children(self.render_following_button(cx))
+                                            .map(|this| match &self.config_options_view {
+                                                Some(config_view) => this
+                                                    .children(config_view.read(cx).mode_control()),
+                                                None => this
+                                                    .children(self.render_fast_mode_control(cx))
+                                                    .children(self.render_thinking_control(cx)),
+                                            }),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .gap_1()
+                                            .children(self.render_activity_status_label(cx))
+                                            .children(discard_draft_button)
+                                            .children(self.render_token_usage(cx))
+                                            .children(self.render_thread_only_indicator(cx))
+                                            .children(self.profile_selector.clone())
+                                            .map(|this| match self.config_options_view.clone() {
+                                                Some(config_view) => this.child(config_view),
+                                                None => this
+                                                    .children(self.mode_selector.clone())
+                                                    .children(self.model_selector.clone()),
+                                            })
+                                            .child(self.render_send_button(cx)),
+                                    ),
                             ),
                     ),
             )
@@ -6347,6 +6143,7 @@ impl ThreadView {
         let stroke_width = px(2.);
 
         let percentage = format!("{}%", (progress_ratio * 100.0).round() as u32);
+        let context_label = format!("{percentage} context");
 
         let tooltip_separator_color = Color::Custom(cx.theme().colors().text_disabled.opacity(0.6));
 
@@ -6484,13 +6281,14 @@ impl ThreadView {
         } else {
             Some(
                 h_flex()
-                    .id("circular_progress_tokens")
-                    .mt_px()
+                    .id("context-usage")
+                    .debug_selector(|| "context-usage".into())
+                    .flex_none()
                     .mr_1()
                     .child(
-                        CircularProgress::new(used_tokens as f32, max_tokens as f32, ring_size, cx)
-                            .stroke_width(stroke_width)
-                            .progress_color(progress_color(progress_ratio)),
+                        Label::new(context_label)
+                            .size(LabelSize::Small)
+                            .color(Color::Custom(progress_color(progress_ratio))),
                     )
                     .hoverable_tooltip(build_tooltip)
                     .into_any_element(),
@@ -7077,13 +6875,14 @@ impl ThreadView {
                 .icon_color(Color::Error)
                 .style(ButtonStyle::Tinted(TintColor::Error))
                 .tooltip(move |_window, cx| {
-                    Tooltip::for_action(
+                    Tooltip::with_meta(
                         if is_unconfirmed {
                             "Request Stop (Activity Unconfirmed)"
                         } else {
                             "Stop Generation"
                         },
-                        &editor::actions::Cancel,
+                        None,
+                        "Or press Escape twice",
                         cx,
                     )
                 })
@@ -7193,38 +6992,71 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
         let message_editor = self.message_editor.clone();
-        let workspace = self.workspace.clone();
         let session_capabilities = self.session_capabilities.read();
         let supports_images = session_capabilities.supports_images();
         let supports_embedded_context = session_capabilities.supports_embedded_context();
         let available_skills = session_capabilities.completion_skills();
         drop(session_capabilities);
 
-        let has_editor_selection = workspace
-            .upgrade()
-            .and_then(|ws| {
-                ws.read(cx)
-                    .active_item(cx)
-                    .and_then(|item| item.downcast::<Editor>())
+        let weak_self = cx.weak_entity();
+        let follow = ContextMenuEntry::new(self.follow_label(false))
+            .icon(IconName::Crosshair)
+            .icon_color(Color::Muted)
+            .icon_size(IconSize::XSmall)
+            .toggleable(IconPosition::End, self.is_following(cx))
+            .action(Follow.boxed_clone())
+            .handler({
+                let weak_self = weak_self.clone();
+                move |window, cx| {
+                    weak_self
+                        .update(cx, |this, cx| {
+                            this.toggle_following(window, cx);
+                            cx.notify();
+                        })
+                        .log_err();
+                }
             })
-            .is_some_and(|editor| {
-                editor.update(cx, |editor, cx| {
-                    editor.has_non_empty_selection(&editor.display_snapshot(cx))
-                })
+            .documentation_aside(ui::DocumentationSide::Right, |_| {
+                Label::new("Shows the files that the agent reads and edits, as it works.")
+                    .into_any_element()
             });
-
-        let has_terminal_selection = workspace
-            .upgrade()
-            .and_then(|ws| ws.read(cx).panel::<TerminalPanel>(cx))
-            .is_some_and(|panel| !panel.read(cx).terminal_selections(cx).is_empty());
-
-        let has_selection = has_editor_selection || has_terminal_selection;
 
         ContextMenu::build(window, cx, move |menu, _window, _cx| {
             menu.key_context("AddContextMenu")
                 .item(
-                    ContextMenuEntry::new("Files & Directories")
-                        .icon(IconName::File)
+                    ContextMenuEntry::new("Attach Files or Folders…")
+                        .icon(IconName::Paperclip)
+                        .icon_color(Color::Muted)
+                        .icon_size(IconSize::XSmall)
+                        .action(AttachFiles.boxed_clone())
+                        .handler(move |window, cx| {
+                            weak_self
+                                .update(cx, |this, cx| {
+                                    this.attach_files(&AttachFiles, window, cx);
+                                })
+                                .log_err();
+                        }),
+                )
+                .item(
+                    ContextMenuEntry::new("Attach Images…")
+                        .icon(IconName::Image)
+                        .icon_color(Color::Muted)
+                        .icon_size(IconSize::XSmall)
+                        .disabled(!supports_images)
+                        .handler({
+                            let message_editor = message_editor.clone();
+                            move |window, cx| {
+                                message_editor.focus_handle(cx).focus(window, cx);
+                                message_editor.update(cx, |editor, cx| {
+                                    editor.add_images_from_picker(window, cx);
+                                });
+                            }
+                        }),
+                )
+                .separator()
+                .item(
+                    ContextMenuEntry::new("Mention a File")
+                        .icon(IconName::AtSign)
                         .icon_color(Color::Muted)
                         .icon_size(IconSize::XSmall)
                         .handler({
@@ -7238,7 +7070,7 @@ impl ThreadView {
                         }),
                 )
                 .item(
-                    ContextMenuEntry::new("Symbols")
+                    ContextMenuEntry::new("Mention a Symbol")
                         .icon(IconName::Code)
                         .icon_color(Color::Muted)
                         .icon_size(IconSize::XSmall)
@@ -7253,7 +7085,7 @@ impl ThreadView {
                         }),
                 )
                 .item(
-                    ContextMenuEntry::new("Threads")
+                    ContextMenuEntry::new("Mention a Chat")
                         .icon(IconName::Thread)
                         .icon_color(Color::Muted)
                         .icon_size(IconSize::XSmall)
@@ -7263,6 +7095,21 @@ impl ThreadView {
                                 message_editor.focus_handle(cx).focus(window, cx);
                                 message_editor.update(cx, |editor, cx| {
                                     editor.insert_context_type("thread", window, cx);
+                                });
+                            }
+                        }),
+                )
+                .item(
+                    ContextMenuEntry::new("Branch Changes")
+                        .icon(IconName::GitBranch)
+                        .icon_color(Color::Muted)
+                        .icon_size(IconSize::XSmall)
+                        .disabled(!supports_embedded_context)
+                        .handler({
+                            let message_editor = message_editor.clone();
+                            move |window, cx| {
+                                message_editor.update(cx, |editor, cx| {
+                                    editor.insert_branch_diff_crease(window, cx);
                                 });
                             }
                         }),
@@ -7280,51 +7127,8 @@ impl ThreadView {
                         }
                     })
                 })
-                .item(
-                    ContextMenuEntry::new("Image")
-                        .icon(IconName::Image)
-                        .icon_color(Color::Muted)
-                        .icon_size(IconSize::XSmall)
-                        .disabled(!supports_images)
-                        .handler({
-                            let message_editor = message_editor.clone();
-                            move |window, cx| {
-                                message_editor.focus_handle(cx).focus(window, cx);
-                                message_editor.update(cx, |editor, cx| {
-                                    editor.add_images_from_picker(window, cx);
-                                });
-                            }
-                        }),
-                )
-                .item(
-                    ContextMenuEntry::new("Selection")
-                        .icon(IconName::CursorIBeam)
-                        .icon_color(Color::Muted)
-                        .icon_size(IconSize::XSmall)
-                        .disabled(!has_selection)
-                        .handler({
-                            move |window, cx| {
-                                window.dispatch_action(
-                                    zed_actions::agent::AddSelectionToThread.boxed_clone(),
-                                    cx,
-                                );
-                            }
-                        }),
-                )
-                .item(
-                    ContextMenuEntry::new("Branch Diff")
-                        .icon(IconName::GitBranch)
-                        .icon_color(Color::Muted)
-                        .icon_size(IconSize::XSmall)
-                        .disabled(!supports_embedded_context)
-                        .handler({
-                            move |window, cx| {
-                                message_editor.update(cx, |editor, cx| {
-                                    editor.insert_branch_diff_crease(window, cx);
-                                });
-                            }
-                        }),
-                )
+                .separator()
+                .item(follow)
         })
     }
 
@@ -7347,43 +7151,37 @@ impl ThreadView {
             })
     }
 
-    fn render_follow_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let following = self.is_following(cx);
-
-        let tooltip_label = if following {
-            if self.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
-                format!("Stop Following the {}", self.agent_id)
-            } else {
-                format!("Stop Following {}", self.agent_id)
-            }
+    fn follow_label(&self, following: bool) -> String {
+        let article = if self.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
+            "the "
         } else {
-            if self.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
-                format!("Follow the {}", self.agent_id)
-            } else {
-                format!("Follow {}", self.agent_id)
-            }
+            ""
         };
+        let action = if following {
+            "Stop Following"
+        } else {
+            "Follow"
+        };
+        format!("{action} {article}{}", self.agent_display_name)
+    }
 
-        IconButton::new("follow-agent", IconName::Crosshair)
-            .icon_size(IconSize::Small)
-            .icon_color(Color::Muted)
-            .toggle_state(following)
-            .selected_icon_color(Some(Color::Custom(cx.theme().players().agent().cursor)))
-            .tooltip(move |_window, cx| {
-                if following {
-                    Tooltip::for_action(tooltip_label.clone(), &Follow, cx)
-                } else {
-                    Tooltip::with_meta(
-                        tooltip_label.clone(),
-                        Some(&Follow),
-                        "Track the agent's location as it reads and edits files.",
-                        cx,
-                    )
-                }
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_following(window, cx);
-            }))
+    /// Following starts in the add menu. The button only shows that it is on, and stops it.
+    fn render_following_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.is_following(cx) {
+            return None;
+        }
+        let label = self.follow_label(true);
+        Some(
+            IconButton::new("follow-agent", IconName::Crosshair)
+                .icon_size(IconSize::Small)
+                .toggle_state(true)
+                .selected_icon_color(Some(Color::Custom(cx.theme().players().agent().cursor)))
+                .tooltip(move |_window, cx| Tooltip::for_action(label.clone(), &Follow, cx))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_following(window, cx);
+                    cx.notify();
+                })),
+        )
     }
 }
 
@@ -7817,6 +7615,7 @@ impl ThreadView {
         list(
             self.list_state.clone(),
             cx.processor(move |this, index: usize, window, cx| {
+                this.prepare_edit_card(index, window, cx);
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
                     let rendered = this.render_entry(index, entries.len(), entry, window, cx);
@@ -7856,6 +7655,7 @@ impl ThreadView {
         let mut assistant_message_is_blank = false;
 
         let primary = match &entry {
+            _ if self.is_entry_folded(entry_ix, cx) => Empty.into_any_element(),
             AgentThreadEntry::UserMessage(message) => {
                 if message.content.source_blocks().is_empty() {
                     return Empty.into_any_element();
@@ -7870,159 +7670,7 @@ impl ThreadView {
                     return Empty.into_any_element();
                 };
 
-                let editing = self.editing_message == Some(entry_ix);
-                let editor_focus = editor.focus_handle(cx).is_focused(window);
-                let focus_border = cx.theme().colors().border_focused;
-                // Drop shadows render as a dark halo on transparent windows.
-                let opaque_window = cx.theme().window_background_appearance()
-                    == gpui::WindowBackgroundAppearance::Opaque;
-
-                let is_subagent = self.is_subagent();
-                let rewind_target = self.thread.read(cx).edit_target(entry_ix, cx);
-                let is_editable = rewind_target.is_some();
-                let agent_name = if is_subagent {
-                    "subagents".into()
-                } else {
-                    self.agent_id.clone()
-                };
-
-                v_flex()
-                    .id(("user_message", entry_ix))
-                    .map(|this| {
-                        if is_first_indented {
-                            this.pt_0p5()
-                        } else {
-                            this.pt_2()
-                        }
-                    })
-                    .pb_3()
-                    .px_2()
-                    .gap_1p5()
-                    .w_full()
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                div()
-                                    .py_3()
-                                    .px_2()
-                                    .rounded_md()
-                                    .bg(cx.theme().colors().editor_background)
-                                    .border_1()
-                                    .when(is_indented, |this| {
-                                        this.py_2().px_2().when(opaque_window, |this| {
-                                            this.shadow_sm()
-                                        })
-                                    })
-                                    .border_color(cx.theme().colors().border)
-                                    .map(|this| {
-                                        if !is_editable {
-                                            if is_subagent {
-                                                return this.border_dashed();
-                                            }
-                                            return this;
-                                        }
-                                        if editing && editor_focus {
-                                            return this.border_color(focus_border);
-                                        }
-                                        if editing && !editor_focus {
-                                            return this.border_dashed()
-                                        }
-                                        this.when(opaque_window, |this| this.shadow_md())
-                                            .hover(|s| {
-                                                s.border_color(focus_border.opacity(0.8))
-                                            })
-                                    })
-                                    .text_xs()
-                                    .child(editor.clone().into_any_element())
-                            )
-                            .when(editor_focus, |this| {
-                                let base_container = h_flex()
-                                    .absolute()
-                                    .top_neg_3p5()
-                                    .right_3()
-                                    .gap_1()
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(cx.theme().colors().border)
-                                    .bg(cx.theme().colors().editor_background)
-                                    .overflow_hidden();
-
-                                let is_loading_contents = self.is_loading_contents;
-                                if is_editable {
-                                    this.child(
-                                        base_container
-                                            .child(
-                                                IconButton::new("cancel", IconName::Close)
-                                                    .disabled(is_loading_contents)
-                                                    .icon_color(Color::Error)
-                                                    .icon_size(IconSize::XSmall)
-                                                    .on_click(cx.listener(Self::cancel_editing))
-                                            )
-                                            .child(
-                                                if is_loading_contents {
-                                                    div()
-                                                        .id("loading-edited-message-content")
-                                                        .tooltip(Tooltip::text("Loading Added Context…"))
-                                                        .child(loading_contents_spinner(IconSize::XSmall))
-                                                        .into_any_element()
-                                                } else {
-                                                    IconButton::new("regenerate", IconName::Return)
-                                                        .icon_color(Color::Muted)
-                                                        .icon_size(IconSize::XSmall)
-                                                        .tooltip(Tooltip::text(if matches!(rewind_target, Some(RewindTarget::Cursor(_))) {
-                                                            "Editing removes later messages. File changes are kept."
-                                                        } else {
-                                                            "Editing will restart the thread from this point."
-                                                        }))
-                                                        .on_click(cx.listener({
-                                                            let editor = editor.clone();
-                                                            move |this, _, window, cx| {
-                                                                this.regenerate(
-                                                                    entry_ix, editor.clone(), window, cx,
-                                                                );
-                                                            }
-                                                        })).into_any_element()
-                                                }
-                                            )
-                                    )
-                                } else {
-                                    this.child(
-                                        base_container
-                                            .border_dashed()
-                                            .child(IconButton::new("non_editable", IconName::PencilUnavailable)
-                                                .icon_size(IconSize::Small)
-                                                .icon_color(Color::Muted)
-                                                .style(ButtonStyle::Transparent)
-                                                .tooltip(Tooltip::element({
-                                                    let source_is_representable = message.can_edit_content();
-                                                    let agent_name = agent_name.clone();
-                                                    move |_, _| {
-                                                        v_flex()
-                                                            .gap_1()
-                                                            .child(Label::new("Unavailable Editing"))
-                                                            .child(
-                                                                div().max_w_64().child(
-                                                                    Label::new(if source_is_representable {
-                                                                        format!(
-                                                                            "This message cannot be edited in {}.",
-                                                                            agent_name
-                                                                        )
-                                                                    } else {
-                                                                        "This message contains unsupported content and cannot be edited or resent.".to_string()
-                                                                    })
-                                                                    .size(LabelSize::Small)
-                                                                    .color(Color::Muted),
-                                                                ),
-                                                            )
-                                                            .into_any_element()
-                                                    }
-                                                }))),
-                                    )
-                                }
-                            }),
-                    )
-                    .into_any()
+                self.render_user_message(entry_ix, message, editor, window, cx)
             }
             AgentThreadEntry::AssistantMessage(AssistantMessage {
                 chunks,
@@ -8177,6 +7825,8 @@ impl ThreadView {
                 }
             }
         };
+
+        let primary = self.with_group_line(entry_ix, primary, cx);
 
         let is_subagent_output = self.is_subagent()
             && matches!(entry, AgentThreadEntry::AssistantMessage(msg) if msg.is_subagent_output);
@@ -8755,6 +8405,7 @@ impl ThreadView {
     }
 
     pub(crate) fn scroll_to_entry(&mut self, entry_ix: usize, cx: &mut Context<Self>) {
+        let entry_ix = self.visible_entry_for(entry_ix, cx);
         self.list_state.scroll_to(ListOffset {
             item_ix: entry_ix,
             offset_in_item: px(0.),
@@ -8913,7 +8564,11 @@ impl ThreadView {
         }
 
         self.thread_search_visible = false;
-        self.message_editor.focus_handle(cx).focus(window, cx);
+        if self.is_subagent() {
+            self.focus_handle.focus(window, cx);
+        } else {
+            self.message_editor.focus_handle(cx).focus(window, cx);
+        }
         cx.notify();
         true
     }
@@ -8936,6 +8591,7 @@ impl ThreadView {
                     let view = view.clone();
                     cx.defer(move |cx| {
                         view.update(cx, |this, cx| {
+                            this.reveal_search_result(entry_ix, cx);
                             this.list_state.scroll_to(gpui::ListOffset {
                                 item_ix: entry_ix,
                                 offset_in_item: gpui::px(0.),
@@ -9001,10 +8657,7 @@ impl ThreadView {
     }
 
     pub(crate) fn sync_editor_mode(&mut self, cx: &mut Context<Self>) {
-        let has_messages = self.has_visible_conversation(cx);
-        let v2_empty_state = !has_messages;
-
-        if !has_messages {
+        if !self.has_visible_conversation(cx) {
             self.editor_expanded = false;
         }
 
@@ -9013,12 +8666,6 @@ impl ThreadView {
                 scale_ui_elements_with_buffer_font_size: false,
                 show_active_line_background: false,
                 sizing_behavior: SizingBehavior::ExcludeOverscrollMargin,
-            }
-        } else if v2_empty_state {
-            EditorMode::Full {
-                scale_ui_elements_with_buffer_font_size: false,
-                show_active_line_background: false,
-                sizing_behavior: SizingBehavior::Default,
             }
         } else {
             EditorMode::AutoHeight {
@@ -9337,6 +8984,7 @@ impl ThreadView {
                         .and_then(|markdown| markdown.context_menu_selected_text().cloned());
                     let selected_markdown = markdown
                         .and_then(|markdown| markdown.context_menu_selected_markdown().cloned());
+                    let quotable_text = selected_markdown.clone().filter(|_| !this.is_subagent());
 
                     let copy_this_agent_response =
                         ContextMenuEntry::new("Copy This Agent Response").handler({
@@ -9412,6 +9060,13 @@ impl ThreadView {
                                     ));
                                 },
                             )
+                        })
+                        .when_some(quotable_text, |menu, quotable_text| {
+                            menu.entry("Ask About This", None, move |window, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.ask_about(&quotable_text, window, cx);
+                                });
+                            })
                         })
                         .item(copy_this_agent_response)
                         .separator()
@@ -10155,6 +9810,19 @@ impl ThreadView {
         let needs_confirmation =
             matches!(tool_call.status(), ToolCallStatus::WaitingForConfirmation)
                 || generic_permissions.is_some();
+        if layout == ToolCallLayout::Standalone
+            && !needs_confirmation
+            && Self::has_compact_edit_card(tool_call)
+        {
+            return self.render_edit_card(
+                active_session_id,
+                entry_ix,
+                tool_call,
+                focus_handle,
+                window,
+                cx,
+            );
+        }
         let is_terminal_tool = matches!(tool_call.kind(), acp_v2::ToolKind::Execute);
 
         let is_edit = matches!(tool_call.kind(), acp_v2::ToolKind::Edit)
@@ -12307,12 +11975,12 @@ impl ThreadView {
                     cx,
                 )
             } else {
-                self.render_markdown(
+                let element = self.render_markdown(
                     markdown.clone(),
                     MarkdownStyle::themed(MarkdownFont::Agent, window, cx),
                     cx,
-                )
-                .into_any()
+                );
+                self.with_selection_bar(markdown, element, cx)
             }
         } else if let Some((resource, _)) = content.embedded_resource() {
             if tool_call.is_some() {
@@ -12649,280 +12317,182 @@ impl ThreadView {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let thread = thread_view
-            .as_ref()
-            .map(|view| view.read(cx).thread.clone());
-        let subagent_session_id = thread
-            .as_ref()
-            .map(|thread| thread.read(cx).session_id().clone());
-        let action_log = thread.as_ref().map(|thread| thread.read(cx).action_log());
-        let changed_buffers = action_log
-            .map(|log| log.read(cx).changed_buffers(cx).collect::<Vec<_>>())
-            .unwrap_or_default();
-
-        let is_pending_tool_call = thread_view
-            .as_ref()
-            .and_then(|tv| {
-                let sid = tv.read(cx).thread.read(cx).session_id();
-                self.conversation.read(cx).pending_tool_call(sid, cx)
-            })
-            .is_some();
-
-        let is_expanded = self.is_subagent_card_expanded(card_id, cx);
-        let files_changed = changed_buffers.len();
-        let diff_stats = DiffStats::all_files(changed_buffers, cx);
+        let subagent_view = thread_view.map(|view| view.read(cx));
+        let thread_entity = subagent_view.map(|view| view.thread.clone());
+        let thread = subagent_view.map(|view| view.thread.read(cx));
+        let conversation = self.conversation.read(cx);
 
         let is_running = state.status == SubagentStatus::Running;
-        let is_failed_or_canceled = state.status.is_failed_or_canceled();
-
-        let model_name = thread_view
-            .and_then(|view| view.read(cx).as_native_thread(cx))
-            .and_then(|thread| {
-                let thread = thread.read(cx);
-                let model = thread.model()?;
-                Some(model.name().0)
-            });
-        let thread_title = thread
-            .as_ref()
-            .and_then(|t| t.read(cx).title())
-            .filter(|t| !t.is_empty());
-
-        let has_title = thread_title.is_some() || state.label.is_some();
-        let has_no_title_or_canceled = !has_title || is_failed_or_canceled;
-
-        let title = state.title(thread_title);
-
-        let card_header_id = format!("subagent-header-{}", entry_ix);
-        let status_icon = format!("status-icon-{}", entry_ix);
-        let diff_stat_id = format!("subagent-diff-{}", entry_ix);
-
-        let icon =
-            h_flex().w_4().justify_center().child(match state.status {
-                SubagentStatus::Running => SpinnerLabel::new()
-                    .size(LabelSize::Small)
-                    .into_any_element(),
-                SubagentStatus::Canceled => {
-                    div()
-                        .id(status_icon)
-                        .child(Icon::new(IconName::Circle).size(IconSize::Small).color(
-                            Color::Custom(cx.theme().colors().icon_disabled.opacity(0.5)),
-                        ))
-                        .tooltip(Tooltip::text("Subagent Cancelled"))
-                        .into_any_element()
-                }
-                SubagentStatus::Failed => div()
-                    .id(status_icon)
-                    .child(
-                        Icon::new(IconName::Close)
-                            .size(IconSize::Small)
-                            .color(Color::Error),
-                    )
-                    .tooltip(Tooltip::text("Subagent Failed"))
-                    .into_any_element(),
-                SubagentStatus::Completed => Icon::new(IconName::Check)
-                    .size(IconSize::Small)
-                    .color(Color::Success)
-                    .into_any_element(),
-                SubagentStatus::Idle => div()
-                    .id(status_icon)
-                    .child(
-                        Icon::new(IconName::Circle)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .tooltip(Tooltip::text("Subagent idle; outcome unknown"))
-                    .into_any_element(),
-                SubagentStatus::Unknown => div()
-                    .id(status_icon)
-                    .child(
-                        Icon::new(IconName::CircleHelp)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .tooltip(Tooltip::text("Subagent Status Unknown"))
-                    .into_any_element(),
-            });
-
-        let description = thread.as_ref().and_then(|thread| {
-            let thread = thread.read(cx);
-            if thread.connection().description_format()
-                != acp_thread::AgentDescriptionFormat::Markdown
-            {
-                return None;
-            }
-            thread
-                .subagent_association()?
-                .description
-                .as_ref()
-                .filter(|description| !description.is_empty())
-        });
-        let has_entries = thread
-            .as_ref()
-            .is_some_and(|thread| !thread.read(cx).entries().is_empty());
-        let has_expandable_content = has_entries || description.is_some();
-
-        let tooltip_meta_description = if is_expanded {
-            "Click to Collapse"
-        } else {
-            "Click to Preview"
+        let attention = thread
+            .filter(|_| is_running)
+            .and_then(|thread| SubagentAttention::pending(conversation, thread, cx));
+        let phase = SubagentPhase::new(state.status, attention.is_some());
+        let target_entry_ix = match &attention {
+            Some(attention) => attention.entry_ix,
+            None => state.opening_entry(),
         };
+        let phase_label = attention
+            .map(|attention| attention.text)
+            .unwrap_or_else(|| phase.label().into());
+        let title = state.title(
+            thread
+                .and_then(|thread| thread.title())
+                .filter(|title| !title.is_empty()),
+        );
+        // The subagent only knows how long its latest work took.
+        let elapsed = thread
+            .filter(|thread| state.covers_latest_entry(thread.entries().len()))
+            .and_then(|thread| thread.activity_duration());
 
-        let error_message = state.error.clone();
+        let description = thread
+            .filter(|thread| {
+                thread.connection().description_format()
+                    == acp_thread::AgentDescriptionFormat::Markdown
+            })
+            .and_then(|thread| thread.subagent_association()?.description.as_ref())
+            .filter(|description| !description.is_empty());
+        let has_entries = thread.is_some_and(|thread| !thread.entries().is_empty());
+        // The side view already shows the entries, and shares their editors and menus.
+        let is_beside_chat = subagent_view.is_some_and(|view| view.is_beside_chat(cx));
+        let can_expand =
+            !is_beside_chat && (has_entries || description.is_some() || state.error.is_some());
+        let is_expanded = can_expand && self.is_subagent_card_expanded(card_id, cx);
+
+        let session_id = thread.map(|thread| thread.session_id().clone());
+        let embedded_tool_call = subagent_view
+            .filter(|_| is_expanded && is_running)
+            .and_then(|view| {
+                let thread = view.thread.read(cx);
+                let (_, tool_call_id, _) =
+                    conversation.pending_tool_call(thread.session_id(), cx)?;
+                let (tool_call_entry_ix, tool_call) = thread.tool_call(&tool_call_id)?;
+                Some(view.render_any_tool_call(
+                    active_session_id,
+                    tool_call_entry_ix,
+                    tool_call,
+                    focus_handle,
+                    ToolCallLayout::Embedded,
+                    window,
+                    cx,
+                ))
+            });
+        let has_embedded_tool_call = embedded_tool_call.is_some();
 
         v_flex()
             .w_full()
             .rounded_md()
             .border_1()
-            .when(has_no_title_or_canceled, |this| this.border_dashed())
             .border_color(self.tool_card_border_color(cx))
             .overflow_hidden()
             .child(
                 h_flex()
-                    .group(&card_header_id)
                     .h_8()
                     .p_1()
+                    .gap_1()
                     .w_full()
-                    .justify_between()
-                    .when(!has_no_title_or_canceled, |this| {
-                        this.bg(self.tool_card_header_bg(cx))
-                    })
+                    .bg(self.tool_card_header_bg(cx))
                     .child(
                         h_flex()
-                            .id(format!("subagent-title-{}", entry_ix))
-                            .px_1()
+                            .id(format!("subagent-open-{entry_ix}"))
+                            .debug_selector(move || format!("subagent-open-{entry_ix}"))
+                            .flex_1()
                             .min_w_0()
-                            .size_full()
+                            .h_full()
+                            .px_1p5()
                             .gap_2()
-                            .justify_between()
-                            .rounded_sm()
-                            .overflow_hidden()
+                            .rounded_md()
+                            .child(phase.dot())
                             .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .gap_1p5()
-                                    .justify_between()
-                                    .child(
-                                        h_flex()
-                                            .min_w_0()
-                                            .flex_initial()
-                                            .gap_1p5()
-                                            .child(icon)
-                                            .child(
-                                                Label::new(title.to_string())
-                                                    .size(LabelSize::Custom(
-                                                        self.tool_name_font_size(),
-                                                    ))
-                                                    .flex_1()
-                                                    .truncate(),
-                                            )
-                                            .when_some(model_name, |this, model_name| {
-                                                this.child(
-                                                    Label::new(format!("· {model_name}"))
-                                                        .size(LabelSize::Custom(
-                                                            self.tool_name_font_size(),
-                                                        ))
-                                                        .color(Color::Muted)
-                                                        .truncate(),
-                                                )
-                                            }),
-                                    )
-                                    .when(files_changed > 0, |this| {
-                                        this.child(
-                                            h_flex()
-                                                .flex_none()
-                                                .gap_1p5()
-                                                .child(
-                                                    Label::new(format!(
-                                                        "— {} {} changed",
-                                                        files_changed,
-                                                        if files_changed == 1 {
-                                                            "file"
-                                                        } else {
-                                                            "files"
-                                                        }
-                                                    ))
-                                                    .size(LabelSize::Custom(
-                                                        self.tool_name_font_size(),
-                                                    ))
-                                                    .color(Color::Muted),
-                                                )
-                                                .child(
-                                                    DiffStat::new(
-                                                        diff_stat_id.clone(),
-                                                        diff_stats.lines_added as usize,
-                                                        diff_stats.lines_removed as usize,
-                                                    )
-                                                    .label_size(LabelSize::Custom(
-                                                        self.tool_name_font_size(),
-                                                    )),
-                                                ),
-                                        )
-                                    }),
+                                div().flex_initial().min_w_0().child(
+                                    Label::new(title.clone())
+                                        .size(LabelSize::Custom(self.tool_name_font_size()))
+                                        .truncate(),
+                                ),
                             )
-                            .when(!has_no_title_or_canceled && !is_pending_tool_call, |this| {
-                                this.tooltip(move |_, cx| {
-                                    Tooltip::with_meta(
-                                        title.to_string(),
-                                        None,
-                                        tooltip_meta_description,
-                                        cx,
-                                    )
-                                })
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(phase_label)
+                                        .size(LabelSize::Custom(self.tool_name_font_size()))
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                ),
+                            )
+                            .when_some(elapsed, |this, elapsed| {
+                                this.child(
+                                    div().flex_none().child(
+                                        Label::new(duration_alt_display(elapsed))
+                                            .size(LabelSize::Custom(self.tool_name_font_size()))
+                                            .color(Color::Muted),
+                                    ),
+                                )
                             })
-                            .when(has_expandable_content && !is_pending_tool_call, |this| {
+                            .when_some(session_id, |this, session_id| {
                                 this.cursor_pointer()
-                                    .hover(|s| s.bg(cx.theme().colors().element_hover))
-                                    .child(
-                                        div().visible_on_hover(card_header_id).child(
-                                            Icon::new(if is_expanded {
-                                                IconName::ChevronUp
-                                            } else {
-                                                IconName::ChevronDown
-                                            })
-                                            .color(Color::Muted)
-                                            .size(IconSize::Small),
-                                        ),
-                                    )
-                                    .on_click(cx.listener({
-                                        let card_id = card_id.clone();
-                                        move |this, _, window, cx| {
-                                            let expanded =
-                                                this.toggle_subagent_card_expansion(&card_id, cx);
-                                            this.materialize_tool_call_views(entry_ix, window, cx);
-                                            this.refresh_thread_search(window, cx);
-                                            telemetry::event!("Subagent Toggled", expanded);
-                                            cx.notify();
-                                        }
+                                    .hover(|style| style.bg(cx.theme().colors().element_hover))
+                                    .tooltip(move |_, cx| {
+                                        Tooltip::with_meta(title.clone(), None, "Click to Open", cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        telemetry::event!("Subagent Maximized");
+                                        this.open_subagent(
+                                            &session_id,
+                                            target_entry_ix,
+                                            window,
+                                            cx,
+                                        );
                                     }))
                             }),
                     )
-                    .when(state.can_stop && subagent_session_id.is_some(), |buttons| {
-                        buttons.child(
+                    .when_some(thread_entity.filter(|_| state.can_stop), |this, thread| {
+                        this.child(
                             div()
+                                .flex_none()
                                 .debug_selector(move || format!("stop-subagent-{entry_ix}"))
                                 .child(
                                     IconButton::new(
-                                        format!("stop-subagent-{}", entry_ix),
+                                        format!("stop-subagent-{entry_ix}"),
                                         IconName::Stop,
                                     )
                                     .icon_size(IconSize::Small)
-                                    .icon_color(Color::Error)
+                                    .icon_color(Color::Muted)
                                     .tooltip(Tooltip::text("Stop Subagent"))
-                                    .when_some(
-                                        thread_view
-                                            .as_ref()
-                                            .map(|view| view.read(cx).thread.clone()),
-                                        |this, thread| {
-                                            this.on_click(cx.listener(
-                                                move |this, _event, _window, cx| {
-                                                    telemetry::event!("Subagent Stopped");
-                                                    this.cancel_thread(&thread, cx).detach();
-                                                },
-                                            ))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            telemetry::event!("Subagent Stopped");
+                                            this.cancel_thread(&thread, cx).detach();
                                         },
-                                    ),
+                                    )),
                                 ),
+                        )
+                    })
+                    .when(can_expand, |this| {
+                        this.child(
+                            IconButton::new(
+                                format!("expand-subagent-{entry_ix}"),
+                                if is_expanded {
+                                    IconName::ChevronUp
+                                } else {
+                                    IconName::ChevronDown
+                                },
+                            )
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .tooltip(Tooltip::text(if is_expanded {
+                                "Hide Result"
+                            } else {
+                                "Show Result"
+                            }))
+                            .on_click(cx.listener({
+                                let card_id = card_id.clone();
+                                move |this, _, window, cx| {
+                                    let expanded =
+                                        this.toggle_subagent_card_expansion(&card_id, cx);
+                                    this.materialize_tool_call_views(entry_ix, window, cx);
+                                    this.refresh_thread_search(window, cx);
+                                    telemetry::event!("Subagent Toggled", expanded);
+                                    cx.notify();
+                                }
+                            })),
                         )
                     }),
             )
@@ -12937,88 +12507,33 @@ impl ThreadView {
                         .child(markdown::MarkdownLabel(description.clone())),
                 )
             })
-            .when_some(thread_view, |this, thread_view| {
-                let thread = &thread_view.read(cx).thread;
-                let tv_session_id = thread.read(cx).session_id();
-                let pending_tool_call = self
-                    .conversation
-                    .read(cx)
-                    .pending_tool_call(tv_session_id, cx);
-
-                let nav_session_id = tv_session_id.clone();
-                let fullscreen_entry = state.fullscreen_entry();
-                let subagent_view = thread_view.clone();
-
-                let fullscreen_toggle = h_flex()
-                    .id(entry_ix)
-                    .debug_selector(move || format!("subagent-fullscreen-{entry_ix}"))
-                    .py_1()
-                    .w_full()
-                    .justify_center()
-                    .border_t_1()
-                    .when(is_failed_or_canceled, |this| this.border_dashed())
-                    .border_color(self.tool_card_border_color(cx))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().colors().element_hover))
-                    .child(
-                        Icon::new(IconName::Maximize)
-                            .color(Color::Muted)
-                            .size(IconSize::Small),
-                    )
-                    .tooltip(Tooltip::text("Make Subagent Full Screen"))
-                    .on_click(cx.listener(move |this, _event, window, cx| {
-                        telemetry::event!("Subagent Maximized");
-                        this.server_view
-                            .update(cx, |this, cx| {
-                                this.navigate_to_thread(nav_session_id.clone(), window, cx);
-                            })
-                            .ok();
-                        if let Some(entry_ix) = fullscreen_entry {
-                            subagent_view.update(cx, |view, cx| view.scroll_to_entry(entry_ix, cx));
-                        }
-                    }));
-
-                if is_running && let Some((_, subagent_tool_call_id, _)) = pending_tool_call {
-                    if let Some((entry_ix, tool_call)) =
-                        thread.read(cx).tool_call(&subagent_tool_call_id)
-                    {
-                        this.child(Divider::horizontal().color(DividerColor::Border))
-                            .child(thread_view.read(cx).render_any_tool_call(
-                                active_session_id,
-                                entry_ix,
-                                tool_call,
-                                focus_handle,
-                                ToolCallLayout::Embedded,
-                                window,
-                                cx,
-                            ))
-                            .child(fullscreen_toggle)
-                    } else {
-                        this
-                    }
-                } else {
-                    this.when(is_expanded, |this| {
-                        this.when(has_entries || description.is_none(), |this| {
-                            this.child(self.render_subagent_expanded_content(
-                                thread_view,
-                                card_id,
-                                state,
-                                window,
-                                cx,
-                            ))
-                        })
-                        .when_some(error_message, |this, message| {
-                            this.child(
-                                Callout::new()
-                                    .severity(Severity::Error)
-                                    .icon(IconName::XCircle)
-                                    .title(message),
-                            )
-                        })
-                        .child(fullscreen_toggle)
-                    })
-                }
+            .when_some(embedded_tool_call, |this, tool_call| {
+                this.child(Divider::horizontal().color(DividerColor::Border))
+                    .child(tool_call)
             })
+            .when_some(
+                thread_view.filter(|_| is_expanded && has_entries && !has_embedded_tool_call),
+                |this, thread_view| {
+                    this.child(self.render_subagent_expanded_content(
+                        thread_view,
+                        card_id,
+                        state,
+                        window,
+                        cx,
+                    ))
+                },
+            )
+            .when_some(
+                state.error.clone().filter(|_| is_expanded),
+                |this, message| {
+                    this.child(
+                        Callout::new()
+                            .severity(Severity::Error)
+                            .icon(IconName::XCircle)
+                            .title(message),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -13992,53 +13507,6 @@ impl ThreadView {
         )
     }
 
-    fn render_new_version_callout(&self, version: &SharedString, cx: &mut Context<Self>) -> Div {
-        let server_view = self.server_view.clone();
-        let has_version = !version.is_empty();
-        let title = if has_version {
-            "New Version Available"
-        } else {
-            "Agent Update Available"
-        };
-        let button_label = if has_version {
-            format!("Update to v{}", version)
-        } else {
-            "Reconnect".to_string()
-        };
-
-        v_flex().w_full().justify_end().child(
-            h_flex()
-                .p_2()
-                .pr_3()
-                .w_full()
-                .gap_1p5()
-                .border_b_1()
-                .border_color(cx.theme().colors().border)
-                .bg(cx.theme().colors().element_background)
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .gap_1p5()
-                        .child(
-                            Icon::new(IconName::Download)
-                                .color(Color::Accent)
-                                .size(IconSize::Small),
-                        )
-                        .child(Label::new(title).size(LabelSize::Small)),
-                )
-                .child(
-                    Button::new("update-button", button_label)
-                        .label_size(LabelSize::Small)
-                        .style(ButtonStyle::Tinted(TintColor::Accent))
-                        .on_click(move |_, window, cx| {
-                            server_view
-                                .update(cx, |view, cx| view.reset(window, cx))
-                                .ok();
-                        }),
-                ),
-        )
-    }
-
     fn render_token_limit_callout(&self, cx: &mut Context<Self>) -> Option<Callout> {
         if self.token_limit_callout_dismissed || self.as_native_thread(cx).is_none() {
             return None;
@@ -14436,11 +13904,14 @@ impl Render for ThreadView {
         v_flex()
             .key_context("AcpThread")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
+            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
                 if this.parent_session_id.is_none() {
-                    this.cancel_generation(cx);
+                    this.handle_escape(window, cx);
+                } else if !this.close_thread_search(window, cx) {
+                    this.close_subagent(window, cx);
                 }
             }))
+            .on_key_up(cx.listener(Self::handle_stop_key_up))
             .on_action(cx.listener(
                 |this, _: &super::thread_search_bar::DismissThreadSearch, window, cx| {
                     this.close_thread_search(window, cx);
@@ -14544,6 +14015,7 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::handle_toggle_command_pattern))
             .on_action(cx.listener(Self::open_permission_dropdown))
             .on_action(cx.listener(Self::open_add_context_menu))
+            .on_action(cx.listener(Self::attach_files))
             .on_action(cx.listener(Self::scroll_output_page_up))
             .on_action(cx.listener(Self::scroll_output_page_down))
             .on_action(cx.listener(Self::scroll_output_line_up))
@@ -14748,7 +14220,7 @@ impl Render for ThreadView {
                 }
             }))
             .size_full()
-            .children(self.render_subagent_titlebar(cx))
+            .children(self.render_subagent_header(cx))
             .when_some(
                 self.thread_search_visible
                     .then(|| self.thread_search_bar.clone())
@@ -14757,6 +14229,7 @@ impl Render for ThreadView {
             )
             .child(conversation)
             .children(self.render_multi_root_callout(cx))
+            .children(self.render_subagent_strip(cx))
             .children(self.render_activity_bar(window, cx))
             .when_some(
                 self.render_recoverable_submissions(cx),
@@ -14774,15 +14247,12 @@ impl Render for ThreadView {
             .children(self.render_skill_loading_issues(cx))
             .children(self.render_thread_retry_status_callout(cx))
             .children(self.render_thread_error(window, cx))
-            .when_some(
-                match has_messages {
-                    true => None,
-                    false => self.new_server_version_available.clone(),
-                },
-                |this, version| this.child(self.render_new_version_callout(&version, cx)),
-            )
+            .children(self.render_stop_confirmation(cx))
+            .children(self.render_agent_update(has_messages, cx))
             .children(self.render_token_limit_callout(cx))
-            .children(self.render_request_elicitations(cx))
+            .when(!self.is_beside_chat(cx), |this| {
+                this.children(self.render_request_elicitations(cx))
+            })
             .child(self.render_message_editor(window, cx))
     }
 }

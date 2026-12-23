@@ -841,6 +841,14 @@
       "ctrl-alt-shift-f": "editor::SelectToNextSubwordEnd",
     },
   },
+  {
+    // After the bindings above, which also give cmd-u to every editor.
+    "context": "AcpThread > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-u": "agent::AttachFiles",
+    },
+  },
   // Bindings from Atom
   {
     "context": "Pane",
