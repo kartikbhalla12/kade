@@ -1764,23 +1764,37 @@ impl MessageEditor {
             .spawn(cx, async move |cx| {
                 let paths = match paths_receiver.await {
                     Ok(Ok(Some(paths))) => paths,
-                    _ => return Ok::<(), anyhow::Error>(()),
+                    Ok(Err(error)) => {
+                        return workspace
+                            .update(cx, |workspace, cx| workspace.show_error(error, cx));
+                    }
+                    Ok(Ok(None)) | Err(_) => return Ok::<(), anyhow::Error>(()),
                 };
 
                 let default_image_name: SharedString = "Image".into();
-                let images = cx
+                let (images, unreadable_paths) = cx
                     .background_spawn(async move {
-                        paths
-                            .into_iter()
-                            .filter_map(|path| {
-                                crate::mention_set::load_external_image_from_path(
-                                    &path,
-                                    &default_image_name,
-                                )
-                            })
-                            .collect::<Vec<_>>()
+                        let mut images = Vec::new();
+                        let mut unreadable_paths = Vec::new();
+                        for path in paths {
+                            match crate::mention_set::load_external_image_from_path(
+                                &path,
+                                &default_image_name,
+                            ) {
+                                Some(image) => images.push(image),
+                                None => unreadable_paths.push(path.display().to_string()),
+                            }
+                        }
+                        (images, unreadable_paths)
                     })
                     .await;
+                if !unreadable_paths.is_empty() {
+                    let message = format!(
+                        "Could not attach as an image: {}",
+                        unreadable_paths.join(", ")
+                    );
+                    workspace.update(cx, |workspace, cx| workspace.show_error(message, cx))?;
+                }
 
                 crate::mention_set::insert_images_as_context(
                     images,
