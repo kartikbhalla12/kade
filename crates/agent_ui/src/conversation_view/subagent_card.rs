@@ -323,10 +323,17 @@ impl SubagentCardState {
         })
     }
 
-    /// The subagent entry that full screen should open at: the start of this card's part
+    /// Whether this card covers the subagent's latest work, rather than an earlier message.
+    pub(crate) fn covers_latest_entry(&self, total_entries: usize) -> bool {
+        self.entries
+            .and_then(|entries| entries.end)
+            .is_none_or(|end| end + 1 >= total_entries)
+    }
+
+    /// The subagent entry that its own view should open at: the start of this card's part
     /// once its work has stopped, or `None` while it runs, so the subagent's view keeps
     /// following its latest entries.
-    pub(crate) fn fullscreen_entry(&self) -> Option<usize> {
+    pub(crate) fn opening_entry(&self) -> Option<usize> {
         (self.status != SubagentStatus::Running)
             .then(|| self.entries.map_or(0, |entries| entries.start))
     }
@@ -499,13 +506,13 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_opens_a_stopped_card_at_the_start_of_its_part() {
+    fn opens_a_stopped_card_at_the_start_of_its_part() {
         let part = Some(SubagentEntries {
             start: 4,
             end: Some(6),
         });
         assert_eq!(
-            card(None, SubagentStatus::Running, part).fullscreen_entry(),
+            card(None, SubagentStatus::Running, part).opening_entry(),
             None
         );
         for status in [
@@ -514,9 +521,25 @@ mod tests {
             SubagentStatus::Failed,
             SubagentStatus::Unknown,
         ] {
-            assert_eq!(card(None, status, part).fullscreen_entry(), Some(4));
-            assert_eq!(card(None, status, None).fullscreen_entry(), Some(0));
+            assert_eq!(card(None, status, part).opening_entry(), Some(4));
+            assert_eq!(card(None, status, None).opening_entry(), Some(0));
         }
+    }
+
+    #[test]
+    fn only_the_latest_part_covers_the_latest_entry() {
+        let covers = |end| {
+            card(
+                None,
+                SubagentStatus::Completed,
+                Some(SubagentEntries { start: 1, end }),
+            )
+            .covers_latest_entry(5)
+        };
+        assert!(card(None, SubagentStatus::Completed, None).covers_latest_entry(5));
+        assert!(covers(None));
+        assert!(covers(Some(4)));
+        assert!(!covers(Some(3)));
     }
 
     #[test]
