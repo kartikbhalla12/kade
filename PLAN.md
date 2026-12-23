@@ -15,6 +15,9 @@ Update this file when a step finishes or a decision changes.
 | Commit messages through Claude | Done, confirmed by the user |
 | Claude usage in the status bar | Done, waiting for the user to try it |
 | **3. Git editor: VS Code style plus GitLens features** | **In progress, see the slices below** |
+| Darker theme (Kade Mocha Dark) and the flat layout | Done, installed by the user |
+| File History section, and the GitHub account in the status bar | Done, waiting for the user to try them |
+| PDFs, videos and phone photos open in a tab | Done, waiting for the user to try it |
 | Inline assist with Claude | After step 3, plan it first |
 | 4. Agent window rework | To do, discuss the design first |
 | Claude Duet | Parked: no way to integrate it was found |
@@ -108,6 +111,11 @@ Build one slice at a time and let the user try it before starting the next.
   first, then plan it.
 - **Inline assist:** select code, type an instruction, get the edit in place. Upstream removed this
   feature before the fork, so it is a new feature on the Claude connection.
+- **Escape in the agent window:** one press must never stop a running task. The first press asks for
+  confirmation, for example "Press Escape again to stop", and only a second press soon after it
+  stops the task. Today one press stops it (`ThreadView::cancel_generation`), and the user keeps
+  cancelling tasks by accident, thinking that another window has the focus. The stop button should
+  still work with one click. Also consider making it clearer which part of the window has the focus.
 - **Agent window:** the user finds the current agent and sub-agent flow very bad. Ask for the two
   or three biggest complaints and screenshots, then agree on a design. Delete the `agent` crate and
   its leftovers here (search for `shortcut:` comments, and the Skills settings page).
@@ -128,6 +136,11 @@ Build one slice at a time and let the user try it before starting the next.
   keep theirs.
 - Removed: Zed sign-in, collaboration, Vim mode, the debugger UI, notebooks, SSH/WSL/dev container
   projects, every other completion provider, and the Cursor agent.
+- `crates/media_viewer` shows PDFs (CoreGraphics) and videos (AVFoundation) with the system's own
+  decoders, so it only works on macOS and only for formats that macOS supports: not WebM or MKV.
+  HEIC and AVIF photos are converted in `project/src/image_store.rs` and use the image viewer.
+- Switching the GitHub account writes only to the repository's own git config, and git then asks `gh`
+  for the token.
 - To stay mergeable, unplug a feature first, and delete only code that separates cleanly. The
   `remote` crates and the debugger core in `project` are kept because other code needs them.
 
@@ -140,9 +153,12 @@ Build one slice at a time and let the user try it before starting the next.
   folder then also holds the settings, in `config/settings.json`.
 - Load Rust with `. ~/.cargo/env`, and build with `CARGO_INCREMENTAL=0` because the disk is often
   nearly full (`target/` reaches 100 GB).
+- The user wants the whole project folder to stay at 30 to 40 GB. Run `script/limit-target-size`
+  after building. `.cargo/config.toml` also turns off incremental builds and most debug information.
 - Before each commit: tests of the crates that changed, `./script/clippy`, `cargo fmt --check`.
 - `extensions_ui` test `test_suggestion_returns_after_failed_install` fails on this machine. The
   cause is probably local, but that is not confirmed.
-- Use the `kartikbhalla12` GitHub account through `GH_TOKEN`, never `gh auth switch`. Push only
-  when asked.
+- `~/.local/bin/gh` is a wrapper that runs `gh` as the account chosen for the current repository, the
+  same setting that Kade's account menu writes. Shells that do not load `~/.zshrc` may miss it, so
+  check with `gh api user --jq .login` first. Never use `gh auth switch`. Push only when asked.
 - Never remove the two review lines at the top of `README.md` (see `AGENTS.md`).
