@@ -577,6 +577,11 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub cursor_position_button: Option<bool>,
+    /// Whether to show the GitHub account that the project pushes with in the
+    /// status bar.
+    ///
+    /// Default: true
+    pub github_account_button: Option<bool>,
     /// Whether to show active line endings button in the status bar.
     ///
     /// Default: false

@@ -2487,6 +2487,7 @@ Like `extend_list_on_newline`, this can be set per language under `languages`.
     "show_active_file": false,
     "active_language_button": true,
     "cursor_position_button": true,
+    "github_account_button": true,
     "line_endings_button": false,
     "active_encoding_button": "non_utf8",
     "pending_keystrokes_indicator": true
@@ -2499,6 +2500,7 @@ Like `extend_list_on_newline`, this can be set per language under `languages`.
 - `show_active_file`: Whether to show the name of the active file in the status bar
 - `active_language_button`: Whether to show the active language button (clicking it opens the language selector)
 - `cursor_position_button`: Whether to show the cursor position button (clicking it opens the go-to-line/column input)
+- `github_account_button`: Whether to show the GitHub account that the project pushes with (clicking it switches the account for the project)
 - `line_endings_button`: Whether to show the active line endings button (clicking it opens the line-ending selector)
 - `active_encoding_button`: When to show the active encoding button: `"enabled"`, `"disabled"`, or `"non_utf8"` (only for encodings other than UTF-8 without BOM)
 - `pending_keystrokes_indicator`: Whether to show an indicator while multi-stroke input is pending. If the input has a timeout, a countdown is shown and hovering the indicator pauses it. Its binding preview popover is disabled when the which-key popup is enabled (see [key bindings](../key-bindings.md#precedence))
