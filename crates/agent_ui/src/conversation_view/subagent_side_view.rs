@@ -151,13 +151,7 @@ impl ConversationView {
             .flex()
             .flex_row()
             .size_full()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(active_view.clone()),
-            )
+            .child(div().flex_1().min_w_0().h_full().child(active_view.clone()))
             .child(
                 div()
                     .debug_selector(|| "subagent-side-view".into())
@@ -175,9 +169,9 @@ impl ConversationView {
 impl ThreadView {
     /// Whether this subagent is shown next to the chat rather than in place of it.
     pub(super) fn is_beside_chat(&self, cx: &App) -> bool {
-        self.server_view
-            .upgrade()
-            .is_some_and(|server_view| server_view.read(cx).subagent_beside() == Some(&self.session_id))
+        self.server_view.upgrade().is_some_and(|server_view| {
+            server_view.read(cx).subagent_beside() == Some(&self.session_id)
+        })
     }
 
     pub(super) fn close_subagent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -199,17 +193,13 @@ impl ThreadView {
 
     pub(super) fn render_subagent_header(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let parent_session_id = self.parent_session_id.clone()?;
-        let summary =
-            SubagentSummary::new(self.conversation.read(cx), self.thread.read(cx), cx);
+        let summary = SubagentSummary::new(self.conversation.read(cx), self.thread.read(cx), cx);
         self.sync_subagent_elapsed_time(summary.phase.is_live(), cx);
 
         let is_beside_chat = self.is_beside_chat(cx);
-        let parent_is_chat = self
-            .server_view
-            .upgrade()
-            .is_some_and(|server_view| {
-                server_view.read(cx).root_session_id.as_ref() == Some(&parent_session_id)
-            });
+        let parent_is_chat = self.server_view.upgrade().is_some_and(|server_view| {
+            server_view.read(cx).root_session_id.as_ref() == Some(&parent_session_id)
+        });
         let details = [
             self.model_name(cx).map(|name| name.to_string()),
             summary.elapsed.map(duration_alt_display),
@@ -367,12 +357,7 @@ mod tests {
         let root = acp_v2::SessionId::new("root");
         let child = acp_v2::SessionId::new("child");
 
-        let beside = arrange(
-            SubagentPlacement::BesideChat,
-            &root,
-            child.clone(),
-            None,
-        );
+        let beside = arrange(SubagentPlacement::BesideChat, &root, child.clone(), None);
         assert_eq!(beside, (root.clone(), Some(child.clone())));
 
         let in_place = arrange(SubagentPlacement::InPlaceOfChat, &root, beside.0, beside.1);

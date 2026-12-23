@@ -463,8 +463,7 @@ impl ThreadView {
 
         let total_rows = rows.len();
         let is_expanded = self.subagent_strip.is_expanded;
-        let collapsed_rows =
-            collapsed_rows(&rows.iter().map(|row| row.phase).collect::<Vec<_>>());
+        let collapsed_rows = collapsed_rows(&rows.iter().map(|row| row.phase).collect::<Vec<_>>());
         let has_more = collapsed_rows.len() < total_rows;
         let open_session_id = self
             .server_view

@@ -131,6 +131,20 @@ impl ConfigOptionsView {
         self.config_options.is_read_only()
     }
 
+    /// The model this session runs on, as its agent names it.
+    pub(crate) fn current_model_name(&self) -> Option<String> {
+        let option = self
+            .config_options
+            .config_options()
+            .into_iter()
+            .find(|option| option.category == Some(acp::SessionConfigOptionCategory::Model))?;
+        let acp::SessionConfigKind::Select(select) = &option.kind else {
+            return None;
+        };
+        find_option_name(&select.options, &select.current_value)
+            .or_else(|| Some(select.current_value.0.to_string()))
+    }
+
     pub(crate) fn response_controls<'a>(
         &'a self,
         cx: &'a App,

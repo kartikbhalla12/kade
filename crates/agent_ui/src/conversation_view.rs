@@ -8366,6 +8366,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root_thread =
             active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
         let root_session_id = root_thread.read_with(cx, |thread, _| thread.session_id().clone());
@@ -19823,6 +19825,9 @@ pub(crate) mod tests {
                 .handle_session_update(acp_v1::SessionUpdate::ToolCall(spawn), cx)
                 .expect("running subagent tool should be accepted");
         });
+        conversation_view.update(cx, |view, cx| {
+            view.expand_tool_call("spawn-child".into(), cx);
+        });
         cx.run_until_parked();
         cx.focus(&root_view);
         cx.dispatch_action(crate::SelectPermissionGranularity {
@@ -21458,6 +21463,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::default_response(), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root_view = active_thread(&conversation_view, cx);
         let (root, conversation) = root_view.read_with(cx, |view, _| {
             (view.thread.clone(), view.conversation.clone())
@@ -21490,17 +21497,28 @@ pub(crate) mod tests {
         let (child_id, child_response) =
             request_test_generic_permission(&child, child_request.clone(), cx);
         cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("generic-permission-source-generic-child")
-                .is_some()
-        );
         root.read_with(cx, |thread, _| assert!(thread.entries().is_empty()));
+        let child_selector: &'static str =
+            Box::leak(format!("generic-permission-cancel-{child_id:?}").into_boxed_str());
+        assert!(
+            cx.debug_bounds(child_selector).is_none(),
+            "the strip's row stands in for the subagent's own request"
+        );
+        let review = cx
+            .debug_bounds("subagent-strip-review-generic-child")
+            .expect("a waiting subagent can be reviewed without a spawning tool anchor");
+        cx.simulate_click(review.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(active_thread(&conversation_view, cx), child_view);
         click_generic_permission(child_id, Some("custom"), cx);
         let acp_v2::RequestPermissionOutcome::Selected(outcome) = child_response.await else {
-            panic!("root must render functional child controls without a spawning tool anchor");
+            panic!("the subagent's view must render functional controls");
         };
         assert_eq!(outcome.option_id, acp_v2::PermissionOptionId::new("custom"));
         assert!(root.read_with(cx, |thread, _| thread.permission_request(root_id).is_some()));
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.navigate_to_thread(root_session_id.clone(), window, cx);
+        });
 
         upsert_permission_test_tool(&root, "shared-permission-tool", cx);
         upsert_permission_test_tool(&child, "shared-permission-tool", cx);
@@ -21530,7 +21548,7 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("generic-permission-source-generic-child")
+            cx.debug_bounds("subagent-strip-review-generic-child")
                 .is_some()
         );
         conversation.read_with(cx, |conversation, cx| {
@@ -22664,6 +22682,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root =
             active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
         let root_session_id = root.read_with(cx, |thread, _| thread.session_id().clone());
@@ -22776,6 +22796,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root =
             active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
         let root_session_id = root.read_with(cx, |thread, _| thread.session_id().clone());
@@ -23022,6 +23044,8 @@ pub(crate) mod tests {
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        // Too narrow for a side view, so a subagent opens in place of the chat.
+        cx.simulate_resize(size(px(800.), px(1080.)));
         let root =
             active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
         let root_session_id = root.read_with(cx, |thread, _| thread.session_id().clone());
@@ -23151,39 +23175,25 @@ pub(crate) mod tests {
             "the unlinked message is drawn as a row"
         );
 
-        let parent_view = active_thread(&conversation_view, cx);
         let child_view = conversation_view
             .read_with(cx, |view, _| view.thread_view(&child_session_id))
             .expect("subagent view");
         let child_scroll_top = |cx: &mut VisualTestContext| {
             child_view.read_with(cx, |view, _| view.list_state.logical_scroll_top())
         };
-        let open_fullscreen = |message_id: &str,
-                               selector: &'static str,
-                               cx: &mut VisualTestContext| {
+        let open_card = |selector: &'static str, cx: &mut VisualTestContext| {
             conversation_view.update_in(cx, |view, window, cx| {
                 view.navigate_to_thread(root_session_id.clone(), window, cx)
             });
-            parent_view.update(cx, |view, cx| {
-                view.entry_view_state.update(cx, |state, _| {
-                    if !state.is_session_message_card_expanded(&acp_v2::MessageId::new(message_id))
-                    {
-                        state.toggle_session_message_card_expansion(&acp_v2::MessageId::new(
-                            message_id,
-                        ));
-                    }
-                });
-                cx.notify();
-            });
             cx.run_until_parked();
-            let toggle = cx.debug_bounds(selector).expect("full screen button");
-            cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+            let card = cx.debug_bounds(selector).expect("subagent card");
+            cx.simulate_click(card.center(), gpui::Modifiers::default());
             cx.run_until_parked();
             assert_eq!(active_thread(&conversation_view, cx), child_view);
         };
 
         child_view.update(cx, |view, cx| view.scroll_to_entry(4, cx));
-        open_fullscreen("follow-up", "subagent-fullscreen-1", cx);
+        open_card("subagent-open-1", cx);
         assert_eq!(
             child_scroll_top(cx).item_ix,
             2,
@@ -23191,11 +23201,104 @@ pub(crate) mod tests {
         );
 
         child_view.update(cx, |view, cx| view.scroll_to_entry(3, cx));
-        open_fullscreen("retry", "subagent-fullscreen-2", cx);
+        open_card("subagent-open-2", cx);
         assert_eq!(
             child_scroll_top(cx).item_ix,
             3,
             "a running card leaves the subagent where it was"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_subagent_opens_beside_the_chat_and_survives_resizing(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        let root_view = active_thread(&conversation_view, cx);
+        let root = root_view.read_with(cx, |view, _| view.thread.clone());
+        let root_session_id = root.read_with(cx, |thread, _| thread.session_id().clone());
+        let child_session_id = acp_v2::SessionId::new("child");
+        let child = conversation_view.update(cx, |view, cx| {
+            create_test_acp_subagent(
+                root_session_id,
+                "child",
+                Rc::new(connection.clone()),
+                view.project.clone(),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| root.register_subagent(child.clone(), cx));
+        let report = |state: acp_v2::StateUpdate, cx: &mut VisualTestContext| {
+            child
+                .update(cx, |child, cx| child.update_session_state(state, cx))
+                .expect("reported state");
+            cx.run_until_parked();
+        };
+        report(
+            acp_v2::StateUpdate::Running(acp_v2::RunningStateUpdate::new()),
+            cx,
+        );
+        let child_view = conversation_view
+            .read_with(cx, |view, _| view.thread_view(&child_session_id))
+            .expect("subagent view");
+        let has_focus = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+            let focus_handle = view.read_with(cx, |view, _| view.focus_handle.clone());
+            cx.update(|window, cx| focus_handle.contains_focused(window, cx))
+        };
+
+        let row = cx
+            .debug_bounds("subagent-strip-child")
+            .expect("a running subagent has a row");
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("subagent-side-view").is_some());
+        assert!(cx.debug_bounds("subagent-running-note").is_some());
+        assert_eq!(
+            active_thread(&conversation_view, cx),
+            root_view,
+            "the chat keeps the message box"
+        );
+        assert!(has_focus(&child_view, cx));
+
+        cx.simulate_resize(size(px(700.), px(900.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("subagent-side-view").is_none());
+        assert_eq!(active_thread(&conversation_view, cx), child_view);
+
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("subagent-side-view").is_some());
+        assert_eq!(active_thread(&conversation_view, cx), root_view);
+
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("subagent-side-view").is_none());
+        assert!(has_focus(&root_view, cx));
+        assert!(
+            connection.take_cancel_calls().is_empty(),
+            "Escape closes the side view without stopping anything"
+        );
+
+        report(
+            acp_v2::StateUpdate::Idle(
+                acp_v2::IdleStateUpdate::new().stop_reason(acp_v2::StopReason::EndTurn),
+            ),
+            cx,
+        );
+        assert!(
+            cx.debug_bounds("subagent-strip-child").is_some(),
+            "a finished subagent keeps its row"
+        );
+        root.update(cx, |root, cx| {
+            root.push_user_content_block(None, "Next".into(), cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("subagent-strip").is_none(),
+            "the next message clears the strip"
         );
     }
 

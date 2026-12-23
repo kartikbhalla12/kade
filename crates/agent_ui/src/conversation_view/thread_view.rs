@@ -2904,7 +2904,11 @@ impl ThreadView {
         .detach();
     }
 
-    pub(super) fn cancel_thread(&self, thread: &Entity<AcpThread>, cx: &mut Context<Self>) -> Task<()> {
+    pub(super) fn cancel_thread(
+        &self,
+        thread: &Entity<AcpThread>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         let cancellation = thread.update(cx, |thread, cx| thread.cancel(cx));
         cx.spawn(async move |this, cx| {
             if let Err(error) = cancellation.await {
@@ -4265,8 +4269,7 @@ impl ThreadView {
         let has_plan = plan.is_some();
         let queue_is_empty = !self.has_queued_messages();
 
-        let awaiting_permission = self
-            .render_main_agent_awaiting_permission(window, cx);
+        let awaiting_permission = self.render_main_agent_awaiting_permission(window, cx);
         let generic_permissions = self.render_generic_permissions(cx);
         let awaiting_permission = match (generic_permissions, awaiting_permission) {
             (Some(generic), Some(legacy)) => Some(
@@ -12415,8 +12418,9 @@ impl ThreadView {
         let is_expanded = can_expand && self.is_subagent_card_expanded(card_id, cx);
 
         let session_id = thread.map(|thread| thread.session_id().clone());
-        let embedded_tool_call = subagent_view.filter(|_| is_expanded && is_running).and_then(
-            |view| {
+        let embedded_tool_call = subagent_view
+            .filter(|_| is_expanded && is_running)
+            .and_then(|view| {
                 let thread = view.thread.read(cx);
                 let (_, tool_call_id, _) =
                     conversation.pending_tool_call(thread.session_id(), cx)?;
@@ -12430,8 +12434,7 @@ impl ThreadView {
                     window,
                     cx,
                 ))
-            },
-        );
+            });
         let has_embedded_tool_call = embedded_tool_call.is_some();
 
         v_flex()
@@ -12486,12 +12489,7 @@ impl ThreadView {
                                 this.cursor_pointer()
                                     .hover(|style| style.bg(cx.theme().colors().element_hover))
                                     .tooltip(move |_, cx| {
-                                        Tooltip::with_meta(
-                                            title.clone(),
-                                            None,
-                                            "Click to Open",
-                                            cx,
-                                        )
+                                        Tooltip::with_meta(title.clone(), None, "Click to Open", cx)
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         telemetry::event!("Subagent Maximized");
@@ -12504,29 +12502,28 @@ impl ThreadView {
                                     }))
                             }),
                     )
-                    .when_some(
-                        thread_entity.filter(|_| state.can_stop),
-                        |this, thread| {
-                            this.child(
-                                div()
-                                    .flex_none()
-                                    .debug_selector(move || format!("stop-subagent-{entry_ix}"))
-                                    .child(
-                                        IconButton::new(
-                                            format!("stop-subagent-{entry_ix}"),
-                                            IconName::Stop,
-                                        )
-                                        .icon_size(IconSize::Small)
-                                        .icon_color(Color::Muted)
-                                        .tooltip(Tooltip::text("Stop Subagent"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                    .when_some(thread_entity.filter(|_| state.can_stop), |this, thread| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || format!("stop-subagent-{entry_ix}"))
+                                .child(
+                                    IconButton::new(
+                                        format!("stop-subagent-{entry_ix}"),
+                                        IconName::Stop,
+                                    )
+                                    .icon_size(IconSize::Small)
+                                    .icon_color(Color::Muted)
+                                    .tooltip(Tooltip::text("Stop Subagent"))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             telemetry::event!("Subagent Stopped");
                                             this.cancel_thread(&thread, cx).detach();
-                                        })),
-                                    ),
-                            )
-                        },
-                    )
+                                        },
+                                    )),
+                                ),
+                        )
+                    })
                     .when(can_expand, |this| {
                         this.child(
                             IconButton::new(
