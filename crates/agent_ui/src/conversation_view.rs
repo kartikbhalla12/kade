@@ -113,6 +113,8 @@ pub(crate) mod elicitation;
 mod message_queue;
 mod stop_confirmation;
 mod subagent_card;
+mod subagent_side_view;
+mod subagent_strip;
 mod thread_search_bar;
 mod thread_view;
 pub use message_queue::*;
@@ -527,7 +529,8 @@ impl Conversation {
         self.threads.get(session_id)
     }
 
-    pub fn subagents_awaiting_permission(&self, cx: &App) -> Vec<(acp_v2::SessionId, usize)> {
+    #[cfg(test)]
+    fn subagents_awaiting_permission(&self, cx: &App) -> Vec<(acp_v2::SessionId, usize)> {
         self.permission_requests
             .iter()
             .filter_map(|(session_id, _)| {
@@ -557,7 +560,8 @@ impl Conversation {
         )
     }
 
-    pub fn pending_tool_call_count_for_session(
+    #[cfg(test)]
+    fn pending_tool_call_count_for_session(
         &self,
         session_id: &acp_v2::SessionId,
         cx: &App,
@@ -855,6 +859,7 @@ pub struct ConversationView {
     /// Shared with the child [`ThreadView`] when one is constructed.
     pub(crate) code_span_resolver: AgentCodeSpanResolver,
     request_elicitation_form_states: HashMap<ElicitationEntryId, ElicitationFormState>,
+    subagent_layout: subagent_side_view::SubagentLayout,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -971,8 +976,15 @@ impl ConversationView {
             return;
         };
 
-        connected.navigate_to_thread(session_id);
-        if let Some(view) = self.active_thread() {
+        if connected.threads.contains_key(&session_id) {
+            connected.navigate_to_thread(session_id);
+            self.forget_subagent_beside();
+            self.arrange_subagent();
+        }
+        let opened_view = self
+            .subagent_beside_view()
+            .or_else(|| self.active_thread().cloned());
+        if let Some(view) = opened_view {
             view.read(cx).activation_focus_handle(cx).focus(window, cx);
         }
         cx.emit(AcpServerViewEvent::ActiveThreadChanged);
@@ -1205,6 +1217,7 @@ impl ConversationView {
             draft_prompt_persist_task: None,
             code_span_resolver,
             request_elicitation_form_states: HashMap::default(),
+            subagent_layout: Default::default(),
             _subscriptions: subscriptions,
             focus_handle: cx.focus_handle(),
         }
@@ -1235,6 +1248,7 @@ impl ConversationView {
         }
 
         self.server_state = state;
+        self.forget_subagent_beside();
         cx.emit(StateChange);
         cx.emit(AcpServerViewEvent::ActiveThreadChanged);
         if matches!(&self.server_state, ServerState::Connected(_)) {
@@ -2150,6 +2164,7 @@ impl ConversationView {
                         active.sync_elicitation_state_for_entry(index, window, cx);
                         active.sync_editor_mode(cx);
                         active.sync_generating_indicator(cx);
+                        active.clear_finished_subagents_after_message(index, cx);
                     });
                 }
             }
@@ -2707,6 +2722,10 @@ impl ConversationView {
             .collect::<Vec<_>>();
         for subagent in subagents {
             self.add_subagent_thread_view(subagent, window, cx);
+        }
+        // Subagents that came with a restored chat finished their work in earlier turns.
+        if let Some(parent_view) = self.thread_view(parent_session_id) {
+            parent_view.update(cx, |view, cx| view.clear_finished_subagents(cx));
         }
         let referenced_subagent_ids =
             subagent_sessions_referenced_by_tool_calls(parent_thread.read(cx))
@@ -3822,10 +3841,13 @@ impl ConversationView {
     }
 
     fn agent_ui_font_size_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry_view_state) = self
+        for view in self
             .active_thread()
-            .map(|active| active.read(cx).entry_view_state.clone())
+            .cloned()
+            .into_iter()
+            .chain(self.subagent_beside_view())
         {
+            let entry_view_state = view.read(cx).entry_view_state.clone();
             entry_view_state.update(cx, |entry_view_state, cx| {
                 entry_view_state.agent_ui_font_size_changed(cx);
             });
@@ -4030,6 +4052,8 @@ fn placeholder_text(agent_name: &str, has_commands: bool) -> String {
 impl Focusable for ConversationView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.active_thread() {
+            // Only this view's own handle contains both the chat and the subagent.
+            Some(_) if self.subagent_beside().is_some() => self.focus_handle.clone(),
             Some(thread) => thread.read(cx).focus_handle(cx),
             None => self.focus_handle.clone(),
         }
@@ -4128,7 +4152,7 @@ impl Render for ConversationView {
                 .into_any_element(),
             ServerState::Connected(connected) => {
                 if let Some(view) = connected.active_view() {
-                    view.clone().into_any_element()
+                    self.render_chat_and_subagent(view, cx)
                 } else {
                     debug_panic!("This state should never be reached");
                     div().into_any_element()
@@ -4140,6 +4164,7 @@ impl Render for ConversationView {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().panel_background)
+            .child(self.measure_panel_width(cx))
             .child(v_flex().flex_1().min_h_0().child(content))
             .when(self.has_saved_input(), |this| {
                 let unconfirmed = self.saved_submissions.iter()
