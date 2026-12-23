@@ -29,7 +29,7 @@ impl Render for SearchButton {
         let focus_handle = self.pane_item_focus_handle.clone();
         button.child(
             IconButton::new("project-search-indicator", SEARCH_ICON)
-                .icon_size(IconSize::Small)
+                .icon_size(IconSize::Medium)
                 .tab_index(0isize)
                 .aria_label("Project Search")
                 .tooltip(move |_window, cx| {

@@ -9,7 +9,7 @@ use futures::{
     io::{BufReader, Lines},
 };
 use gpui::BackgroundExecutor;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use util::command::{Stdio, new_command};
 
@@ -66,7 +66,7 @@ pub(crate) struct RateLimits {
 }
 
 /// What `/usage` shows in Claude Code.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlanUsage {
     pub subscription_type: Option<String>,
@@ -74,14 +74,14 @@ pub struct PlanUsage {
     behaviors: Option<Activity>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct PlanLimits {
     limits: Option<Vec<PlanLimit>>,
     seven_day_breakdown: Option<WeeklyBreakdown>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlanLimit {
     kind: String,
     pub percent: f32,
@@ -92,26 +92,26 @@ pub struct PlanLimit {
     scope: serde_json::Value,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct WeeklyBreakdown {
     rows: Vec<WeeklyShare>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WeeklyShare {
     pub display_name: String,
     /// Share of the weekly limit, not of what was used.
     pub percent_of_limit: f32,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Activity {
     day: Option<ActivityPeriod>,
     week: Option<ActivityPeriod>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActivityPeriod {
     pub request_count: u64,
@@ -147,6 +147,11 @@ impl PlanUsage {
 }
 
 impl PlanLimit {
+    /// Whether the limit was reset since it was reported, so that `percent` no longer applies.
+    pub fn has_reset(&self, now: DateTime<Utc>) -> bool {
+        self.resets_at.is_some_and(|resets_at| resets_at <= now)
+    }
+
     pub fn title(&self) -> String {
         match self.kind.as_str() {
             "session" => "Current session".into(),

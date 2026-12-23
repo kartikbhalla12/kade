@@ -45,6 +45,8 @@ actions!(
 const USAGE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const USAGE_MAX_AGE: TimeDelta = TimeDelta::minutes(5);
 const USAGE_MAX_AGE_IN_MENU: TimeDelta = TimeDelta::seconds(30);
+/// Leaves time for the regular refresh to finish.
+const USAGE_STALE_AFTER: TimeDelta = TimeDelta::minutes(7);
 
 pub struct EditPredictionButton {
     editor_subscription: Option<(Subscription, usize)>,
@@ -75,26 +77,30 @@ impl Render for EditPredictionButton {
         match language_settings.edit_predictions.provider {
             EditPredictionProvider::Claude => {
                 let enabled = self.editor_enabled.unwrap_or(true);
-                let (problem, tooltip_meta, session_limit) = match self.claude_account(cx) {
+                let (problem, tooltip_meta, session_usage) = match self.claude_account(cx) {
                     Some((store, account)) => {
                         let summary = store.read(cx).usage_summary(&account);
                         let mut status = vec![account.name.to_string()];
                         if let Some(plan) = &summary.plan {
                             status.extend(plan.limits().iter().map(|limit| {
+                                let now = Utc::now();
                                 let mut line =
-                                    format!("{}: {:.0}% used", limit.title(), limit.percent);
-                                if let Some(resets_at) = limit.resets_at {
+                                    format!("{}: {}", limit.title(), used_text(limit, now));
+                                if let Some(resets_at) =
+                                    limit.resets_at.filter(|_| !limit.has_reset(now))
+                                {
                                     line.push_str(" · ");
-                                    line.push_str(&reset_text(resets_at, Utc::now()));
+                                    line.push_str(&reset_text(resets_at, now));
                                 }
                                 line
                             }));
                         }
+                        status.extend(stale_text(&summary, Utc::now()));
+                        let session_usage =
+                            render_session_usage("claude-session".into(), &summary, cx);
                         let is_paused = summary.paused.is_some();
                         status.extend(summary.paused.map(String::from));
-                        let session_limit =
-                            summary.plan.and_then(|plan| plan.session_limit().cloned());
-                        (is_paused, status.join("\n"), session_limit)
+                        (is_paused, status.join("\n"), session_usage)
                     }
                     None => (
                         true,
@@ -124,10 +130,11 @@ impl Render for EditPredictionButton {
                                 .aria_label("Claude")
                                 .child(
                                     h_flex()
-                                        .gap_1()
+                                        .gap_1p5()
                                         .child(
                                             IconWithIndicator::new(
-                                                Icon::new(IconName::AiClaude).size(IconSize::Small),
+                                                Icon::new(IconName::AiClaude)
+                                                    .size(IconSize::Medium),
                                                 indicator
                                                     .map(|color| Indicator::dot().color(color)),
                                             )
@@ -135,25 +142,7 @@ impl Render for EditPredictionButton {
                                                 cx.theme().colors().status_bar_background,
                                             )),
                                         )
-                                        .when_some(session_limit, |this, limit| {
-                                            this.child(div().w_12().child(usage_bar(
-                                                "claude-session",
-                                                &limit,
-                                                cx,
-                                            )))
-                                            .child(
-                                                Label::new(match limit.resets_at {
-                                                    Some(resets_at) => format!(
-                                                        "{:.0}% · {}",
-                                                        limit.percent,
-                                                        time_left(resets_at, Utc::now())
-                                                    ),
-                                                    None => format!("{:.0}%", limit.percent),
-                                                })
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
-                                            )
-                                        }),
+                                        .children(session_usage),
                                 ),
                             move |_window, cx| {
                                 Tooltip::with_meta(
@@ -438,7 +427,13 @@ impl EditPredictionButton {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
-        self.refresh_claude_usage(USAGE_MAX_AGE_IN_MENU, cx);
+        if let Some(store) = ClaudeCompletionStore::try_global(cx) {
+            store.update(cx, |store, cx| {
+                for account in ClaudeAccount::all(cx) {
+                    store.refresh_usage(&account, USAGE_MAX_AGE_IN_MENU, cx);
+                }
+            });
+        }
         ContextMenu::build(window, cx, |mut menu, _, cx| {
             let current = self.claude_account(cx);
 
@@ -452,15 +447,22 @@ impl EditPredictionButton {
                     .as_ref()
                     .is_some_and(|(_, current)| *current == account);
                 let project = self.project.clone();
-                let name = account.name;
-                menu = menu.toggleable_entry(
-                    name.clone(),
-                    is_current,
-                    IconPosition::Start,
-                    None,
+                menu = menu.custom_entry(
+                    {
+                        let account = account.clone();
+                        move |_, cx| {
+                            let session_usage =
+                                ClaudeCompletionStore::try_global(cx).and_then(|store| {
+                                    let summary = store.read(cx).usage_summary(&account);
+                                    let id = format!("claude-session-{}", account.name);
+                                    render_session_usage(id.into(), &summary, cx)
+                                });
+                            render_account_row(account.name.clone(), is_current, session_usage)
+                        }
+                    },
                     move |_, cx| {
                         if let Some(project) = project.upgrade() {
-                            claude_completion::choose_account(&project, name.clone(), cx);
+                            claude_completion::choose_account(&project, account.name.clone(), cx);
                         }
                     },
                 );
@@ -599,6 +601,83 @@ fn reset_text(resets_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
+fn used_text(limit: &PlanLimit, now: DateTime<Utc>) -> String {
+    if limit.has_reset(now) {
+        "Reset".into()
+    } else {
+        format!("{:.0}% used", limit.percent)
+    }
+}
+
+/// When the usage was last reported, if that is too long ago to be the current usage.
+fn stale_text(summary: &UsageSummary, now: DateTime<Utc>) -> Option<String> {
+    let age = now - summary.plan_reported_at?;
+    if summary.plan_error.is_none() && age < USAGE_STALE_AFTER {
+        return None;
+    }
+    let age = if age < TimeDelta::minutes(1) {
+        "just now".into()
+    } else if age < TimeDelta::hours(1) {
+        format!("{} min ago", age.num_minutes())
+    } else if age < TimeDelta::days(1) {
+        format!("{} h ago", age.num_hours())
+    } else {
+        format!("{} d ago", age.num_days())
+    };
+    Some(format!("Last updated {age}"))
+}
+
+/// `None` when the account has not reported a session limit yet.
+fn render_session_usage(
+    id: SharedString,
+    summary: &UsageSummary,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let limit = summary.plan.as_ref()?.session_limit()?;
+    let now = Utc::now();
+    let is_stale = stale_text(summary, now).is_some();
+    let row = h_flex()
+        .flex_none()
+        .gap_1p5()
+        .when(is_stale, |this| this.opacity(0.5));
+    if limit.has_reset(now) {
+        return Some(row.child(Label::new("Session reset").color(Color::Muted)));
+    }
+    let text = match limit.resets_at {
+        Some(resets_at) => format!("{:.0}% · {}", limit.percent, time_left(resets_at, now)),
+        None => format!("{:.0}%", limit.percent),
+    };
+    Some(
+        row.child(div().w_16().child(usage_bar(id, limit, cx)))
+            .child(Label::new(text).color(Color::Muted)),
+    )
+}
+
+fn render_account_row(
+    name: SharedString,
+    is_current: bool,
+    session_usage: Option<impl IntoElement>,
+) -> AnyElement {
+    h_flex()
+        .w_full()
+        .gap_4()
+        .justify_between()
+        .child(
+            h_flex()
+                .gap_1p5()
+                .child(div().flex_none().size_4().when(is_current, |this| {
+                    this.child(
+                        Icon::new(IconName::Check)
+                            .size(IconSize::Small)
+                            .color(Color::Accent),
+                    )
+                }))
+                .child(Label::new(name)),
+        )
+        .children(session_usage)
+        .into_any_element()
+}
+
 fn render_usage(summary: UsageSummary, cx: &App) -> impl IntoElement {
     let detail = |text: String| {
         Label::new(text)
@@ -606,8 +685,12 @@ fn render_usage(summary: UsageSummary, cx: &App) -> impl IntoElement {
             .color(Color::Muted)
             .into_any_element()
     };
+    let now = Utc::now();
+    let stale_text = stale_text(&summary, now);
+    let is_stale = stale_text.is_some();
     let plan = summary.plan.as_ref();
     let mut details = Vec::new();
+    details.extend(stale_text.map(detail));
     if let Some(error) = summary.plan_error {
         details.push(detail(format!("Could not update usage: {error}")));
     } else if plan.is_none() {
@@ -658,21 +741,21 @@ fn render_usage(summary: UsageSummary, cx: &App) -> impl IntoElement {
                 .map(|(index, limit)| {
                     v_flex()
                         .gap_1()
+                        .when(is_stale, |this| this.opacity(0.5))
                         .child(
                             h_flex()
                                 .justify_between()
                                 .child(Label::new(limit.title()).size(LabelSize::Small))
-                                .child(
-                                    Label::new(format!("{:.0}% used", limit.percent))
-                                        .size(LabelSize::Small),
-                                ),
+                                .child(Label::new(used_text(limit, now)).size(LabelSize::Small)),
                         )
-                        .child(usage_bar(("claude-limit", index), limit, cx))
-                        .children(
-                            limit
-                                .resets_at
-                                .map(|resets_at| detail(reset_text(resets_at, Utc::now()))),
-                        )
+                        .when(!limit.has_reset(now), |this| {
+                            this.child(usage_bar(("claude-limit", index), limit, cx))
+                                .children(
+                                    limit
+                                        .resets_at
+                                        .map(|resets_at| detail(reset_text(resets_at, now))),
+                                )
+                        })
                 }),
         )
         .child(v_flex().gap_0p5().children(details))
@@ -806,6 +889,30 @@ mod tests {
             (125, "Resets in 2h 5m"),
         ] {
             assert_eq!(reset_text(now + TimeDelta::minutes(minutes), now), expected);
+        }
+    }
+
+    #[test]
+    fn test_stale_text() {
+        let now = Utc::now();
+        let summary = |minutes, error: Option<&'static str>| UsageSummary {
+            requests_today: 0,
+            plan: None,
+            plan_reported_at: Some(now - TimeDelta::minutes(minutes)),
+            plan_error: error.map(Into::into),
+            paused: None,
+        };
+        for (minutes, error, expected) in [
+            (5, None, None),
+            (12, None, Some("Last updated 12 min ago")),
+            (0, Some("timed out"), Some("Last updated just now")),
+            (150, None, Some("Last updated 2 h ago")),
+            (3000, None, Some("Last updated 2 d ago")),
+        ] {
+            assert_eq!(
+                stale_text(&summary(minutes, error), now).as_deref(),
+                expected
+            );
         }
     }
 

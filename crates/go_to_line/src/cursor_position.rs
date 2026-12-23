@@ -4,8 +4,8 @@ use settings::{RegisterSetting, Settings};
 use std::{fmt::Write, num::NonZeroU32, time::Duration};
 use text::{Point, Selection};
 use ui::{
-    Button, ButtonCommon, Clickable, Context, FluentBuilder, IntoElement, LabelSize, ParentElement,
-    Render, Tooltip, Window, div,
+    Button, ButtonCommon, Clickable, Context, FluentBuilder, IntoElement, ParentElement, Render,
+    Tooltip, Window, div,
 };
 use util::paths::FILE_ROW_COLUMN_DELIMITER;
 use workspace::{HideStatusItem, StatusBarSettings, StatusItemView, Workspace, item::ItemHandle};
@@ -224,7 +224,6 @@ impl Render for CursorPosition {
 
             el.child(
                 Button::new("go-to-line-column", text)
-                    .label_size(LabelSize::Small)
                     .tab_index(0isize)
                     .aria_label(format!(
                         "Line {}, column {}",

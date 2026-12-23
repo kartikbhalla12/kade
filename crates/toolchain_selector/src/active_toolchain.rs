@@ -7,7 +7,7 @@ use gpui::{
 };
 use language::{Buffer, BufferEvent, LanguageName, Toolchain, ToolchainScope};
 use project::{Project, ProjectPath, Toolchains, WorktreeId, toolchain_store::ToolchainStoreEvent};
-use ui::{Button, ButtonCommon, Clickable, LabelSize, SharedString, Tooltip};
+use ui::{Button, ButtonCommon, Clickable, SharedString, Tooltip};
 use util::{maybe, rel_path::RelPath};
 use workspace::{HideStatusItem, StatusItemView, Workspace, item::ItemHandle};
 
@@ -239,7 +239,6 @@ impl Render for ActiveToolchain {
 
         div().child(
             Button::new("change-toolchain", active_toolchain.name.clone())
-                .label_size(LabelSize::Small)
                 .tab_index(0isize)
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(workspace) = this.workspace.upgrade() {

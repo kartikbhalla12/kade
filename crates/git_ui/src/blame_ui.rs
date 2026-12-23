@@ -97,10 +97,9 @@ impl Render for GitBlameStatus {
         div().when_some(self.text.clone(), |el, (text, tooltip)| {
             el.child(
                 Button::new("git-blame-status", text)
-                    .label_size(LabelSize::Small)
                     .start_icon(
                         Icon::new(IconName::FileGit)
-                            .size(IconSize::Small)
+                            .size(IconSize::Medium)
                             .color(Color::Hint),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {

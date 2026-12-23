@@ -3,7 +3,7 @@ mod session;
 use std::{ops::Range, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result, anyhow};
-use chrono::{DateTime, Local, TimeDelta};
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use collections::{BTreeMap, HashMap};
 use db::kvp::KeyValueStore;
 use edit_prediction_types::{
@@ -21,6 +21,7 @@ use language::{
     language_settings::{ClaudeCompletionTrigger, EditPredictionProvider, all_language_settings},
 };
 use project::{DisableAiSettings, Project, agent_server_store::AllAgentServersSettings};
+use serde::{Deserialize, Serialize};
 pub use session::{ActivityPeriod, PlanLimit, PlanUsage, WeeklyShare};
 use session::{Purpose, Reply, Request};
 use settings::{Settings as _, SettingsStore};
@@ -33,6 +34,7 @@ use workspace::{
 
 const PROJECT_ACCOUNTS_KEY: &str = "claude_project_accounts";
 const USAGE_KEY: &str = "claude_completion_usage";
+const PLANS_KEY: &str = "claude_plan_usage";
 const CONTEXT_BEFORE_CURSOR: usize = 3000;
 const CONTEXT_AFTER_CURSOR: usize = 1000;
 /// Every request stays in the session's history, which makes later requests cost more.
@@ -213,10 +215,17 @@ impl EventEmitter<AccountChosen> for ClaudeCompletionStore {}
 struct AccountUsage {
     day: String,
     requests: u32,
-    plan: Option<PlanUsage>,
+    plan: Option<ReportedPlan>,
     plan_error: Option<SharedString>,
     plan_requested_at: Option<DateTime<Local>>,
     pause: Option<Pause>,
+}
+
+/// Saved, so that the last known usage can be shown until Claude reports it again.
+#[derive(Clone, Serialize, Deserialize)]
+struct ReportedPlan {
+    usage: PlanUsage,
+    reported_at: DateTime<Utc>,
 }
 
 #[derive(Clone)]
@@ -236,6 +245,7 @@ struct Session {
 pub struct UsageSummary {
     pub requests_today: u32,
     pub plan: Option<PlanUsage>,
+    pub plan_reported_at: Option<DateTime<Utc>>,
     pub plan_error: Option<SharedString>,
     pub paused: Option<SharedString>,
 }
@@ -254,7 +264,7 @@ impl ClaudeCompletionStore {
             .flatten()
             .and_then(|json| serde_json::from_str(&json).log_err())
             .unwrap_or_default();
-        let usage = database
+        let mut usage: HashMap<SharedString, AccountUsage> = database
             .read_kvp(USAGE_KEY)
             .log_err()
             .flatten()
@@ -274,6 +284,17 @@ impl ClaudeCompletionStore {
                 )
             })
             .collect();
+        let plans = database
+            .read_kvp(PLANS_KEY)
+            .log_err()
+            .flatten()
+            .and_then(|json| {
+                serde_json::from_str::<BTreeMap<SharedString, ReportedPlan>>(&json).log_err()
+            })
+            .unwrap_or_default();
+        for (account, plan) in plans {
+            usage.entry(account).or_default().plan = Some(plan);
+        }
         Self {
             project_accounts,
             usage,
@@ -317,13 +338,18 @@ impl ClaudeCompletionStore {
 
     pub fn usage_summary(&self, account: &ClaudeAccount) -> UsageSummary {
         let usage = self.usage.get(&account.name).cloned().unwrap_or_default();
+        let (plan, plan_reported_at) = usage
+            .plan
+            .map(|plan| (plan.usage, plan.reported_at))
+            .unzip();
         UsageSummary {
             requests_today: if usage.day == today() {
                 usage.requests
             } else {
                 0
             },
-            plan: usage.plan,
+            plan,
+            plan_reported_at,
             plan_error: usage.plan_error,
             paused: self.active_pause(&account.name).map(|pause| {
                 format!(
@@ -367,21 +393,59 @@ impl ClaudeCompletionStore {
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                let usage = this.usage.entry(account_name).or_default();
-                match result {
-                    Ok(plan) => {
-                        usage.plan = Some(plan);
-                        usage.plan_error = None;
-                    }
-                    Err(error) => {
-                        log::warn!("failed to load Claude usage: {error:#}");
-                        usage.plan_error = Some(format!("{error:#}").into());
-                    }
-                }
-                cx.notify();
+                this.record_plan(account_name, result, cx);
             })
         })
         .detach_and_log_err(cx);
+    }
+
+    fn record_plan(
+        &mut self,
+        account_name: SharedString,
+        result: Result<PlanUsage>,
+        cx: &mut Context<Self>,
+    ) {
+        let usage = self.usage.entry(account_name).or_default();
+        let had_limits = usage
+            .plan
+            .as_ref()
+            .is_some_and(|plan| !plan.usage.limits().is_empty());
+        // Claude can answer without any limits when it fails to load them itself.
+        let result = result.and_then(|plan| {
+            anyhow::ensure!(
+                !had_limits || !plan.limits().is_empty(),
+                "Claude did not report any limits"
+            );
+            Ok(plan)
+        });
+        match result {
+            Ok(plan) => {
+                usage.plan = Some(ReportedPlan {
+                    usage: plan,
+                    reported_at: Utc::now(),
+                });
+                usage.plan_error = None;
+                self.save_plans(cx);
+            }
+            Err(error) => {
+                log::warn!("failed to load Claude usage: {error:#}");
+                usage.plan_error = Some(format!("{error:#}").into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_plans(&self, cx: &App) {
+        let plans = self
+            .usage
+            .iter()
+            .filter_map(|(account, usage)| Some((account, usage.plan.as_ref()?)))
+            .collect::<BTreeMap<_, _>>();
+        if let Some(json) = serde_json::to_string(&plans).log_err() {
+            let database = KeyValueStore::global(cx);
+            cx.background_spawn(async move { database.write_kvp(PLANS_KEY.into(), json).await })
+                .detach_and_log_err(cx);
+        }
     }
 
     fn active_pause(&self, account_name: &SharedString) -> Option<&Pause> {
@@ -836,6 +900,49 @@ mod tests {
         ] {
             assert_eq!(clean_completion(text, before, after), expected, "{text:?}");
         }
+    }
+
+    #[gpui::test]
+    async fn test_last_reported_plan_is_kept(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            set_settings("automatic", cx);
+        });
+        let account = cx.update(|cx| ClaudeAccount::all(cx).remove(0));
+        let plan: PlanUsage = serde_json::from_value(json!({
+            "rate_limits": { "limits": [
+                { "kind": "session", "percent": 5, "resets_at": "2026-12-23T20:10:00Z" },
+                { "kind": "weekly_scoped", "percent": 38, "resets_at": null,
+                  "scope": { "model": { "display_name": "Opus" } } }
+            ]}
+        }))
+        .unwrap();
+        let store = cx.new(ClaudeCompletionStore::new);
+        store.update(cx, |store, cx| {
+            store.record_plan(account.name.clone(), Ok(plan), cx)
+        });
+        cx.run_until_parked();
+
+        for result in [Ok(PlanUsage::default()), Err(anyhow!("timed out"))] {
+            store.update(cx, |store, cx| {
+                store.record_plan(account.name.clone(), result, cx)
+            });
+            let summary = store.read_with(cx, |store, _| store.usage_summary(&account));
+            assert_eq!(summary.plan.unwrap().session_limit().unwrap().percent, 5.);
+            assert!(summary.plan_error.is_some());
+        }
+
+        let reloaded = cx.new(ClaudeCompletionStore::new);
+        let summary = reloaded.read_with(cx, |store, _| store.usage_summary(&account));
+        assert!(summary.plan_reported_at.is_some());
+        let plan = summary.plan.unwrap();
+        assert_eq!(plan.limits()[1].title(), "Current week (Opus)");
+        let session = plan.session_limit().unwrap();
+        let resets_at = session.resets_at.unwrap();
+        assert!(!session.has_reset(resets_at - TimeDelta::minutes(1)));
+        assert!(session.has_reset(resets_at));
     }
 
     #[gpui::test]

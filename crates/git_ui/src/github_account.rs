@@ -338,13 +338,11 @@ impl Render for GitHubAccountButton {
                 .anchor(Anchor::BottomLeft)
                 .menu(move |window, cx| Self::build_menu(&this, window, cx))
                 .trigger_with_tooltip(
-                    Button::new("github-account", login)
-                        .label_size(LabelSize::Small)
-                        .start_icon(
-                            Icon::new(IconName::Github)
-                                .size(IconSize::Small)
-                                .color(icon_color),
-                        ),
+                    Button::new("github-account", login).start_icon(
+                        Icon::new(IconName::Github)
+                            .size(IconSize::Medium)
+                            .color(icon_color),
+                    ),
                     move |_, cx| Tooltip::with_meta(title.clone(), None, meta.clone(), cx),
                 ),
         )
