@@ -284,6 +284,16 @@ pub(crate) async fn list_sessions(
     folder: PathBuf,
     cx: &mut AsyncApp,
 ) -> Result<Vec<AgentSessionInfo>> {
+    // Claude records the real path of a folder that was opened through a symlink.
+    let folder = cx
+        .background_executor()
+        .spawn(async move {
+            match std::fs::canonicalize(&folder) {
+                Ok(real_folder) => real_folder,
+                Err(_) => folder,
+            }
+        })
+        .await;
     let mut sessions = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {

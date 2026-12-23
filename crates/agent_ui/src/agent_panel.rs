@@ -5679,6 +5679,31 @@ impl AgentPanel {
     }
 
     /// `source` must belong to the active conversation, whose agent opens the fork.
+    pub(crate) fn edit_in_new_chat(
+        &mut self,
+        blocks: Vec<acp_v2::ContentBlock>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agent = self
+            .active_conversation_view()
+            .map(|conversation_view| conversation_view.read(cx).agent_key().clone());
+        self.external_thread(
+            agent,
+            None,
+            None,
+            None,
+            Some(AgentInitialContent::ContentBlock {
+                blocks,
+                auto_submit: false,
+            }),
+            true,
+            AgentThreadSource::AgentPanel,
+            window,
+            cx,
+        );
+    }
+
     pub(crate) fn fork_thread_at(
         &mut self,
         source: Entity<AcpThread>,

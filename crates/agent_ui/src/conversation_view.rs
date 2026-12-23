@@ -873,7 +873,10 @@ impl ConversationView {
         self.agent_server_store
             .read(cx)
             .agent_display_name(&id)
-            .or_else(|| connection.agent_display_name().map(SharedString::from))
+            .or_else(|| match connection.agent_display_name()? {
+                "Claude Agent" => Some("Claude".into()),
+                name => Some(SharedString::from(name.to_string())),
+            })
             .unwrap_or(id.0)
     }
 
@@ -11042,8 +11045,13 @@ pub(crate) mod tests {
         cx.update(|cx| {
             cx.remove_global::<super::thread_view::transcript::ShowEveryEntry>();
         });
+        let connection = StubAgentConnection::new();
+        // Without a reply, the turn would never end.
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentThoughtChunk(
+            acp_v1::ContentChunk::new("Looking".into()),
+        )]);
         let (conversation_view, cx) =
-            setup_full_size_conversation_and_send(StubAgentConnection::new(), "Fix it", cx).await;
+            setup_full_size_conversation_and_send(connection, "Fix it", cx).await;
         let thread_view = active_thread(&conversation_view, cx);
         let thread = thread_view.read_with(cx, |view, _| view.thread.clone());
         for update in [
@@ -11079,7 +11087,7 @@ pub(crate) mod tests {
         let group = cx.debug_bounds("entry-group-1").expect("folded work");
         assert!(cx.debug_bounds("tool-call-read-standalone").is_none());
         assert!(cx.debug_bounds("tool-call-search-standalone").is_none());
-        assert!(cx.debug_bounds("edit-card-header-3").is_some());
+        assert!(cx.debug_bounds("edit-card-header-4").is_some());
         thread_view.read_with(cx, |view, cx| {
             assert!(
                 view.entry_view_state

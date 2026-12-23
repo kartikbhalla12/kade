@@ -19,7 +19,7 @@ Update this file when a step finishes or a decision changes.
 | File History section, and the GitHub account in the status bar | Done, waiting for the user to try them |
 | PDFs, videos and phone photos open in a tab | Done, waiting for the user to try it |
 | Inline assist with Claude | After step 3, plan it first |
-| 4. Agent window rework | To do, discuss the design first |
+| **4. Agent window rework** | Built from the approved mockup, waiting for the user to try it |
 | Claude Duet | Parked: no way to integrate it was found |
 
 Branches build on each other: `personal/baseline` → `strip` → `claude-completion` →
@@ -111,14 +111,28 @@ Build one slice at a time and let the user try it before starting the next.
   first, then plan it.
 - **Inline assist:** select code, type an instruction, get the edit in place. Upstream removed this
   feature before the fork, so it is a new feature on the Claude connection.
-- **Escape in the agent window:** one press must never stop a running task. The first press asks for
-  confirmation, for example "Press Escape again to stop", and only a second press soon after it
-  stops the task. Today one press stops it (`ThreadView::cancel_generation`), and the user keeps
-  cancelling tasks by accident, thinking that another window has the focus. The stop button should
-  still work with one click. Also consider making it clearer which part of the window has the focus.
-- **Agent window:** the user finds the current agent and sub-agent flow very bad. Ask for the two
-  or three biggest complaints and screenshots, then agree on a design. Delete the `agent` crate and
-  its leftovers here (search for `shortcut:` comments, and the Skills settings page).
+- **Agent window, what is left:** delete the `agent` crate and its leftovers here (search for `shortcut:`
+  comments, and the Skills settings page). Search inside the text of past chats, which the adapter
+  has no cheap way to do.
+
+## Step 4: agent window
+
+The model is the Claude desktop app. Kade is only a wrapper around Claude Code, reached through the
+`claude-agent-acp` adapter. In `crates/agent_ui/src/conversation_view`:
+
+- **Connection:** ACP v2 (`acp-beta` is always on), which editing and forking need. The adapter runs
+  the user's own self-updating `claude` (`project/src/claude_executable.rs`), and `agent_update.rs`
+  offers a new version without losing the chat.
+- **Transcript** (`thread_view/`): runs of work fold into one line and show live while they run, edits
+  are cards that open by themselves up to 12 lines, and messages are bubbles with Edit, Copy and Fork.
+  Claude cannot replace the first message of a chat, so Edit opens that one in a new chat.
+- **Context** (`context_chips.rs`): a code selection is sent once with the next message. The open file
+  and terminal text are only suggestions, because terminals often show secrets.
+- **Escape** (`stop_confirmation.rs`): only a second press within 3 seconds stops the agent.
+- **Sub-agents** (`subagent_strip.rs`, `subagent_side_view.rs`): a row each above the message box, and
+  their work opens beside the chat from 900 pixels wide, otherwise in its place.
+- **Chats** (`sidebar/src/chat_list.rs`): includes chats that Kade did not start. They are listed from
+  agents that are already connected, and get a record only once opened.
 
 ## Decisions
 

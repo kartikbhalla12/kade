@@ -87,12 +87,12 @@ fn message_text_width(message: &UserMessage, window: &Window, cx: &App) -> Optio
         return None;
     }
     let settings = ThemeSettings::get_global(cx);
-    let font_size = settings.agent_buffer_font_size(cx);
+    let font_size = settings.agent_ui_font_size(cx);
     let text_style = TextStyle {
-        font_family: settings.agent_buffer_font_family().clone(),
-        font_fallbacks: settings.buffer_font.fallbacks.clone(),
-        font_features: settings.buffer_font.features.clone(),
-        font_weight: settings.buffer_font.weight,
+        font_family: settings.ui_font.family.clone(),
+        font_fallbacks: settings.ui_font.fallbacks.clone(),
+        font_features: settings.ui_font.features.clone(),
+        font_weight: settings.ui_font.weight,
         ..Default::default()
     };
     let mut width = px(0.);
@@ -126,6 +126,16 @@ impl ThreadView {
         let rewind_target = thread.edit_target(entry_ix, cx);
         let can_edit = rewind_target.is_some();
         let is_editing = can_edit && self.editing_message == Some(entry_ix);
+        // There is nothing to go back to before the first message, so agents can't replace it.
+        let can_edit_in_new_chat = !can_edit
+            && !is_subagent
+            && message.can_edit_content()
+            && thread.connection().supports_fork_session()
+            && !thread
+                .entries()
+                .iter()
+                .take(entry_ix)
+                .any(|entry| matches!(entry, AgentThreadEntry::UserMessage(_)));
         let can_fork = ForkPoint::after_reply_to(thread, entry_ix, cx).is_some();
         let group = SharedString::from(format!("user-message-{entry_ix}"));
         let colors = cx.theme().colors();
@@ -171,7 +181,14 @@ impl ThreadView {
                     .render_message_editing_controls(entry_ix, &rewind_target, editor, cx)
                     .into_any_element(),
                 None => self
-                    .render_message_actions(entry_ix, editor, can_edit, can_fork, cx)
+                    .render_message_actions(
+                        entry_ix,
+                        editor,
+                        can_edit,
+                        can_edit_in_new_chat,
+                        can_fork,
+                        cx,
+                    )
                     .visible_on_hover(group)
                     .into_any_element(),
             })
@@ -183,6 +200,7 @@ impl ThreadView {
         entry_ix: usize,
         editor: Entity<MessageEditor>,
         can_edit: bool,
+        can_edit_in_new_chat: bool,
         can_fork: bool,
         cx: &Context<Self>,
     ) -> Div {
@@ -204,6 +222,33 @@ impl ThreadView {
                             cx.notify();
                         },
                     )),
+                )
+            })
+            .when(can_edit_in_new_chat, |this| {
+                let thread = self.thread.clone();
+                let workspace = self.workspace.clone();
+                this.child(
+                    button("edit-message-in-new-chat", "Edit", IconName::Pencil)
+                        .tooltip(Tooltip::text(
+                            "The first message can't be replaced, so this opens it in a new chat",
+                        ))
+                        // Not a listener: opening the new chat reads this view.
+                        .on_click(move |_, window, cx| {
+                            let blocks = thread
+                                .read(cx)
+                                .entries()
+                                .get(entry_ix)
+                                .and_then(|entry| entry.user_message())
+                                .map(|message| message.content.source_blocks().to_vec());
+                            let panel = workspace
+                                .upgrade()
+                                .and_then(|workspace| workspace.read(cx).panel::<AgentPanel>(cx));
+                            if let Some((blocks, panel)) = blocks.zip(panel) {
+                                panel.update(cx, |panel, cx| {
+                                    panel.edit_in_new_chat(blocks, window, cx);
+                                });
+                            }
+                        }),
                 )
             })
             .child(button("copy-message", "Copy", IconName::Copy).on_click({
