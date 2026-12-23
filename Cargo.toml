@@ -89,6 +89,7 @@ members = [
     "crates/http_proxy",
     "crates/icons",
     "crates/image_viewer",
+    "crates/media_viewer",
     "crates/input_latency_ui",
     "crates/inspector_ui",
     "crates/install_cli",
@@ -336,6 +337,7 @@ http_client_tls = { path = "crates/http_client_tls" }
 http_proxy = { path = "crates/http_proxy" }
 icons = { path = "crates/icons" }
 image_viewer = { path = "crates/image_viewer" }
+media_viewer = { path = "crates/media_viewer" }
 input_latency_ui = { path = "crates/input_latency_ui" }
 inspector_ui = { path = "crates/inspector_ui" }
 install_cli = { path = "crates/install_cli" }
@@ -638,6 +640,7 @@ nix = "0.30"
 nucleo = { package = "nucleo-matcher", version = "0.3" }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-av-foundation = { version = "=0.3.2", default-features = false }
 objc2-core-foundation = { version = "=0.3.2", default-features = false }
 objc2-core-graphics = { version = "=0.3.2", default-features = false }
 objc2-core-media = { version = "=0.3.2", default-features = false }
@@ -666,6 +669,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "objc2-core-foundation",
     "std",
 ] }
+objc2-image-io = { version = "=0.3.2", default-features = false }
 objc2-screen-capture-kit = { version = "=0.3.2", default-features = false }
 octocrab = { version = "0.49", default-features = false }
 ordered-float = "5"

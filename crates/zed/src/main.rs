@@ -690,6 +690,7 @@ fn main() {
 
         editor::init(cx);
         image_viewer::init(cx);
+        media_viewer::init(cx);
         diagnostics::init(cx);
 
         audio::init(cx);

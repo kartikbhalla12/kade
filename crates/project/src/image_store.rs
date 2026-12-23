@@ -156,6 +156,13 @@ pub fn project_image_source(project: WeakEntity<Project>, path: ProjectPath) -> 
 
 impl ImageItem {
     pub fn compute_metadata_from_bytes(image_bytes: &[u8]) -> Result<ImageMetadata> {
+        #[cfg(target_os = "macos")]
+        if is_heif_container(image_bytes) {
+            return Ok(ImageMetadata {
+                file_size: image_bytes.len() as u64,
+                ..Self::compute_metadata_from_bytes(&convert_to_tiff(image_bytes)?)?
+            });
+        }
         let image_format = match image::guess_format(image_bytes) {
             Ok(format) => format,
             Err(_) => {
@@ -281,7 +288,10 @@ pub fn is_image_file(project: &Entity<Project>, path: &ProjectPath, cx: &App) ->
     });
 
     match ext {
-        Some(ext) => Img::extensions_for(cx).any(|known| known == ext) && !ext.contains("svg"),
+        Some(ext) => {
+            (Img::extensions_for(cx).any(|known| known == ext) && !ext.contains("svg"))
+                || SYSTEM_DECODED_EXTENSIONS.contains(&ext.as_str())
+        }
         None => false,
     }
 }
@@ -683,7 +693,9 @@ impl ImageStoreImpl for Entity<LocalImageStore> {
         });
         cx.spawn(async move |image_store, cx| {
             let LoadedBinaryFile { file, content } = load_file.await?;
-            let image = create_gpui_image(content)?;
+            let image = cx
+                .background_spawn(async move { create_gpui_image(content) })
+                .await?;
 
             let entity = cx.new(|cx| ImageItem {
                 id: cx.entity_id().as_non_zero_u64().into(),
@@ -953,7 +965,80 @@ impl LocalImageStore {
     }
 }
 
+/// Photo formats that only the system can decode.
+#[cfg(target_os = "macos")]
+const SYSTEM_DECODED_EXTENSIONS: &[&str] = &["heic", "heif", "avif"];
+#[cfg(not(target_os = "macos"))]
+const SYSTEM_DECODED_EXTENSIONS: &[&str] = &[];
+
+/// Turns the photo formats that phones use into one that gpui can draw.
+fn convert_system_decoded_image(content: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    if is_heif_container(&content) {
+        return convert_to_tiff(&content);
+    }
+    Ok(content)
+}
+
+#[cfg(target_os = "macos")]
+fn is_heif_container(content: &[u8]) -> bool {
+    const BRANDS: &[&[u8]] = &[
+        b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"avif", b"avis",
+    ];
+    content.get(4..8) == Some(b"ftyp")
+        && content
+            .get(8..12)
+            .is_some_and(|brand| BRANDS.contains(&brand))
+}
+
+#[cfg(target_os = "macos")]
+fn convert_to_tiff(content: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use objc2_core_foundation::{
+        CFBoolean, CFData, CFDictionary, CFMutableData, CFNumber, CFString, CFType,
+    };
+    use objc2_image_io::{
+        CGImageDestination, CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways,
+        kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize,
+    };
+
+    // Larger than any phone's photos, so they keep their full size.
+    const MAX_SIZE: i32 = 16384;
+
+    // SAFETY: The option keys are constant strings, and their values have the
+    // types that ImageIO documents for them.
+    unsafe {
+        // Only a "thumbnail" is turned the way the photo was taken.
+        let max_size = CFNumber::new_i32(MAX_SIZE);
+        let yes: &CFType = CFBoolean::new(true).as_ref();
+        let options = CFDictionary::<CFString, CFType>::from_slices(
+            &[
+                kCGImageSourceCreateThumbnailFromImageAlways,
+                kCGImageSourceCreateThumbnailWithTransform,
+                kCGImageSourceThumbnailMaxPixelSize,
+            ],
+            &[yes, yes, max_size.as_ref()],
+        );
+        let source = CGImageSource::with_data(&CFData::from_bytes(content), None)
+            .context("the photo could not be read")?;
+        let image = source
+            .thumbnail_at_index(0, Some(options.as_opaque()))
+            .context("the photo could not be decoded")?;
+        let output = CFMutableData::new(None, 0).context("not enough memory")?;
+        let destination = CGImageDestination::with_data(
+            &output,
+            &CFString::from_static_str("public.tiff"),
+            1,
+            None,
+        )
+        .context("the photo could not be converted")?;
+        destination.add_image(&image, None);
+        anyhow::ensure!(destination.finalize(), "the photo could not be converted");
+        Ok(output.to_vec())
+    }
+}
+
 fn create_gpui_image(content: Vec<u8>) -> anyhow::Result<Arc<gpui::Image>> {
+    let content = convert_system_decoded_image(content)?;
     let format = match image::guess_format(&content) {
         Ok(format) => format,
         Err(_) => {
@@ -983,4 +1068,38 @@ fn create_gpui_image(content: Vec<u8>) -> anyhow::Result<Arc<gpui::Image>> {
         },
         content,
     )))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod system_decoded_tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "blocking is fine in a test")]
+    fn test_converts_phone_photos() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let png = folder.path().join("photo.png");
+        let heic = folder.path().join("photo.heic");
+        image::RgbImage::from_pixel(64, 32, image::Rgb([200, 30, 30])).save(&png)?;
+        let status = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "heic"])
+            .arg(&png)
+            .arg("--out")
+            .arg(&heic)
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        anyhow::ensure!(status.success(), "sips failed");
+
+        let content = std::fs::read(&heic)?;
+        assert!(is_heif_container(&content));
+        let metadata = ImageItem::compute_metadata_from_bytes(&content)?;
+        assert_eq!((metadata.width, metadata.height), (64, 32));
+        assert_eq!(metadata.file_size, content.len() as u64);
+        create_gpui_image(content)?;
+
+        assert!(!is_heif_container(&std::fs::read(&png)?));
+        assert!(!is_heif_container(b"\0\0\0\x18ftypmp42"));
+        assert!(convert_to_tiff(b"not a photo").is_err());
+        Ok(())
+    }
 }
