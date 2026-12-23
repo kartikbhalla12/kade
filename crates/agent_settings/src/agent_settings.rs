@@ -294,7 +294,8 @@ impl AgentSettings {
     }
 
     pub fn set_message_editor_max_lines(&self) -> usize {
-        self.message_editor_min_lines * 2
+        // An editor that starts small should still have room for a longer message.
+        (self.message_editor_min_lines * 2).max(10)
     }
 
     pub fn favorite_model_ids(&self) -> HashSet<SharedString> {

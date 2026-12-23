@@ -873,9 +873,17 @@ impl ConversationView {
         self.agent_server_store
             .read(cx)
             .agent_display_name(&id)
-            .or_else(|| match connection.agent_display_name()? {
-                "Claude Agent" => Some("Claude".into()),
-                name => Some(SharedString::from(name.to_string())),
+            .or_else(|| {
+                connection
+                    .agent_display_name()
+                    .map(|name| SharedString::from(name.to_string()))
+            })
+            .map(|name| {
+                if name == "Claude Agent" {
+                    "Claude".into()
+                } else {
+                    name
+                }
             })
             .unwrap_or(id.0)
     }
@@ -2503,21 +2511,12 @@ impl ConversationView {
                         })
                         .unwrap_or_default();
 
-                    let agent_display_name =
-                        self.agent_display_name(thread.read(cx).connection().as_ref(), cx);
-
                     thread_view.update(cx, |thread_view, cx| {
-                        let has_slash_completions = {
-                            let mut session_capabilities = thread_view.session_capabilities.write();
-                            session_capabilities.set_available_commands(available_commands.clone());
-                            session_capabilities.set_available_skills(available_skills);
-                            session_capabilities.has_slash_completions()
-                        };
-                        let new_placeholder =
-                            placeholder_text(agent_display_name.as_ref(), has_slash_completions);
-                        thread_view.message_editor.update(cx, |editor, cx| {
-                            editor.set_placeholder_text(&new_placeholder, window, cx);
-                        });
+                        let mut session_capabilities = thread_view.session_capabilities.write();
+                        session_capabilities.set_available_commands(available_commands.clone());
+                        session_capabilities.set_available_skills(available_skills);
+                        drop(session_capabilities);
+                        cx.notify();
                     });
                 }
             }
@@ -4074,19 +4073,11 @@ fn native_available_skills(
         .collect()
 }
 
-fn placeholder_text(agent_name: &str, has_commands: bool) -> String {
+fn placeholder_text(agent_name: &str) -> String {
     if agent_name == agent::ZED_AGENT_ID.as_ref() {
-        format!(
-            "Message the {}, @ to include context, / for commands",
-            agent_name
-        )
-    } else if has_commands {
-        format!(
-            "Message {} — @ to include context, / for commands",
-            agent_name
-        )
+        format!("Message the {agent_name}…")
     } else {
-        format!("Message {} — @ to include context", agent_name)
+        format!("Message {agent_name}…")
     }
 }
 
@@ -7169,7 +7160,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn test_hidden_command_marker_keeps_empty_editor_mode(cx: &mut TestAppContext) {
+    async fn test_message_box_starts_small_and_can_grow(cx: &mut TestAppContext) {
         init_test(cx);
         let connection = StubAgentConnection::new().with_receipt_submissions(true);
         let (conversation_view, cx) =
@@ -7186,9 +7177,11 @@ pub(crate) mod tests {
         thread_view.read_with(cx, |view, cx| {
             assert_eq!(view.thread.read(cx).entries().len(), 1);
             assert!(view.thread.read(cx).edit_target(0, cx).is_none());
+            assert!(!view.has_visible_conversation(cx));
             assert!(matches!(
                 view.message_editor.read(cx).editor().read(cx).mode(),
-                editor::EditorMode::Full { .. }
+                editor::EditorMode::AutoHeight { min_lines: 1, max_lines: Some(max_lines) }
+                    if *max_lines >= 10
             ));
         });
         thread.update(cx, |thread, cx| {
@@ -7202,9 +7195,11 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         thread_view.read_with(cx, |view, cx| {
+            assert!(view.has_visible_conversation(cx));
             assert!(matches!(
                 view.message_editor.read(cx).editor().read(cx).mode(),
-                editor::EditorMode::AutoHeight { .. }
+                editor::EditorMode::AutoHeight { min_lines: 1, max_lines: Some(max_lines) }
+                    if *max_lines >= 10
             ));
         });
     }
@@ -8849,10 +8844,7 @@ pub(crate) mod tests {
             assert_eq!(available_commands[0].description(), "Get help");
         });
 
-        assert_eq!(
-            placeholder,
-            Some("Message Test — @ to include context, / for commands".to_string())
-        );
+        assert_eq!(placeholder, Some("Message Test…".to_string()));
 
         message_editor.update_in(cx, |editor, window, cx| {
             editor.set_text("/help", window, cx);

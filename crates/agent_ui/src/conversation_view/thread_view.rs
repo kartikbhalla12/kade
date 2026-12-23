@@ -1099,8 +1099,7 @@ impl ThreadView {
             this.update_transcript(event, cx);
         }));
 
-        let has_slash_completions = session_capabilities.read().has_slash_completions();
-        let placeholder = placeholder_text(agent_display_name.as_ref(), has_slash_completions);
+        let placeholder = placeholder_text(agent_display_name.as_ref());
 
         let mut should_auto_submit = false;
         let mut show_external_source_prompt_warning = false;
@@ -1640,7 +1639,7 @@ impl ThreadView {
         self.parent_session_id.is_some()
     }
 
-    fn has_visible_conversation(&self, cx: &App) -> bool {
+    pub(crate) fn has_visible_conversation(&self, cx: &App) -> bool {
         self.generating_indicator_in_list
             || self.thread.read(cx).entries().iter().any(|entry| {
                 !matches!(entry, AgentThreadEntry::UserMessage(message)
@@ -4338,9 +4337,8 @@ impl ThreadView {
                     .max_w_full()
                     .bg(self.activity_bar_bg(cx))
                     .border_1()
-                    .border_b_0()
                     .border_color(cx.theme().colors().border)
-                    .rounded_t_md()
+                    .rounded_lg()
                     .when(opaque_window, |this| {
                         this.shadow(vec![
                             gpui::BoxShadow::new(px(1.), px(-1.), gpui::black().opacity(0.12))
@@ -5606,7 +5604,6 @@ impl ThreadView {
 
         let max_content_width = AgentSettings::get_global(cx).max_content_width;
         let has_messages = self.has_visible_conversation(cx);
-        let fills_container = !has_messages || editor_expanded;
         let composer_is_read_only = self.message_editor.read(cx).editor().read(cx).read_only(cx);
         let discard_draft_button = composer_is_read_only.then(|| {
             div()
@@ -5627,17 +5624,14 @@ impl ThreadView {
 
         h_flex()
             .py_2()
-            .bg(editor_bg_color)
             .justify_center()
             .on_action(cx.listener(Self::handle_message_editor_move_up))
             .map(|this| {
                 if has_messages {
                     this.on_action(cx.listener(Self::expand_message_editor))
-                        .border_t_1()
-                        .border_color(cx.theme().colors().border)
                         .when(editor_expanded, |this| this.h(vh(0.8, window)))
                 } else {
-                    this.flex_1().size_full()
+                    this.flex_1().size_full().items_end()
                 }
             })
             .child(
@@ -5645,100 +5639,116 @@ impl ThreadView {
                     .when_some(max_content_width, |this, max_w| this.flex_basis(max_w))
                     .when(max_content_width.is_none(), |this| this.w_full())
                     .min_w_0()
-                    .when(fills_container, |this| this.h_full())
+                    .when(editor_expanded, |this| this.h_full())
                     .px_2()
                     .flex_shrink_1()
                     .flex_grow_0()
-                    .justify_between()
                     .gap_2()
                     .children(self.render_context_chips(cx))
                     .child(
                         v_flex()
-                            .relative()
+                            .debug_selector(|| "message-box".into())
                             .w_full()
                             .min_h_0()
-                            .when(fills_container, |this| this.flex_1())
-                            .pt_1()
-                            .pr_2p5()
-                            .capture_action(
-                                cx.listener(Self::handle_message_editor_toggle_soft_wrap),
-                            )
-                            .capture_action(
-                                cx.listener(Self::handle_message_editor_chat_with_follow),
-                            )
-                            .child(self.message_editor.clone())
-                            .when(has_messages, |this| {
-                                this.child(
-                                    h_flex()
-                                        .absolute()
-                                        .top_0()
-                                        .right_0()
-                                        .opacity(0.5)
-                                        .hover(|s| s.opacity(1.0))
-                                        .child(
-                                            IconButton::new("toggle-height", expand_icon)
-                                                .icon_size(IconSize::Small)
-                                                .icon_color(Color::Muted)
-                                                .tooltip({
-                                                    move |_window, cx| {
-                                                        Tooltip::for_action_in(
-                                                            expand_tooltip,
-                                                            &ExpandMessageEditor,
-                                                            &focus_handle,
-                                                            cx,
-                                                        )
-                                                    }
-                                                })
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.expand_message_editor(
-                                                        &ExpandMessageEditor,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
-                                        ),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .flex_none()
-                            .flex_wrap()
+                            .when(editor_expanded, |this| this.flex_1())
                             .justify_between()
+                            .gap_1p5()
+                            .p_1p5()
+                            .rounded_xl()
+                            .border_1()
+                            .border_color(cx.theme().colors().border)
+                            .bg(editor_bg_color)
                             .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .flex_wrap()
-                                    .gap_0p5()
-                                    .child(self.render_add_context_button(cx))
-                                    .child(self.render_follow_toggle(cx))
-                                    .map(|this| match &self.config_options_view {
-                                        Some(config_view) => this
-                                            .children(config_view.read(cx).response_controls(cx)),
-                                        None => this
-                                            .children(self.render_fast_mode_control(cx))
-                                            .children(self.render_thinking_control(cx)),
+                                v_flex()
+                                    .relative()
+                                    .w_full()
+                                    .min_h_0()
+                                    .when(editor_expanded, |this| this.flex_1())
+                                    .pt_1()
+                                    .px_1()
+                                    .pr_6()
+                                    .capture_action(
+                                        cx.listener(Self::handle_message_editor_toggle_soft_wrap),
+                                    )
+                                    .capture_action(
+                                        cx.listener(Self::handle_message_editor_chat_with_follow),
+                                    )
+                                    .child(self.message_editor.clone())
+                                    .when(has_messages, |this| {
+                                        this.child(
+                                            h_flex()
+                                                .absolute()
+                                                .top_0()
+                                                .right_0()
+                                                .opacity(0.5)
+                                                .hover(|s| s.opacity(1.0))
+                                                .child(
+                                                    IconButton::new("toggle-height", expand_icon)
+                                                        .icon_size(IconSize::Small)
+                                                        .icon_color(Color::Muted)
+                                                        .tooltip({
+                                                            move |_window, cx| {
+                                                                Tooltip::for_action_in(
+                                                                    expand_tooltip,
+                                                                    &ExpandMessageEditor,
+                                                                    &focus_handle,
+                                                                    cx,
+                                                                )
+                                                            }
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.expand_message_editor(
+                                                                    &ExpandMessageEditor,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
                                     }),
                             )
                             .child(
                                 h_flex()
+                                    .w_full()
                                     .min_w_0()
+                                    .flex_none()
                                     .flex_wrap()
-                                    .gap_1()
-                                    .children(self.render_activity_status_label(cx))
-                                    .children(discard_draft_button)
-                                    .children(self.render_token_usage(cx))
-                                    .children(self.render_thread_only_indicator(cx))
-                                    .children(self.profile_selector.clone())
-                                    .map(|this| match self.config_options_view.clone() {
-                                        Some(config_view) => this.child(config_view),
-                                        None => this
-                                            .children(self.mode_selector.clone())
-                                            .children(self.model_selector.clone()),
-                                    })
-                                    .child(self.render_send_button(cx)),
+                                    .justify_between()
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .gap_0p5()
+                                            .child(self.render_add_context_button(cx))
+                                            .children(self.render_following_button(cx))
+                                            .map(|this| match &self.config_options_view {
+                                                Some(config_view) => this
+                                                    .children(config_view.read(cx).mode_control()),
+                                                None => this
+                                                    .children(self.render_fast_mode_control(cx))
+                                                    .children(self.render_thinking_control(cx)),
+                                            }),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .gap_1()
+                                            .children(self.render_activity_status_label(cx))
+                                            .children(discard_draft_button)
+                                            .children(self.render_token_usage(cx))
+                                            .children(self.render_thread_only_indicator(cx))
+                                            .children(self.profile_selector.clone())
+                                            .map(|this| match self.config_options_view.clone() {
+                                                Some(config_view) => this.child(config_view),
+                                                None => this
+                                                    .children(self.mode_selector.clone())
+                                                    .children(self.model_selector.clone()),
+                                            })
+                                            .child(self.render_send_button(cx)),
+                                    ),
                             ),
                     ),
             )
@@ -6133,6 +6143,7 @@ impl ThreadView {
         let stroke_width = px(2.);
 
         let percentage = format!("{}%", (progress_ratio * 100.0).round() as u32);
+        let context_label = format!("{percentage} context");
 
         let tooltip_separator_color = Color::Custom(cx.theme().colors().text_disabled.opacity(0.6));
 
@@ -6270,13 +6281,14 @@ impl ThreadView {
         } else {
             Some(
                 h_flex()
-                    .id("circular_progress_tokens")
-                    .mt_px()
+                    .id("context-usage")
+                    .debug_selector(|| "context-usage".into())
+                    .flex_none()
                     .mr_1()
                     .child(
-                        CircularProgress::new(used_tokens as f32, max_tokens as f32, ring_size, cx)
-                            .stroke_width(stroke_width)
-                            .progress_color(progress_color(progress_ratio)),
+                        Label::new(context_label)
+                            .size(LabelSize::Small)
+                            .color(Color::Custom(progress_color(progress_ratio))),
                     )
                     .hoverable_tooltip(build_tooltip)
                     .into_any_element(),
@@ -6987,6 +6999,27 @@ impl ThreadView {
         drop(session_capabilities);
 
         let weak_self = cx.weak_entity();
+        let follow = ContextMenuEntry::new(self.follow_label(false))
+            .icon(IconName::Crosshair)
+            .icon_color(Color::Muted)
+            .icon_size(IconSize::XSmall)
+            .toggleable(IconPosition::End, self.is_following(cx))
+            .action(Follow.boxed_clone())
+            .handler({
+                let weak_self = weak_self.clone();
+                move |window, cx| {
+                    weak_self
+                        .update(cx, |this, cx| {
+                            this.toggle_following(window, cx);
+                            cx.notify();
+                        })
+                        .log_err();
+                }
+            })
+            .documentation_aside(ui::DocumentationSide::Right, |_| {
+                Label::new("Shows the files that the agent reads and edits, as it works.")
+                    .into_any_element()
+            });
 
         ContextMenu::build(window, cx, move |menu, _window, _cx| {
             menu.key_context("AddContextMenu")
@@ -7094,6 +7127,8 @@ impl ThreadView {
                         }
                     })
                 })
+                .separator()
+                .item(follow)
         })
     }
 
@@ -7116,43 +7151,37 @@ impl ThreadView {
             })
     }
 
-    fn render_follow_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let following = self.is_following(cx);
-
-        let tooltip_label = if following {
-            if self.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
-                format!("Stop Following the {}", self.agent_id)
-            } else {
-                format!("Stop Following {}", self.agent_id)
-            }
+    fn follow_label(&self, following: bool) -> String {
+        let article = if self.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
+            "the "
         } else {
-            if self.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
-                format!("Follow the {}", self.agent_id)
-            } else {
-                format!("Follow {}", self.agent_id)
-            }
+            ""
         };
+        let action = if following {
+            "Stop Following"
+        } else {
+            "Follow"
+        };
+        format!("{action} {article}{}", self.agent_display_name)
+    }
 
-        IconButton::new("follow-agent", IconName::Crosshair)
-            .icon_size(IconSize::Small)
-            .icon_color(Color::Muted)
-            .toggle_state(following)
-            .selected_icon_color(Some(Color::Custom(cx.theme().players().agent().cursor)))
-            .tooltip(move |_window, cx| {
-                if following {
-                    Tooltip::for_action(tooltip_label.clone(), &Follow, cx)
-                } else {
-                    Tooltip::with_meta(
-                        tooltip_label.clone(),
-                        Some(&Follow),
-                        "Track the agent's location as it reads and edits files.",
-                        cx,
-                    )
-                }
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_following(window, cx);
-            }))
+    /// Following starts in the add menu. The button only shows that it is on, and stops it.
+    fn render_following_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.is_following(cx) {
+            return None;
+        }
+        let label = self.follow_label(true);
+        Some(
+            IconButton::new("follow-agent", IconName::Crosshair)
+                .icon_size(IconSize::Small)
+                .toggle_state(true)
+                .selected_icon_color(Some(Color::Custom(cx.theme().players().agent().cursor)))
+                .tooltip(move |_window, cx| Tooltip::for_action(label.clone(), &Follow, cx))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_following(window, cx);
+                    cx.notify();
+                })),
+        )
     }
 }
 
@@ -8628,10 +8657,7 @@ impl ThreadView {
     }
 
     pub(crate) fn sync_editor_mode(&mut self, cx: &mut Context<Self>) {
-        let has_messages = self.has_visible_conversation(cx);
-        let v2_empty_state = !has_messages;
-
-        if !has_messages {
+        if !self.has_visible_conversation(cx) {
             self.editor_expanded = false;
         }
 
@@ -8640,12 +8666,6 @@ impl ThreadView {
                 scale_ui_elements_with_buffer_font_size: false,
                 show_active_line_background: false,
                 sizing_behavior: SizingBehavior::ExcludeOverscrollMargin,
-            }
-        } else if v2_empty_state {
-            EditorMode::Full {
-                scale_ui_elements_with_buffer_font_size: false,
-                show_active_line_background: false,
-                sizing_behavior: SizingBehavior::Default,
             }
         } else {
             EditorMode::AutoHeight {
