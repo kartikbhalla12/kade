@@ -107,8 +107,11 @@ const TOKEN_THRESHOLD: u64 = 250;
 
 pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis(250);
 
+mod agent_update;
+mod attach_files;
 pub(crate) mod elicitation;
 mod message_queue;
+mod stop_confirmation;
 mod subagent_card;
 mod thread_search_bar;
 mod thread_view;
@@ -1330,6 +1333,23 @@ impl ConversationView {
                 (session_id, work_dirs, title)
             });
 
+        self.restart_session(
+            resume_session_id.map(ExistingSession::ById),
+            work_dirs,
+            title,
+            window,
+            cx,
+        );
+    }
+
+    fn restart_session(
+        &mut self,
+        existing_session: Option<ExistingSession>,
+        work_dirs: Option<PathList>,
+        title: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_resolved_request_elicitations(cx);
         self.loading_status = None;
 
@@ -1337,7 +1357,7 @@ impl ConversationView {
             self.agent.clone(),
             self.connection_store.clone(),
             self.connection_key.clone(),
-            resume_session_id.map(ExistingSession::ById),
+            existing_session,
             work_dirs,
             title,
             self.project.clone(),
@@ -17173,51 +17193,172 @@ pub(crate) mod tests {
         )
     }
 
-    #[gpui::test]
-    async fn test_escape_cancels_generation_from_conversation_focus(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let (setup, cx) = setup_generating_thread(cx).await;
-
-        let focus_handle = setup
-            .conversation_view
-            .read_with(cx, |view, cx| view.focus_handle(cx));
-        cx.update(|window, cx| {
-            window.focus(&focus_handle, cx);
-        });
-
-        setup.conversation_view.update_in(cx, |_, window, cx| {
-            window.dispatch_action(menu::Cancel.boxed_clone(), cx);
-        });
-
+    fn press_escape(action: &dyn Action, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
         cx.run_until_parked();
+    }
 
-        setup.thread.read_with(cx, |thread, _cx| {
-            assert_eq!(thread.status(), ThreadStatus::Idle);
+    fn release_escape(cx: &mut VisualTestContext) {
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("escape").expect("valid keystroke"),
+        });
+    }
+
+    #[track_caller]
+    fn assert_stop_state(
+        setup: &GeneratingThreadSetup,
+        status: ThreadStatus,
+        awaiting_confirmation: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        let view = active_thread(&setup.conversation_view, cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.thread.read(cx).status(), status);
+            assert_eq!(
+                view.is_awaiting_stop_confirmation(cx),
+                awaiting_confirmation
+            );
         });
     }
 
     #[gpui::test]
-    async fn test_escape_cancels_generation_from_editor_focus(cx: &mut TestAppContext) {
+    async fn test_second_escape_stops_generation_from_conversation_focus(cx: &mut TestAppContext) {
         init_test(cx);
 
         let (setup, cx) = setup_generating_thread(cx).await;
-
-        let editor_focus_handle = setup
-            .message_editor
-            .read_with(cx, |editor, cx| editor.focus_handle(cx));
-        cx.update(|window, cx| {
-            window.focus(&editor_focus_handle, cx);
-        });
-
-        setup.message_editor.update_in(cx, |_, window, cx| {
-            window.dispatch_action(editor::actions::Cancel.boxed_clone(), cx);
-        });
-
+        let focus_handle = active_thread(&setup.conversation_view, cx)
+            .read_with(cx, |view, _| view.focus_handle.clone());
+        cx.update(|window, cx| window.focus(&focus_handle, cx));
         cx.run_until_parked();
 
-        setup.thread.read_with(cx, |thread, _cx| {
-            assert_eq!(thread.status(), ThreadStatus::Idle);
+        press_escape(&menu::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+
+        release_escape(cx);
+        press_escape(&menu::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Idle, false, cx);
+    }
+
+    #[gpui::test]
+    async fn test_second_escape_stops_generation_from_editor_focus(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        cx.focus(&setup.message_editor);
+
+        press_escape(&editor::actions::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+
+        release_escape(cx);
+        press_escape(&editor::actions::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Idle, false, cx);
+    }
+
+    #[gpui::test]
+    async fn test_holding_escape_does_not_stop_generation(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        cx.focus(&setup.message_editor);
+
+        for _ in 0..5 {
+            press_escape(&editor::actions::Cancel, cx);
+        }
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+    }
+
+    #[gpui::test]
+    async fn test_stop_confirmation_expires(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        cx.focus(&setup.message_editor);
+
+        press_escape(&editor::actions::Cancel, cx);
+        release_escape(cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+
+        cx.executor()
+            .advance_clock(stop_confirmation::STOP_CONFIRMATION_TIMEOUT);
+        cx.run_until_parked();
+        assert_stop_state(&setup, ThreadStatus::Generating, false, cx);
+
+        press_escape(&editor::actions::Cancel, cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+    }
+
+    #[gpui::test]
+    async fn test_stop_confirmation_ends_with_the_task(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        cx.focus(&setup.message_editor);
+
+        press_escape(&editor::actions::Cancel, cx);
+        release_escape(cx);
+        assert_stop_state(&setup, ThreadStatus::Generating, true, cx);
+
+        setup
+            .thread
+            .update(cx, |thread, cx| thread.cancel(cx))
+            .await
+            .expect("the task should end");
+        cx.run_until_parked();
+        assert_stop_state(&setup, ThreadStatus::Idle, false, cx);
+    }
+
+    #[gpui::test]
+    async fn test_escape_closes_search_before_asking_to_stop(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (setup, cx) = setup_generating_thread(cx).await;
+        let view = active_thread(&setup.conversation_view, cx);
+        view.update_in(cx, |view, window, cx| {
+            view.toggle_search(&crate::ToggleSearch, window, cx);
+        });
+        cx.focus(&setup.message_editor);
+
+        press_escape(&editor::actions::Cancel, cx);
+        view.read_with(cx, |view, _| assert!(!view.thread_search_visible));
+        assert_stop_state(&setup, ThreadStatus::Generating, false, cx);
+    }
+
+    #[gpui::test]
+    async fn test_attach_files_outside_the_project(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        add_to_workspace(conversation_view.clone(), cx);
+        let view = active_thread(&conversation_view, cx);
+        let project = view
+            .read_with(cx, |view, _| view.project.upgrade())
+            .expect("project should be alive");
+        let fs = project.read_with(cx, |project, _| project.fs().as_fake());
+        fs.insert_tree(
+            util::path!("/outside"),
+            json!({ "notes.txt": "hello", "folder": { "inner.txt": "" } }),
+        )
+        .await;
+
+        view.update_in(cx, |view, window, cx| {
+            view.attach_files(&crate::AttachFiles, window, cx);
+        });
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && options.directories && options.multiple);
+            Some(vec![
+                PathBuf::from(util::path!("/outside/notes.txt")),
+                PathBuf::from(util::path!("/outside/folder")),
+            ])
+        });
+        cx.run_until_parked();
+
+        let text =
+            message_editor(&conversation_view, cx).read_with(cx, |editor, cx| editor.text(cx));
+        assert!(text.contains("notes.txt"), "missing the file: {text}");
+        assert!(text.contains("folder"), "missing the folder: {text}");
+        project.read_with(cx, |project, cx| {
+            assert_eq!(project.visible_worktrees(cx).count(), 0);
         });
     }
 

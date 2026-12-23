@@ -24,6 +24,12 @@ pub struct AcpBetaFeatureFlag;
 impl FeatureFlag for AcpBetaFeatureFlag {
     const NAME: &'static str = "acp-beta";
     type Value = PresenceFlag;
+
+    // This fork has no sign-in, so no server can turn the flag on. ACP v2, message editing
+    // and forking depend on it.
+    fn enabled_for_all() -> bool {
+        true
+    }
 }
 register_feature_flag!(AcpBetaFeatureFlag);
 

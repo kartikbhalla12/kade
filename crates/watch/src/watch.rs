@@ -93,6 +93,10 @@ impl<T> Sender<T> {
         }
     }
 
+    pub fn has_receiver(&self) -> bool {
+        Arc::strong_count(&self.state) > 1
+    }
+
     pub fn send(&mut self, value: T) -> Result<(), NoReceiverError> {
         if let Some(state) = Arc::get_mut(&mut self.state) {
             let state = state.get_mut();
@@ -238,7 +242,9 @@ mod tests {
         assert_eq!(sender.send(3), Ok(()));
         assert_eq!(receiver.recv().await, Ok(3));
 
+        assert!(sender.has_receiver());
         drop(receiver);
+        assert!(!sender.has_receiver());
         assert_eq!(sender.send(4), Err(NoReceiverError));
 
         let mut receiver = sender.receiver();

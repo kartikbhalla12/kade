@@ -28,6 +28,7 @@ use util::{ResultExt as _, debug_panic};
 
 use crate::ProjectEnvironment;
 use crate::agent_registry_store::{AgentRegistryStore, RegistryAgent, RegistryTargetConfig};
+use crate::claude_executable::{ClaudeExecutable, is_claude_adapter};
 pub use crate::registry_archive::InstallationLease as AgentInstallationLease;
 use crate::registry_archive::{self, ArchiveSpec, sanitize_path_component};
 use crate::registry_npm::NpmPackageSpec;
@@ -272,6 +273,15 @@ impl AgentServerStore {
     pub fn agent_source(&self, name: &AgentId) -> Option<ExternalAgentSource> {
         self.external_agents.get(name).map(|entry| entry.source)
     }
+
+    /// Whether the new versions this agent reports are of Claude Code itself, rather than of
+    /// the agent's own package.
+    pub fn reports_claude_code_versions(&self, name: &AgentId) -> bool {
+        self.external_agents
+            .get(name)
+            .and_then(|entry| entry.server.as_any().downcast_ref::<LocalCustomAgent>())
+            .is_some_and(|agent| is_claude_adapter(&agent.command))
+    }
 }
 
 impl AgentServerStore {
@@ -389,6 +399,8 @@ impl AgentServerStore {
                             Box::new(LocalCustomAgent {
                                 command: command.clone(),
                                 project_environment: project_environment.clone(),
+                                fs: fs.clone(),
+                                new_version_available_tx: None,
                             }) as Box<dyn ExternalAgentServer>,
                             ExternalAgentSource::Custom,
                             None,
@@ -1302,6 +1314,8 @@ fn bounded_npm_package_spec(package_spec: &str) -> Result<NpmPackageSpec<'_>> {
 struct LocalCustomAgent {
     project_environment: Entity<ProjectEnvironment>,
     command: AgentServerCommand,
+    fs: Arc<dyn Fs>,
+    new_version_available_tx: Option<watch::Sender<Option<String>>>,
 }
 
 impl ExternalAgentServer for LocalCustomAgent {
@@ -1313,6 +1327,8 @@ impl ExternalAgentServer for LocalCustomAgent {
     ) -> Task<Result<ResolvedAgentServerCommand>> {
         let mut command = self.command.clone();
         let project_environment = self.project_environment.downgrade();
+        let fs = self.fs.clone();
+        let new_version_available_tx = self.new_version_available_tx.take();
         cx.spawn(async move |cx| {
             let mut env = project_environment
                 .update(cx, |project_environment, cx| {
@@ -1320,14 +1336,39 @@ impl ExternalAgentServer for LocalCustomAgent {
                 })?
                 .await
                 .unwrap_or_default();
-            env.extend(command.env.unwrap_or_default());
+            env.extend(command.env.take().unwrap_or_default());
             env.extend(extra_env);
+            let claude_executable = if is_claude_adapter(&command) {
+                ClaudeExecutable::configure(fs.as_ref(), &mut env, paths::home_dir()).await
+            } else {
+                None
+            };
+            if let Some(executable) = claude_executable
+                && let Some(new_version_available_tx) = new_version_available_tx
+            {
+                // Detached because a settings change replaces this agent's entry while the
+                // connection lives on. The task ends when the connection's receiver is dropped.
+                cx.background_spawn(executable.watch_for_new_version(
+                    fs,
+                    new_version_available_tx,
+                    cx.background_executor().clone(),
+                ))
+                .detach();
+            }
             command.env = Some(env);
             command.args.extend(extra_args);
             Ok(ResolvedAgentServerCommand::without_installation_lease(
                 command,
             ))
         })
+    }
+
+    fn take_new_version_available_tx(&mut self) -> Option<watch::Sender<Option<String>>> {
+        self.new_version_available_tx.take()
+    }
+
+    fn set_new_version_available_tx(&mut self, tx: watch::Sender<Option<String>>) {
+        self.new_version_available_tx = Some(tx);
     }
 
     fn as_any(&self) -> &dyn Any {
