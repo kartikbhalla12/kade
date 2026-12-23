@@ -5496,8 +5496,6 @@ impl OutlinePanel {
             .p_2()
             .h(Tab::container_height(cx))
             .justify_between()
-            .border_b_1()
-            .border_color(cx.theme().colors().border)
             .child(
                 h_flex()
                     .w_full()

@@ -3106,13 +3106,13 @@ async fn test_header_alignment_with_title_bar_and_tabs(cx: &mut TestAppContext) 
                 let center = if title_bar_visible {
                     assert_eq!(header.bottom(), tab.top());
                     match decorations {
-                        Decorations::Client { .. } => header.center().y,
-                        Decorations::Server => header.center().y - px(1.),
+                        Decorations::Client { .. } => header.center().y + px(0.5),
+                        Decorations::Server => header.center().y,
                     }
                 } else {
                     assert_eq!(header.top(), tab.top());
                     assert_eq!(header.bottom(), tab.bottom());
-                    tab.center().y - px(0.5)
+                    tab.center().y
                 };
                 let expected_top =
                     ((center - search.size.height / 2.) * scale_factor).floor() / scale_factor;

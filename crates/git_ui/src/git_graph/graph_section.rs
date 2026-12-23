@@ -571,6 +571,7 @@ impl GraphSection {
             .pr_2()
             .gap_1p5()
             .cursor_pointer()
+            .rounded_md()
             .when(is_selected, |this| this.bg(colors.ghost_element_selected))
             .hover(|style| style.bg(colors.ghost_element_hover))
             .child(

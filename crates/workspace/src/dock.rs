@@ -1339,8 +1339,7 @@ impl Render for Dock {
                     Axis::Vertical => this.h_full().w_full().flex_col(),
                 })
                 .map(|this| match self.position() {
-                    DockPosition::Left => this.border_r_1(),
-                    DockPosition::Right => this.border_l_1(),
+                    DockPosition::Left | DockPosition::Right => this,
                     DockPosition::Bottom => this.border_t_1(),
                 })
                 .child(

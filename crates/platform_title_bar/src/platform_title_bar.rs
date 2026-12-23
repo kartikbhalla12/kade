@@ -31,19 +31,19 @@ pub use title_bar_settings::TitleBarSettings;
 /// render window controls in place of the title bar use this to apply the same
 /// insets as padding, so the controls stay on the same pixel.
 ///
-/// `pad_bottom` should be false when the header already has a bottom border of
-/// its own occupying that space.
+/// The title bar also overlaps the content below it by the inset, so the header is
+/// shortened to end where that content starts.
 pub fn apply_title_bar_insets<E: Styled + FluentBuilder>(
     header: E,
+    height: Pixels,
     left_window_controls: bool,
     right_window_controls: bool,
-    pad_bottom: bool,
 ) -> E {
     let inset = theme::CLIENT_SIDE_DECORATION_BORDER;
     header
+        .h(height - inset)
         .mt(-inset)
         .pt(inset)
-        .when(pad_bottom, |header| header.pb(inset))
         .when(left_window_controls, |header| header.pl(inset))
         .when(right_window_controls, |header| header.pr(inset))
 }

@@ -57,7 +57,6 @@ pub struct ThreadItem {
     selected: bool,
     focused: bool,
     hovered: bool,
-    rounded: bool,
     is_truncated: bool,
     added: Option<usize>,
     removed: Option<usize>,
@@ -91,7 +90,6 @@ impl ThreadItem {
             selected: false,
             focused: false,
             hovered: false,
-            rounded: false,
             is_truncated: true,
             added: None,
             removed: None,
@@ -210,11 +208,6 @@ impl ThreadItem {
 
     pub fn hovered(mut self, hovered: bool) -> Self {
         self.hovered = hovered;
-        self
-    }
-
-    pub fn rounded(mut self, rounded: bool) -> Self {
-        self.rounded = rounded;
         self
     }
 
@@ -447,10 +440,9 @@ impl RenderOnce for ThreadItem {
             .px_1p5()
             .when(self.selected, |s| s.bg(color.ghost_element_selected))
             .border_1()
-            .border_r_2()
             .border_color(gpui::transparent_black())
             .when(self.focused, |s| s.border_color(color.panel_focused_border))
-            .when(self.rounded, |s| s.rounded_sm())
+            .rounded_md()
             .hover(|s| s.bg(color.ghost_element_hover))
             .active(|s| s.bg(color.ghost_element_active))
             .on_hover(self.on_hover)

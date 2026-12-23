@@ -96,10 +96,9 @@ use strum::{IntoEnumIterator, VariantNames};
 use theme_settings::ThemeSettings;
 use time::OffsetDateTime;
 use ui::{
-    ButtonLike, Checkbox, Chip, ContextMenu, ContextMenuEntry, Divider, DocumentationSide,
-    ElevationIndex, IndentGuideColors, KeyBinding, PopoverMenu, PopoverMenuHandle,
-    ProjectEmptyState, ScrollAxes, Scrollbars, SplitButton, Tab, TintColor, Tooltip, WithScrollbar,
-    prelude::*,
+    ButtonLike, Checkbox, Chip, ContextMenu, ContextMenuEntry, DocumentationSide, ElevationIndex,
+    IndentGuideColors, KeyBinding, PopoverMenu, PopoverMenuHandle, ProjectEmptyState, ScrollAxes,
+    Scrollbars, SplitButton, Tab, TintColor, Tooltip, WithScrollbar, prelude::*,
 };
 use util::paths::PathStyle;
 use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_path::RelPath};
@@ -7849,7 +7848,7 @@ impl GitPanel {
                     .border_color(if title_exceeds_limit {
                         cx.theme().status().warning_border
                     } else {
-                        cx.theme().colors().border
+                        gpui::transparent_black()
                     })
                     .when(!collapsed, |this| {
                         this.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -8078,8 +8077,6 @@ impl GitPanel {
                 .p_1p5()
                 .gap_1p5()
                 .justify_between()
-                .border_t_1()
-                .border_color(cx.theme().colors().border.opacity(0.8))
                 .child(
                     div()
                         .id("commit-msg-hover")
@@ -8189,16 +8186,14 @@ impl GitPanel {
             h_flex()
                 .cursor_pointer()
                 .id(id)
-                .h_full()
-                .py_1()
+                .h(Tab::pill_height(cx))
                 .gap_1()
                 .flex_1()
                 .justify_center()
-                .hover(|s| s.bg(cx.theme().colors().element_hover))
-                .border_b_1()
+                .rounded_md()
+                .when(active, |s| s.bg(cx.theme().colors().tab_active_background))
                 .when(!active, |s| {
-                    s.bg(cx.theme().colors().editor_background.opacity(0.6))
-                        .border_color(cx.theme().colors().border.opacity(0.6))
+                    s.hover(|s| s.bg(cx.theme().colors().ghost_element_hover))
                 })
                 .child(Label::new(label.clone()).when(!active, |this| this.color(Color::Muted)))
                 .when(show_changes && changes_count > 0, |this| {
@@ -8230,11 +8225,6 @@ impl GitPanel {
                 GitPanelTab::Changes,
                 ActivateChangesTab.boxed_clone(),
             ))
-            .child(
-                Divider::vertical()
-                    .color(ui::DividerColor::BorderFaded)
-                    .h_full(),
-            )
             .child(tab(
                 ElementId::Name("history-tab".into()),
                 active_tab != GitPanelTab::Changes,
@@ -8249,6 +8239,8 @@ impl GitPanel {
         v_flex()
             .id("git-panel-history-list")
             .key_context(self.list_dispatch_context(cx))
+            .px_1()
+            .gap_1()
             .track_focus(&self.list_focus_handle)
             .flex_1()
             .size_full()
@@ -8698,6 +8690,7 @@ impl GitPanel {
                                                 .gap_1()
                                                 .w_full()
                                                 .min_w_0()
+                                        .rounded_md()
                                                 .child(linked_subject(
                                                     ("history-issue", index),
                                                     subject,
@@ -9286,19 +9279,19 @@ impl GitPanel {
             .copied()
             .unwrap_or_default();
 
-        h_flex()
+        let row = h_flex()
             .id(id)
             .group(group_name)
             .h(self.list_item_height())
             .w_full()
-            .pl_2p5()
+            .pl_1p5()
             .pr_1()
             .gap_2()
             .justify_between()
             .cursor_pointer()
             .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
             .border_1()
-            .border_r_2()
+            .rounded_md()
             .child(
                 h_flex()
                     .flex_1()
@@ -9375,8 +9368,9 @@ impl GitPanel {
                     this.toggle_section_collapsed(section, window, cx);
                 })
                 .ok();
-            })
-            .into_any_element()
+            });
+
+        div().w_full().px_1().child(row).into_any_element()
     }
 
     fn render_section_header_actions(
@@ -10035,17 +10029,17 @@ impl GitPanel {
         let row_group: SharedString = format!("entry_row_{}", ix).into();
         let show_row_actions = show_checkbox && stage_intent != StageIntent::Toggle;
 
-        h_flex()
+        let row = h_flex()
             .id(id)
             .group(row_group.clone())
             .relative()
             .h(self.list_item_height())
             .w_full()
-            .pl_2p5()
+            .pl_1p5()
             .pr_1()
             .gap_1p5()
             .border_1()
-            .border_r_2()
+            .rounded_md()
             .when(selected && self.is_list_focused(window), |el| {
                 el.border_color(cx.theme().colors().panel_focused_border)
             })
@@ -10206,8 +10200,9 @@ impl GitPanel {
                     });
                     cx.stop_propagation();
                 },
-            )
-            .into_any_element()
+            );
+
+        div().w_full().px_1().child(row).into_any_element()
     }
 
     fn render_directory_entry(
@@ -10319,19 +10314,19 @@ impl GitPanel {
         let row_group: SharedString = format!("directory_row_{}", ix).into();
         let show_row_actions = show_checkbox && stage_intent != StageIntent::Toggle;
 
-        h_flex()
+        let row = h_flex()
             .id(id)
             .group(row_group.clone())
             .relative()
             .h(self.list_item_height())
             .min_w_0()
             .w_full()
-            .pl_2p5()
+            .pl_1p5()
             .pr_1()
             .gap_1p5()
             .justify_between()
             .border_1()
-            .border_r_2()
+            .rounded_md()
             .when(selected && self.is_list_focused(window), |el| {
                 el.border_color(cx.theme().colors().panel_focused_border)
             })
@@ -10414,8 +10409,9 @@ impl GitPanel {
                     cx.stop_propagation();
                     this.deploy_entry_context_menu(event.position, ix, window, cx);
                 }),
-            )
-            .into_any_element()
+            );
+
+        div().w_full().px_1().child(row).into_any_element()
     }
 
     fn has_write_access(&self, cx: &App) -> bool {

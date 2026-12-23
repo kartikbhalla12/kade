@@ -687,7 +687,7 @@ impl ThreadsArchiveView {
                         }
                     }));
 
-                if is_restoring {
+                let row = if is_restoring {
                     base.status(AgentThreadStatus::Running)
                         .action_slot(
                             IconButton::new("cancel-restore", IconName::Close)
@@ -782,7 +782,8 @@ impl ThreadsArchiveView {
                         })
                     })
                     .into_any_element()
-                }
+                };
+                div().w_full().px_1().child(row).into_any_element()
             }
         }
     }
@@ -874,16 +875,16 @@ impl ThreadsArchiveView {
             .h(header_height)
             .map(|header| {
                 if !title_bar_visible {
-                    return header.mt_px();
+                    return header;
                 }
                 match window.window_decorations() {
                     Decorations::Client { .. } => apply_title_bar_insets(
                         header,
+                        header_height,
                         left_window_controls,
                         right_window_controls,
-                        false,
                     ),
-                    Decorations::Server => header.mt_px().pb_px(),
+                    Decorations::Server => header,
                 }
             })
             .when(left_window_controls, |this| {
@@ -901,11 +902,6 @@ impl ThreadsArchiveView {
             .when(!right_window_controls, |this| this.pr_1p5())
             .gap_1()
             .justify_between()
-            .border_b_1()
-            .border_color(cx.theme().colors().border)
-            .when(traffic_lights, |this| {
-                this.child(Divider::vertical().color(ui::DividerColor::Border))
-            })
             .child(
                 h_flex()
                     .debug_selector(|| "threads-archive-header-search".into())
@@ -974,13 +970,10 @@ impl ThreadsArchiveView {
         };
 
         h_flex()
-            .mt_px()
             .pl_2p5()
             .pr_1p5()
             .h(Tab::content_height(cx))
             .justify_between()
-            .border_b_1()
-            .border_color(cx.theme().colors().border)
             .child(
                 Label::new(count_label)
                     .size(LabelSize::Small)

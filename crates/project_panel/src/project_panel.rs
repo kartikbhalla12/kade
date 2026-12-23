@@ -92,6 +92,7 @@ use crate::{
 
 const PROJECT_PANEL_KEY: &str = "ProjectPanel";
 const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
+const ENTRY_INSET: Pixels = px(4.);
 
 struct VisibleEntriesForWorktree {
     worktree_id: WorktreeId,
@@ -6305,10 +6306,9 @@ impl ProjectPanel {
                 },
             )
             .cursor_pointer()
-            .rounded_none()
+            .rounded_md()
             .bg(bg_color)
             .border_1()
-            .border_r_2()
             .border_color(border_color)
             .hover(|style| style.bg(bg_hover_color).border_color(border_hover_color))
             .when(is_sticky, |this| this.block_mouse_except_scroll())
@@ -7512,30 +7512,35 @@ impl ProjectPanel {
                     window,
                     cx,
                 );
-                self.render_entry(
-                    entry.id,
-                    details,
-                    Arc::clone(&marked_selections),
-                    window,
-                    cx,
-                )
-                .when(index == last_item_index, |this| {
-                    let shadow_color_top = hsla(0.0, 0.0, 0.0, 0.1);
-                    let shadow_color_bottom = hsla(0.0, 0.0, 0.0, 0.);
-                    let sticky_shadow = div()
-                        .absolute()
-                        .left_0()
-                        .bottom_neg_1p5()
-                        .h_1p5()
-                        .w_full()
-                        .bg(linear_gradient(
-                            0.,
-                            linear_color_stop(shadow_color_bottom, 0.),
-                            linear_color_stop(shadow_color_top, 1.),
-                        ));
-                    this.child(sticky_shadow)
-                })
-                .into_any()
+                div()
+                    .relative()
+                    .px(ENTRY_INSET)
+                    .bg(cx.theme().colors().panel_overlay_background)
+                    .block_mouse_except_scroll()
+                    .child(self.render_entry(
+                        entry.id,
+                        details,
+                        Arc::clone(&marked_selections),
+                        window,
+                        cx,
+                    ))
+                    .when(index == last_item_index, |this| {
+                        let shadow_color_top = hsla(0.0, 0.0, 0.0, 0.1);
+                        let shadow_color_bottom = hsla(0.0, 0.0, 0.0, 0.);
+                        let sticky_shadow = div()
+                            .absolute()
+                            .left_0()
+                            .bottom_neg_1p5()
+                            .h_1p5()
+                            .w_full()
+                            .bg(linear_gradient(
+                                0.,
+                                linear_color_stop(shadow_color_bottom, 0.),
+                                linear_color_stop(shadow_color_top, 1.),
+                            ));
+                        this.child(sticky_shadow)
+                    })
+                    .into_any()
             })
             .collect()
     }
@@ -7792,12 +7797,14 @@ impl Render for ProjectPanel {
                                         window,
                                         cx,
                                         &mut |id, details, window, cx| {
-                                            items.push(this.render_entry(
-                                                id,
-                                                details,
-                                                Arc::clone(&marked_selections),
-                                                window,
-                                                cx,
+                                            items.push(div().px(ENTRY_INSET).child(
+                                                this.render_entry(
+                                                    id,
+                                                    details,
+                                                    Arc::clone(&marked_selections),
+                                                    window,
+                                                    cx,
+                                                ),
                                             ));
                                         },
                                     );
@@ -7864,8 +7871,8 @@ impl Render for ProjectPanel {
                                     .with_render_fn(
                                         cx.entity(),
                                         move |this, params, _, cx| {
-                                            const LEFT_OFFSET: Pixels =
-                                                ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET;
+                                            let left_offset = ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET
+                                                + ENTRY_INSET;
                                             const PADDING_Y: Pixels = px(4.);
                                             const HITBOX_OVERDRAW: Pixels = px(3.);
 
@@ -7891,7 +7898,7 @@ impl Render for ProjectPanel {
                                                     let bounds = Bounds::new(
                                                         point(
                                                             layout.offset.x * indent_size
-                                                                + LEFT_OFFSET,
+                                                                + left_offset,
                                                             layout.offset.y * item_height + offset,
                                                         ),
                                                         size(
@@ -7961,8 +7968,9 @@ impl Render for ProjectPanel {
                                         .with_render_fn(
                                             cx.entity(),
                                             move |_, params, _, _| {
-                                                const LEFT_OFFSET: Pixels =
-                                                    ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET;
+                                                let left_offset =
+                                                    ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET
+                                                        + ENTRY_INSET;
 
                                                 let indent_size = params.indent_size;
                                                 let item_height = params.item_height;
@@ -7974,7 +7982,7 @@ impl Render for ProjectPanel {
                                                         let bounds = Bounds::new(
                                                             point(
                                                                 layout.offset.x * indent_size
-                                                                    + LEFT_OFFSET,
+                                                                    + left_offset,
                                                                 layout.offset.y * item_height,
                                                             ),
                                                             size(
