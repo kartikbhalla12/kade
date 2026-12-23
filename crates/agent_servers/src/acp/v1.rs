@@ -6483,7 +6483,6 @@ mod tests {
         let project = project::Project::test(fs, [], cx).await;
         let mut harness = test_support::connect_fake_acp_connection(project, cx).await;
         let session_id = acp_v2::SessionId::new("saved/会話:007");
-        cx.update(|cx| crate::acp::set_acp_beta(false, cx));
         assert!(
             cx.update(|cx| harness
                 .connection
@@ -7529,9 +7528,7 @@ mod tests {
 
     #[cfg(unix)]
     #[gpui::test]
-    async fn stdio_offers_stable_v1_capabilities_with_or_without_acp_beta(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    async fn stdio_offers_stable_v1_capabilities(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let store = settings::SettingsStore::test(cx);
             cx.set_global(store);
@@ -7593,92 +7590,89 @@ exec cat >/dev/null
 "#,
         );
 
-        for enabled in [false, true] {
-            cx.update(|cx| crate::acp::set_acp_beta(enabled, cx));
-            let command = AgentServerCommand {
-                path: "/bin/sh".into(),
-                args: vec!["-c".into(), script.clone()],
-                env: None,
-            };
-            let timeout = cx
-                .background_executor
-                .timer(std::time::Duration::from_secs(5))
-                .fuse();
-            let exchange = async {
-                let connection = AcpConnection::stdio(
-                    AgentId::new("subagent-agent"),
-                    project.clone(),
-                    ResolvedAgentServerCommand::without_installation_lease(command),
-                    agent_server_store.clone(),
-                    None,
-                    HashMap::default(),
-                    &mut cx.to_async(),
-                )
-                .await
-                .expect("initialize scripted agent");
-                let connection = Rc::new(connection);
-                let (messages, _receiver) = connection.debug_log.subscribe();
-                let initialize = messages
-                    .iter()
-                    .find_map(|message| match &message.message {
-                        AcpDebugMessageContent::Request { method, params, .. }
-                            if method.as_ref() == "initialize" =>
-                        {
-                            params.clone()
-                        }
-                        _ => None,
-                    })
-                    .expect("Zed's initialize request is logged");
-                for capability in ["subagents", "plan"] {
-                    assert_eq!(initialize["clientCapabilities"][capability], serde_json::json!({}));
-                }
-
-                let thread = cx
-                    .update(|cx| {
-                        connection.clone().new_session(
-                            project.clone(),
-                            PathList::new(&[directory.path()]),
-                            cx,
-                        )
-                    })
-                    .await
-                    .expect("create scripted session");
-                thread
-                    .update(cx, |thread, cx| thread.send_raw("Delegate", cx))
-                    .await
-                    .expect("the prompt response should arrive")
-                    .expect("prompt should finish");
-                cx.run_until_parked();
-                thread.read_with(cx, |thread, cx| {
-                    let titles = thread
-                        .subagents()
-                        .map(|subagent| {
-                            subagent
-                                .read(cx)
-                                .subagent_association()
-                                .and_then(|association| association.title.clone())
-                        })
-                        .collect::<Vec<_>>();
-                    assert_eq!(titles, [Some(SharedString::from("Worker"))]);
-                });
-                cx.condition(&thread, |thread, cx| thread.to_markdown(cx).contains("After the prompt")).await;
-                let (_, receiver) = connection.debug_log.subscribe();
-                // The parent has no more prompt RPC to cancel, and no reply to wait for.
-                thread.update(cx, |thread, cx| thread.cancel(cx)).await.expect("stop parent work");
-                loop {
-                    let message = receiver.recv().await.expect("debug log");
-                    if matches!(&message.message, AcpDebugMessageContent::Notification { method, params }
-                        if method.as_ref() == "session/cancel" && params.as_ref().is_some_and(|params| params["sessionId"] == "parent")) {
-                        break;
-                    }
-                }
-            }
+        let command = AgentServerCommand {
+            path: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            env: None,
+        };
+        let timeout = cx
+            .background_executor
+            .timer(std::time::Duration::from_secs(5))
             .fuse();
-            futures::pin_mut!(exchange, timeout);
-            futures::select! {
-                _ = exchange => {}
-                _ = timeout => panic!("timed out waiting for the scripted agent"),
+        let exchange = async {
+            let connection = AcpConnection::stdio(
+                AgentId::new("subagent-agent"),
+                project.clone(),
+                ResolvedAgentServerCommand::without_installation_lease(command),
+                agent_server_store.clone(),
+                None,
+                HashMap::default(),
+                &mut cx.to_async(),
+            )
+            .await
+            .expect("initialize scripted agent");
+            let connection = Rc::new(connection);
+            let (messages, _receiver) = connection.debug_log.subscribe();
+            let initialize = messages
+                .iter()
+                .find_map(|message| match &message.message {
+                    AcpDebugMessageContent::Request { method, params, .. }
+                        if method.as_ref() == "initialize" =>
+                    {
+                        params.clone()
+                    }
+                    _ => None,
+                })
+                .expect("Zed's initialize request is logged");
+            for capability in ["subagents", "plan"] {
+                assert_eq!(initialize["clientCapabilities"][capability], serde_json::json!({}));
             }
+
+            let thread = cx
+                .update(|cx| {
+                    connection.clone().new_session(
+                        project.clone(),
+                        PathList::new(&[directory.path()]),
+                        cx,
+                    )
+                })
+                .await
+                .expect("create scripted session");
+            thread
+                .update(cx, |thread, cx| thread.send_raw("Delegate", cx))
+                .await
+                .expect("the prompt response should arrive")
+                .expect("prompt should finish");
+            cx.run_until_parked();
+            thread.read_with(cx, |thread, cx| {
+                let titles = thread
+                    .subagents()
+                    .map(|subagent| {
+                        subagent
+                            .read(cx)
+                            .subagent_association()
+                            .and_then(|association| association.title.clone())
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(titles, [Some(SharedString::from("Worker"))]);
+            });
+            cx.condition(&thread, |thread, cx| thread.to_markdown(cx).contains("After the prompt")).await;
+            let (_, receiver) = connection.debug_log.subscribe();
+            // The parent has no more prompt RPC to cancel, and no reply to wait for.
+            thread.update(cx, |thread, cx| thread.cancel(cx)).await.expect("stop parent work");
+            loop {
+                let message = receiver.recv().await.expect("debug log");
+                if matches!(&message.message, AcpDebugMessageContent::Notification { method, params }
+                    if method.as_ref() == "session/cancel" && params.as_ref().is_some_and(|params| params["sessionId"] == "parent")) {
+                    break;
+                }
+            }
+        }
+        .fuse();
+        futures::pin_mut!(exchange, timeout);
+        futures::select! {
+            _ = exchange => {}
+            _ = timeout => panic!("timed out waiting for the scripted agent"),
         }
     }
 

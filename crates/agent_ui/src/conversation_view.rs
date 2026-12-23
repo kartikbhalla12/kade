@@ -107,6 +107,7 @@ const TOKEN_THRESHOLD: u64 = 250;
 
 pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis(250);
 
+mod agent_update;
 pub(crate) mod elicitation;
 mod message_queue;
 mod subagent_card;
@@ -1330,6 +1331,23 @@ impl ConversationView {
                 (session_id, work_dirs, title)
             });
 
+        self.restart_session(
+            resume_session_id.map(ExistingSession::ById),
+            work_dirs,
+            title,
+            window,
+            cx,
+        );
+    }
+
+    fn restart_session(
+        &mut self,
+        existing_session: Option<ExistingSession>,
+        work_dirs: Option<PathList>,
+        title: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_resolved_request_elicitations(cx);
         self.loading_status = None;
 
@@ -1337,7 +1355,7 @@ impl ConversationView {
             self.agent.clone(),
             self.connection_store.clone(),
             self.connection_key.clone(),
-            resume_session_id.map(ExistingSession::ById),
+            existing_session,
             work_dirs,
             title,
             self.project.clone(),
