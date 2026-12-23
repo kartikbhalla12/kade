@@ -13,7 +13,8 @@ use crate::commit_modal::CommitModal;
 use crate::commit_tooltip::{CommitAvatar, CommitTooltip};
 use crate::commit_view::CommitView;
 use crate::git_graph::{
-    CommitsSection, CommitsSectionEvent, CommitsSectionState, GraphSection, GraphSectionEvent,
+    CommitsSection, CommitsSectionEvent, CommitsSectionState, FileHistorySection,
+    FileHistorySectionEvent, FileHistorySectionState, GraphSection, GraphSectionEvent,
     GraphSectionState,
 };
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
@@ -643,6 +644,8 @@ struct SerializedGitPanel {
     graph: GraphSectionState,
     #[serde(default)]
     commits: CommitsSectionState,
+    #[serde(default)]
+    file_history: FileHistorySectionState,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1458,6 +1461,7 @@ pub struct GitPanel {
     open_clicked_diff_task: Option<Task<()>>,
     graph_section: Entity<GraphSection>,
     commits_section: Entity<CommitsSection>,
+    file_history_section: Entity<FileHistorySection>,
     commit_menu_handle: PopoverMenuHandle<ContextMenu>,
     changes_actions_menu_handle: PopoverMenuHandle<ContextMenu>,
     remote_action_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -1608,6 +1612,10 @@ impl GitPanel {
         let commits_section_state = serialized_panel
             .as_ref()
             .map(|panel| panel.commits.clone())
+            .unwrap_or_default();
+        let file_history_section_state = serialized_panel
+            .as_ref()
+            .map(|panel| panel.file_history.clone())
             .unwrap_or_default();
         let commit_editor_was_serialized = serialized_panel
             .as_ref()
@@ -1822,6 +1830,13 @@ impl GitPanel {
                 CommitsSectionEvent::StateChanged => this.commit_sections_changed(cx),
             })
             .detach();
+            let file_history_section = cx.new(|cx| {
+                FileHistorySection::new(file_history_section_state, &workspace_entity, cx)
+            });
+            cx.subscribe(&file_history_section, |this, _, event, cx| match event {
+                FileHistorySectionEvent::StateChanged => this.commit_sections_changed(cx),
+            })
+            .detach();
 
             let mut this = Self {
                 active_repository,
@@ -1894,6 +1909,7 @@ impl GitPanel {
                 open_clicked_diff_task: None,
                 graph_section,
                 commits_section,
+                file_history_section,
                 commit_menu_handle: PopoverMenuHandle::default(),
                 changes_actions_menu_handle: PopoverMenuHandle::default(),
                 remote_action_menu_handle: PopoverMenuHandle::default(),
@@ -2410,16 +2426,25 @@ impl GitPanel {
         self.serialize(cx);
     }
 
-    /// Makes the graph and commits sections share the panel when both are open,
-    /// so the changes above them stay reachable.
+    /// Makes the open sections below the changes share the panel, so the changes
+    /// above them stay reachable.
     fn balance_commit_sections(&mut self, cx: &mut Context<Self>) {
-        let both_expanded = self.graph_section.read(cx).state().expanded
-            && self.commits_section.read(cx).state().expanded;
-        let max_window_fraction = if both_expanded { 0.35 } else { 0.7 };
+        let expanded_count = [
+            self.graph_section.read(cx).state().expanded,
+            self.commits_section.read(cx).state().expanded,
+            self.file_history_section.read(cx).state().expanded,
+        ]
+        .into_iter()
+        .filter(|expanded| *expanded)
+        .count();
+        let max_window_fraction = 0.7 / expanded_count.max(1) as f32;
         self.graph_section.update(cx, |section, cx| {
             section.set_max_window_fraction(max_window_fraction, cx);
         });
         self.commits_section.update(cx, |section, cx| {
+            section.set_max_window_fraction(max_window_fraction, cx);
+        });
+        self.file_history_section.update(cx, |section, cx| {
             section.set_max_window_fraction(max_window_fraction, cx);
         });
     }
@@ -2432,6 +2457,7 @@ impl GitPanel {
         let commit_messages = self.serialized_commit_messages(cx);
         let graph = self.graph_section.read(cx).state().clone();
         let commits = self.commits_section.read(cx).state().clone();
+        let file_history = self.file_history_section.read(cx).state().clone();
         let kvp = KeyValueStore::global(cx);
 
         self.pending_serialization = cx.spawn(async move |git_panel, cx| {
@@ -2461,6 +2487,7 @@ impl GitPanel {
                             commit_editor_collapsed,
                             graph,
                             commits,
+                            file_history,
                         })?,
                     )
                     .await?;
@@ -8217,6 +8244,8 @@ impl GitPanel {
             .relative()
             .h(Tab::container_height(cx))
             .w_full()
+            .px_1()
+            .gap_1()
             .child(tab(
                 ElementId::Name("changes-tab".into()),
                 active_tab == GitPanelTab::Changes,
@@ -8239,8 +8268,6 @@ impl GitPanel {
         v_flex()
             .id("git-panel-history-list")
             .key_context(self.list_dispatch_context(cx))
-            .px_1()
-            .gap_1()
             .track_focus(&self.list_focus_handle)
             .flex_1()
             .size_full()
@@ -8663,6 +8690,7 @@ impl GitPanel {
                                         .py_1()
                                         .px_2()
                                         .gap_0p5()
+                                        .rounded_md()
                                         .border_1()
                                         .border_color(gpui::transparent_black())
                                         .when(
@@ -8690,7 +8718,6 @@ impl GitPanel {
                                                 .gap_1()
                                                 .w_full()
                                                 .min_w_0()
-                                        .rounded_md()
                                                 .child(linked_subject(
                                                     ("history-issue", index),
                                                     subject,
@@ -10757,6 +10784,7 @@ impl Render for GitPanel {
                             .when(!self.commit_editor_layout.is_expanded(), |this| {
                                 this.child(self.graph_section.clone())
                                     .child(self.commits_section.clone())
+                                    .child(self.file_history_section.clone())
                             }),
                         GitPanelTab::History => this.child(self.render_history_tab(window, cx)),
                     })
@@ -14620,6 +14648,7 @@ mod tests {
                 commit_editor_collapsed: None,
                 graph: GraphSectionState::default(),
                 commits: CommitsSectionState::default(),
+                file_history: FileHistorySectionState::default(),
             }
         });
 
@@ -14666,6 +14695,7 @@ mod tests {
             commit_editor_collapsed: None,
             graph: GraphSectionState::default(),
             commits: CommitsSectionState::default(),
+            file_history: FileHistorySectionState::default(),
             commit_messages: BTreeMap::from_iter([(
                 path!("/root/other-project").to_string(),
                 SerializedCommitMessage {
@@ -14767,6 +14797,7 @@ mod tests {
             commit_editor_collapsed: None,
             graph: GraphSectionState::default(),
             commits: CommitsSectionState::default(),
+            file_history: FileHistorySectionState::default(),
         });
         let buffer = repository.read_with(cx, |repository, _| {
             repository.commit_message_buffer().unwrap().clone()
@@ -14865,6 +14896,7 @@ mod tests {
             commit_editor_collapsed: None,
             graph: GraphSectionState::default(),
             commits: CommitsSectionState::default(),
+            file_history: FileHistorySectionState::default(),
         });
 
         // Simulate a restart and restore from the serialized state.

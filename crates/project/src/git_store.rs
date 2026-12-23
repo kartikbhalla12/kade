@@ -7652,6 +7652,22 @@ impl Repository {
         })
     }
 
+    /// Like [`Self::file_revisions`], but does not hold up other git jobs, such
+    /// as staging, while git reads the history of a large repository.
+    pub fn file_history(&self, path: RepoPath, cx: &App) -> Task<Result<Vec<FileRevision>>> {
+        let repository_state = self.repository_state.clone();
+        cx.background_spawn(async move {
+            match repository_state.await.map_err(|error| anyhow!(error))? {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.file_revisions(path).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("file history is only supported locally")
+                }
+            }
+        })
+    }
+
     pub fn line_revisions(
         &mut self,
         lines: LineRange,

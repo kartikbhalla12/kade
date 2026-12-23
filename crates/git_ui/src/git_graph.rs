@@ -74,9 +74,13 @@ use workspace::{
 };
 
 mod commits_section;
+mod file_history_section;
 mod graph_section;
 
 pub(crate) use commits_section::{CommitsSection, CommitsSectionEvent, CommitsSectionState};
+pub(crate) use file_history_section::{
+    FileHistorySection, FileHistorySectionEvent, FileHistorySectionState,
+};
 pub(crate) use graph_section::{GraphSection, GraphSectionEvent, GraphSectionState};
 
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.5);
