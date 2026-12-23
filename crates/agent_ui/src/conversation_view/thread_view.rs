@@ -1,5 +1,5 @@
 use crate::{
-    CycleResponseSpeed, DEFAULT_THREAD_TITLE, SelectPermissionGranularity,
+    AttachFiles, CycleResponseSpeed, DEFAULT_THREAD_TITLE, SelectPermissionGranularity,
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},
     entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
     open_abs_path_at_point, project_path_for_file_link,
@@ -56,6 +56,7 @@ use workspace::{OpenOptions, SERIALIZATION_THROTTLE_TIME, notifications::NotifyT
 use super::elicitation::{
     ElicitationCard, ElicitationCardHandlers, ElicitationFormState, should_render_elicitation,
 };
+use super::stop_confirmation::StopConfirmation;
 use super::subagent_card::{
     AcpSubagentCard, SubagentCardId, SubagentCardState, SubagentStatus, acp_subagent_card,
 };
@@ -786,6 +787,7 @@ pub struct ThreadView {
     pub history_unavailable: bool,
     elicitation_form_states: HashMap<ElicitationEntryId, ElicitationFormState>,
     pub _cancel_task: Option<Task<()>>,
+    pub(super) stop_confirmation: Option<StopConfirmation>,
     _save_task: Option<Task<()>>,
     _draft_resolve_task: Option<Task<()>>,
     _sandbox_status_refresh_task: Option<Task<()>>,
@@ -1401,6 +1403,7 @@ impl ThreadView {
             new_server_version_available: None,
             elicitation_form_states: HashMap::default(),
             _cancel_task: None,
+            stop_confirmation: None,
             _save_task: None,
             _draft_resolve_task: None,
             _sandbox_status_refresh_task: None,
@@ -1509,11 +1512,7 @@ impl ThreadView {
         match event {
             MessageEditorEvent::Send => self.send(window, cx),
             MessageEditorEvent::SendImmediately => self.interrupt_and_send(window, cx),
-            MessageEditorEvent::Cancel => {
-                if !self.close_thread_search(window, cx) {
-                    self.cancel_generation(cx);
-                }
-            }
+            MessageEditorEvent::Cancel => self.handle_escape(window, cx),
             MessageEditorEvent::Focus => {
                 self.cancel_editing(&Default::default(), window, cx);
             }
@@ -2862,6 +2861,7 @@ impl ThreadView {
     }
 
     pub fn cancel_generation(&mut self, cx: &mut Context<Self>) {
+        self.stop_confirmation.take();
         self.thread_retry_status.take();
         self.thread_error.take();
         self.message_queue.pause();
@@ -7086,13 +7086,14 @@ impl ThreadView {
                 .icon_color(Color::Error)
                 .style(ButtonStyle::Tinted(TintColor::Error))
                 .tooltip(move |_window, cx| {
-                    Tooltip::for_action(
+                    Tooltip::with_meta(
                         if is_unconfirmed {
                             "Request Stop (Activity Unconfirmed)"
                         } else {
                             "Stop Generation"
                         },
-                        &editor::actions::Cancel,
+                        None,
+                        "Or press Escape twice",
                         cx,
                     )
                 })
@@ -7202,38 +7203,50 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
         let message_editor = self.message_editor.clone();
-        let workspace = self.workspace.clone();
         let session_capabilities = self.session_capabilities.read();
         let supports_images = session_capabilities.supports_images();
         let supports_embedded_context = session_capabilities.supports_embedded_context();
         let available_skills = session_capabilities.completion_skills();
         drop(session_capabilities);
 
-        let has_editor_selection = workspace
-            .upgrade()
-            .and_then(|ws| {
-                ws.read(cx)
-                    .active_item(cx)
-                    .and_then(|item| item.downcast::<Editor>())
-            })
-            .is_some_and(|editor| {
-                editor.update(cx, |editor, cx| {
-                    editor.has_non_empty_selection(&editor.display_snapshot(cx))
-                })
-            });
-
-        let has_terminal_selection = workspace
-            .upgrade()
-            .and_then(|ws| ws.read(cx).panel::<TerminalPanel>(cx))
-            .is_some_and(|panel| !panel.read(cx).terminal_selections(cx).is_empty());
-
-        let has_selection = has_editor_selection || has_terminal_selection;
+        let weak_self = cx.weak_entity();
 
         ContextMenu::build(window, cx, move |menu, _window, _cx| {
             menu.key_context("AddContextMenu")
                 .item(
-                    ContextMenuEntry::new("Files & Directories")
-                        .icon(IconName::File)
+                    ContextMenuEntry::new("Attach Files or Folders…")
+                        .icon(IconName::Paperclip)
+                        .icon_color(Color::Muted)
+                        .icon_size(IconSize::XSmall)
+                        .action(AttachFiles.boxed_clone())
+                        .handler(move |window, cx| {
+                            weak_self
+                                .update(cx, |this, cx| {
+                                    this.attach_files(&AttachFiles, window, cx);
+                                })
+                                .log_err();
+                        }),
+                )
+                .item(
+                    ContextMenuEntry::new("Attach Images…")
+                        .icon(IconName::Image)
+                        .icon_color(Color::Muted)
+                        .icon_size(IconSize::XSmall)
+                        .disabled(!supports_images)
+                        .handler({
+                            let message_editor = message_editor.clone();
+                            move |window, cx| {
+                                message_editor.focus_handle(cx).focus(window, cx);
+                                message_editor.update(cx, |editor, cx| {
+                                    editor.add_images_from_picker(window, cx);
+                                });
+                            }
+                        }),
+                )
+                .separator()
+                .item(
+                    ContextMenuEntry::new("Mention a File")
+                        .icon(IconName::AtSign)
                         .icon_color(Color::Muted)
                         .icon_size(IconSize::XSmall)
                         .handler({
@@ -7247,7 +7260,7 @@ impl ThreadView {
                         }),
                 )
                 .item(
-                    ContextMenuEntry::new("Symbols")
+                    ContextMenuEntry::new("Mention a Symbol")
                         .icon(IconName::Code)
                         .icon_color(Color::Muted)
                         .icon_size(IconSize::XSmall)
@@ -7262,7 +7275,7 @@ impl ThreadView {
                         }),
                 )
                 .item(
-                    ContextMenuEntry::new("Threads")
+                    ContextMenuEntry::new("Mention a Chat")
                         .icon(IconName::Thread)
                         .icon_color(Color::Muted)
                         .icon_size(IconSize::XSmall)
@@ -7272,6 +7285,21 @@ impl ThreadView {
                                 message_editor.focus_handle(cx).focus(window, cx);
                                 message_editor.update(cx, |editor, cx| {
                                     editor.insert_context_type("thread", window, cx);
+                                });
+                            }
+                        }),
+                )
+                .item(
+                    ContextMenuEntry::new("Branch Changes")
+                        .icon(IconName::GitBranch)
+                        .icon_color(Color::Muted)
+                        .icon_size(IconSize::XSmall)
+                        .disabled(!supports_embedded_context)
+                        .handler({
+                            let message_editor = message_editor.clone();
+                            move |window, cx| {
+                                message_editor.update(cx, |editor, cx| {
+                                    editor.insert_branch_diff_crease(window, cx);
                                 });
                             }
                         }),
@@ -7289,51 +7317,6 @@ impl ThreadView {
                         }
                     })
                 })
-                .item(
-                    ContextMenuEntry::new("Image")
-                        .icon(IconName::Image)
-                        .icon_color(Color::Muted)
-                        .icon_size(IconSize::XSmall)
-                        .disabled(!supports_images)
-                        .handler({
-                            let message_editor = message_editor.clone();
-                            move |window, cx| {
-                                message_editor.focus_handle(cx).focus(window, cx);
-                                message_editor.update(cx, |editor, cx| {
-                                    editor.add_images_from_picker(window, cx);
-                                });
-                            }
-                        }),
-                )
-                .item(
-                    ContextMenuEntry::new("Selection")
-                        .icon(IconName::CursorIBeam)
-                        .icon_color(Color::Muted)
-                        .icon_size(IconSize::XSmall)
-                        .disabled(!has_selection)
-                        .handler({
-                            move |window, cx| {
-                                window.dispatch_action(
-                                    zed_actions::agent::AddSelectionToThread.boxed_clone(),
-                                    cx,
-                                );
-                            }
-                        }),
-                )
-                .item(
-                    ContextMenuEntry::new("Branch Diff")
-                        .icon(IconName::GitBranch)
-                        .icon_color(Color::Muted)
-                        .icon_size(IconSize::XSmall)
-                        .disabled(!supports_embedded_context)
-                        .handler({
-                            move |window, cx| {
-                                message_editor.update(cx, |editor, cx| {
-                                    editor.insert_branch_diff_crease(window, cx);
-                                });
-                            }
-                        }),
-                )
         })
     }
 
@@ -14398,11 +14381,12 @@ impl Render for ThreadView {
         v_flex()
             .key_context("AcpThread")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
+            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
                 if this.parent_session_id.is_none() {
-                    this.cancel_generation(cx);
+                    this.handle_escape(window, cx);
                 }
             }))
+            .on_key_up(cx.listener(Self::handle_stop_key_up))
             .on_action(cx.listener(
                 |this, _: &super::thread_search_bar::DismissThreadSearch, window, cx| {
                     this.close_thread_search(window, cx);
@@ -14506,6 +14490,7 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::handle_toggle_command_pattern))
             .on_action(cx.listener(Self::open_permission_dropdown))
             .on_action(cx.listener(Self::open_add_context_menu))
+            .on_action(cx.listener(Self::attach_files))
             .on_action(cx.listener(Self::scroll_output_page_up))
             .on_action(cx.listener(Self::scroll_output_page_down))
             .on_action(cx.listener(Self::scroll_output_line_up))
@@ -14736,6 +14721,7 @@ impl Render for ThreadView {
             .children(self.render_skill_loading_issues(cx))
             .children(self.render_thread_retry_status_callout(cx))
             .children(self.render_thread_error(window, cx))
+            .children(self.render_stop_confirmation(cx))
             .children(self.render_agent_update(has_messages, cx))
             .children(self.render_token_limit_callout(cx))
             .children(self.render_request_elicitations(cx))
