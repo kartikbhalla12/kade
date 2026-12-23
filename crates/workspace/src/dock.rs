@@ -1546,18 +1546,21 @@ impl Render for PanelButtons {
                                     .child(
                                         h_flex()
                                             .gap_1()
-                                            .child(Icon::new(icon).size(IconSize::Medium))
-                                            .child(Label::new(if count > 99 {
-                                                "99+".to_string()
-                                            } else {
-                                                count.to_string()
-                                            })),
+                                            .child(Icon::new(icon).size(IconSize::Small))
+                                            .child(
+                                                Label::new(if count > 99 {
+                                                    "99+".to_string()
+                                                } else {
+                                                    count.to_string()
+                                                })
+                                                .size(LabelSize::Small),
+                                            ),
                                     )
                                     .on_click(on_click)
                                     .when(!is_active, |this| this.tooltip(tooltip))
                                     .into_any_element(),
                                 None => IconButton::new(id, icon)
-                                    .icon_size(IconSize::Medium)
+                                    .icon_size(IconSize::Small)
                                     .toggle_state(is_active_button)
                                     .tab_index(0isize)
                                     .aria_label(icon_tooltip)
