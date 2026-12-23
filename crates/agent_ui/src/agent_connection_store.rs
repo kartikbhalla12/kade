@@ -87,6 +87,9 @@ impl ActiveAcpConnection {
 pub struct AgentConnectionStore {
     project: Entity<Project>,
     entries: HashMap<Agent, Entity<AgentConnectionEntry>>,
+    /// Dropped with their connections, because an agent may check for new versions for as long
+    /// as something is waiting for them.
+    new_version_tasks: HashMap<Agent, Task<()>>,
     owned_connections: Vec<Weak<dyn AgentConnection>>,
     shutdown: Option<watch::Sender<()>>,
     _subscriptions: Vec<Subscription>,
@@ -106,6 +109,7 @@ impl AgentConnectionStore {
         Self {
             project,
             entries: HashMap::default(),
+            new_version_tasks: HashMap::default(),
             owned_connections: Vec::new(),
             shutdown: Some(shutdown),
             _subscriptions: vec![subscription, quit],
@@ -241,6 +245,7 @@ impl AgentConnectionStore {
                             })
                             .ok();
                         this.entries.remove(&key);
+                        this.new_version_tasks.remove(&key);
                         cx.notify();
                     })
                     .ok();
@@ -249,7 +254,7 @@ impl AgentConnectionStore {
         })
         .detach();
 
-        cx.spawn({
+        let new_version_task = cx.spawn({
             let key = key.clone();
             let entry = entry.downgrade();
             async move |this, cx| {
@@ -277,8 +282,8 @@ impl AgentConnectionStore {
                     break;
                 }
             }
-        })
-        .detach();
+        });
+        self.new_version_tasks.insert(key.clone(), new_version_task);
 
         cx.spawn({
             let entry = entry.downgrade();
@@ -321,6 +326,8 @@ impl AgentConnectionStore {
             #[cfg(any(test, feature = "test-support"))]
             Agent::Stub => true,
         });
+        self.new_version_tasks
+            .retain(|key, _| self.entries.contains_key(key));
         cx.notify();
     }
 

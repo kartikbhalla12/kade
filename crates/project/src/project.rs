@@ -2,6 +2,7 @@ pub mod agent_registry_store;
 pub mod agent_server_store;
 pub mod bookmark_store;
 pub mod buffer_store;
+mod claude_executable;
 pub mod color_extractor;
 pub mod context_server_store;
 pub mod debounced_delay;

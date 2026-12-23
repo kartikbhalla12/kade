@@ -97,6 +97,10 @@ pub(super) struct SavedSubmission {
 }
 
 impl ThreadRecovery {
+    pub(super) fn is_empty(&self) -> bool {
+        self.submissions.is_empty() && self.draft.is_empty() && self.queued.is_empty()
+    }
+
     pub(super) fn to_json(
         session_id: Option<&acp_v2::SessionId>,
         recovery: Option<&Self>,
@@ -972,6 +976,11 @@ impl ThreadView {
         if !thread.uses_reported_activity() || !thread.is_observation_closed() {
             return None;
         }
+        Some(self.snapshot_input(cx))
+    }
+
+    pub(super) fn snapshot_input(&self, cx: &App) -> ThreadRecovery {
+        let thread = self.thread.read(cx);
         let editor = self.message_editor.read(cx);
         let draft = if editor.editor().read(cx).read_only(cx) {
             thread
@@ -981,7 +990,7 @@ impl ThreadView {
         } else {
             editor.draft_content_blocks_snapshot(cx)
         };
-        Some(ThreadRecovery {
+        ThreadRecovery {
             session_id: thread.session_id().clone(),
             work_dirs: thread.work_dirs().cloned(),
             title: thread.title(),
@@ -1008,7 +1017,7 @@ impl ThreadView {
                     }
                 })
                 .collect(),
-        })
+        }
     }
 
     pub(super) fn restore_recovery(
@@ -13992,53 +14001,6 @@ impl ThreadView {
         )
     }
 
-    fn render_new_version_callout(&self, version: &SharedString, cx: &mut Context<Self>) -> Div {
-        let server_view = self.server_view.clone();
-        let has_version = !version.is_empty();
-        let title = if has_version {
-            "New Version Available"
-        } else {
-            "Agent Update Available"
-        };
-        let button_label = if has_version {
-            format!("Update to v{}", version)
-        } else {
-            "Reconnect".to_string()
-        };
-
-        v_flex().w_full().justify_end().child(
-            h_flex()
-                .p_2()
-                .pr_3()
-                .w_full()
-                .gap_1p5()
-                .border_b_1()
-                .border_color(cx.theme().colors().border)
-                .bg(cx.theme().colors().element_background)
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .gap_1p5()
-                        .child(
-                            Icon::new(IconName::Download)
-                                .color(Color::Accent)
-                                .size(IconSize::Small),
-                        )
-                        .child(Label::new(title).size(LabelSize::Small)),
-                )
-                .child(
-                    Button::new("update-button", button_label)
-                        .label_size(LabelSize::Small)
-                        .style(ButtonStyle::Tinted(TintColor::Accent))
-                        .on_click(move |_, window, cx| {
-                            server_view
-                                .update(cx, |view, cx| view.reset(window, cx))
-                                .ok();
-                        }),
-                ),
-        )
-    }
-
     fn render_token_limit_callout(&self, cx: &mut Context<Self>) -> Option<Callout> {
         if self.token_limit_callout_dismissed || self.as_native_thread(cx).is_none() {
             return None;
@@ -14774,13 +14736,7 @@ impl Render for ThreadView {
             .children(self.render_skill_loading_issues(cx))
             .children(self.render_thread_retry_status_callout(cx))
             .children(self.render_thread_error(window, cx))
-            .when_some(
-                match has_messages {
-                    true => None,
-                    false => self.new_server_version_available.clone(),
-                },
-                |this, version| this.child(self.render_new_version_callout(&version, cx)),
-            )
+            .children(self.render_agent_update(has_messages, cx))
             .children(self.render_token_limit_callout(cx))
             .children(self.render_request_elicitations(cx))
             .child(self.render_message_editor(window, cx))
