@@ -76,6 +76,39 @@ fn prompt_preview(prompt: &str) -> String {
     }
 }
 
+fn message_text_style(cx: &App) -> (TextStyle, Pixels) {
+    let settings = ThemeSettings::get_global(cx);
+    let text_style = TextStyle {
+        font_family: settings.ui_font.family.clone(),
+        font_fallbacks: settings.ui_font.fallbacks.clone(),
+        font_features: settings.ui_font.features.clone(),
+        font_weight: settings.ui_font.weight,
+        ..Default::default()
+    };
+    (text_style, settings.agent_ui_font_size(cx))
+}
+
+/// The space that an editor without a gutter keeps free around its text.
+struct EditorInsets {
+    left: Pixels,
+    right: Pixels,
+}
+
+impl EditorInsets {
+    fn new(window: &Window, cx: &App) -> Self {
+        let (text_style, font_size) = message_text_style(cx);
+        let text_system = window.text_system();
+        let font_id = text_system.resolve_font(&text_style.font());
+        let em_width = text_system
+            .em_width(font_id, font_size)
+            .unwrap_or_else(|_| text_system.em_layout_width(font_id, font_size));
+        Self {
+            left: -text_system.descent(font_id, font_size),
+            right: em_width * 2.,
+        }
+    }
+}
+
 /// The width of a message's text, or `None` if the bubble should be as wide as it can be. An
 /// editor always fills its container, so the bubble can't get its width from the editor.
 fn message_text_width(message: &UserMessage, window: &Window, cx: &App) -> Option<Pixels> {
@@ -86,15 +119,7 @@ fn message_text_width(message: &UserMessage, window: &Window, cx: &App) -> Optio
     if text.text.contains("](") || text.text.contains('\t') {
         return None;
     }
-    let settings = ThemeSettings::get_global(cx);
-    let font_size = settings.agent_ui_font_size(cx);
-    let text_style = TextStyle {
-        font_family: settings.ui_font.family.clone(),
-        font_fallbacks: settings.ui_font.fallbacks.clone(),
-        font_features: settings.ui_font.features.clone(),
-        font_weight: settings.ui_font.weight,
-        ..Default::default()
-    };
+    let (text_style, font_size) = message_text_style(cx);
     let mut width = px(0.);
     for line in text.text.lines() {
         if line.chars().nth(MAX_MEASURED_CHARACTERS).is_some() {
@@ -108,8 +133,7 @@ fn message_text_width(message: &UserMessage, window: &Window, cx: &App) -> Optio
         );
         width = width.max(shaped.width);
     }
-    // The editor keeps up to two characters free at the end of a line.
-    Some(width + font_size * 2.)
+    Some(width)
 }
 
 impl ThreadView {
@@ -141,10 +165,16 @@ impl ThreadView {
         let colors = cx.theme().colors();
 
         let padding = rems(0.75);
+        let insets = EditorInsets::new(window, cx);
         let width = (!is_editing && !is_subagent)
             .then(|| message_text_width(message, window, cx))
             .flatten()
-            .map(|width| width + padding.to_pixels(window.rem_size()) * 2. + px(3.));
+            .map(|width| {
+                let borders_and_rounding = px(3.);
+                width
+                    + (insets.left + padding.to_pixels(window.rem_size())) * 2.
+                    + borders_and_rounding
+            });
 
         let bubble = div()
             .debug_selector(move || format!("user-message-bubble-{entry_ix}"))
@@ -164,7 +194,14 @@ impl ThreadView {
             })
             .bg(colors.element_background)
             .text_xs()
-            .child(editor.clone());
+            .child(
+                // The space at the end of the editor's lines would add to the padding, so it
+                // hangs out of the bubble. What remains matches the left side.
+                div()
+                    .debug_selector(move || format!("user-message-editor-{entry_ix}"))
+                    .mr(insets.left - insets.right)
+                    .child(editor.clone()),
+            );
 
         v_flex()
             .id(("user_message", entry_ix))

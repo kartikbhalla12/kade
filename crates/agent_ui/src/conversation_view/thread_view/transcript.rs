@@ -649,8 +649,11 @@ fn describe_tool_call(tool_call: &ToolCall, cx: &App) -> EntryDescription {
         ToolCallStatus::Completed if exited_with_error => StepStatus::Failed,
         ToolCallStatus::Completed | ToolCallStatus::Canceled => StepStatus::Done,
     };
-    // Agents routinely look for things that don't exist, so only other failures stand out.
-    if status == StepStatus::Failed && !matches!(kind, StepKind::Read | StepKind::Search) {
+    // Agents routinely look for things that don't exist, and commands that only check something
+    // exit with an error as well. The group's line counts these failures.
+    if status == StepStatus::Failed
+        && !matches!(kind, StepKind::Read | StepKind::Search | StepKind::Command)
+    {
         return EntryDescription::Visible;
     }
     let file = match tool_call.locations.as_slice() {

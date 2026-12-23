@@ -1887,6 +1887,30 @@ impl AgentPanel {
             return;
         }
 
+        self.select_project_claude_account(cx);
+        self.activate_new_thread_with_selected_agent(focus, source, window, cx);
+    }
+
+    /// Showing a chat selects its agent, but a new chat should use the account that the user
+    /// chose for the project.
+    fn select_project_claude_account(&mut self, cx: &mut Context<Self>) {
+        if self.project.read(cx).is_via_collab() {
+            return;
+        }
+        if let Some(account) = ClaudeCompletionStore::try_global(cx)
+            .and_then(|store| store.read(cx).account_for_project(&self.project, cx))
+        {
+            self.set_selected_agent_and_persist(AgentId(account.name).into(), cx);
+        }
+    }
+
+    fn activate_new_thread_with_selected_agent(
+        &mut self,
+        focus: bool,
+        source: AgentThreadSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_last_created_entry_kind_from_user_action(AgentPanelEntryKind::Thread, cx);
 
         if let Some(draft) = self.draft_thread.clone() {
@@ -2055,7 +2079,12 @@ impl AgentPanel {
         }
 
         self.selected_agent = action.agent.clone().into();
-        self.activate_new_thread(true, AgentThreadSource::AgentPanel, window, cx);
+        self.activate_new_thread_with_selected_agent(
+            true,
+            AgentThreadSource::AgentPanel,
+            window,
+            cx,
+        );
     }
 
     fn set_selected_agent_and_persist(&mut self, agent: Agent, cx: &mut Context<Self>) {
@@ -12589,6 +12618,23 @@ mod tests {
         panel.read_with(cx, |panel, _| {
             assert_eq!(panel.selected_agent.label(), "Claude Work")
         });
+
+        panel.update_in(cx, |panel, window, cx| {
+            // Showing a chat selects its agent.
+            panel.selected_agent = Agent::from(AgentId::new("Claude Personal"));
+            panel.new_thread(&NewThread, window, cx);
+            assert_eq!(panel.selected_agent.label(), "Claude Work");
+
+            panel.new_external_agent_thread(
+                &NewExternalAgentThread {
+                    agent: AgentId::new("Claude Personal"),
+                },
+                window,
+                cx,
+            );
+            assert_eq!(panel.selected_agent.label(), "Claude Personal");
+        });
+        cx.run_until_parked();
 
         let kvp = cx.update(|_, cx| KeyValueStore::global(cx));
         write_global_last_used_agent(kvp, Agent::from(AgentId::new("Claude Personal"))).await;

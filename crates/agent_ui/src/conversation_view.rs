@@ -11127,6 +11127,82 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_failed_commands_fold_and_other_failed_tools_stay_visible(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.remove_global::<super::thread_view::transcript::ShowEveryEntry>();
+        });
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Checking".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_full_size_conversation_and_send(connection, "Check it", cx).await;
+        let thread =
+            active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
+        for (id, kind) in [
+            ("command", acp_v2::ToolKind::Execute),
+            ("fetch", acp_v2::ToolKind::Fetch),
+        ] {
+            thread
+                .update(cx, |thread, cx| {
+                    thread.upsert_wire_tool_call(
+                        acp_v2::ToolCallUpdate::new(id)
+                            .title(id)
+                            .kind(kind)
+                            .status(acp_v2::ToolCallStatus::Failed),
+                        cx,
+                    )
+                })
+                .expect("tool call should apply");
+        }
+        cx.run_until_parked();
+
+        let group = cx.debug_bounds("entry-group-2").expect("folded command");
+        assert!(cx.debug_bounds("tool-call-command-standalone").is_none());
+        assert!(cx.debug_bounds("tool-call-fetch-standalone").is_some());
+
+        cx.simulate_click(group.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-call-command-standalone").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_short_user_message_fits_on_one_line(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Done".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_full_size_conversation_and_send(connection, "let's deploy this on app4", cx)
+                .await;
+
+        let bubble = cx.debug_bounds("user-message-bubble-0").expect("bubble");
+        let editor = cx.debug_bounds("user-message-editor-0").expect("editor");
+        assert!(
+            bubble.right() - editor.right() < editor.left() - bubble.left(),
+            "the editor's free space overlaps the padding"
+        );
+        let message_editor = active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            view.entry_view_state
+                .read(cx)
+                .entry(0)
+                .and_then(|entry| entry.message_editor())
+                .cloned()
+                .expect("message editor")
+        });
+        let rows = message_editor.update_in(cx, |message_editor, window, cx| {
+            message_editor.editor().update(cx, |editor, cx| {
+                editor.snapshot(window, cx).max_point().row().0 + 1
+            })
+        });
+        assert_eq!(rows, 1);
+    }
+
+    #[gpui::test]
     async fn test_selection_query_after_streaming_hides_clicked_syntax(cx: &mut TestAppContext) {
         use gpui::Focusable as _;
 
