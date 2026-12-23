@@ -225,6 +225,7 @@ fn assert_remote_project_integration_sidebar_state(
                     terminal.metadata.title
                 );
             }
+            ListEntry::ShowMore { .. } => panic!("unexpected hidden chats"),
         }
     }
 
@@ -1502,10 +1503,69 @@ fn visible_entries_as_strings(
                         let worktree = format_linked_worktree_chips(&terminal.worktrees);
                         format!("  {title}{worktree}{selected}")
                     }
+                    ListEntry::ShowMore {
+                        hidden,
+                        can_show_less,
+                        ..
+                    } => {
+                        let less = if *can_show_less { " less" } else { "" };
+                        format!("  +{}{less}{selected}", hidden.len())
+                    }
                 }
             })
             .collect()
     })
+}
+
+#[gpui::test]
+async fn test_older_chats_are_hidden_until_asked_for(cx: &mut TestAppContext) {
+    let project = init_test_project("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let sidebar = setup_sidebar(&multi_workspace, cx);
+    let summary = |cx: &mut VisualTestContext| {
+        let rows = visible_entries_as_strings(&sidebar, cx);
+        let chats = rows.iter().filter(|row| row.contains("Thread ")).count();
+        let last = rows.last().cloned().unwrap_or_default();
+        (chats, last.replace("  <== selected", "").trim().to_string())
+    };
+
+    save_n_test_threads(6, &project, cx).await;
+    assert_eq!(summary(cx), (6, "Thread 1".into()));
+
+    save_n_test_threads(20, &project, cx).await;
+    assert_eq!(summary(cx), (5, "+15".into()));
+    sidebar.read_with(cx, |sidebar, cx| {
+        assert_eq!(sidebar.mru_entries_for_switcher(cx).len(), 20);
+    });
+
+    focus_sidebar(&sidebar, cx);
+    for expected in [(15, "+5 less"), (20, "+0 less"), (5, "+15")] {
+        cx.dispatch_action(SelectLast);
+        cx.dispatch_action(Confirm);
+        cx.run_until_parked();
+        assert_eq!(summary(cx), (expected.0, expected.1.into()));
+    }
+
+    let oldest = sidebar.read_with(cx, |sidebar, _| {
+        match sidebar.contents.entries_with_hidden().last() {
+            Some(ListEntry::Thread(thread)) => thread.metadata.thread_id,
+            _ => panic!("expected a hidden chat"),
+        }
+    });
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.contents.notified_threads.insert(oldest);
+        sidebar.update_entries(cx);
+    });
+    assert_eq!(summary(cx), (6, "+14".into()));
+    assert!(
+        visible_entries_as_strings(&sidebar, cx)
+            .iter()
+            .any(|row| row.starts_with("  Thread 1 (!)"))
+    );
+
+    type_in_search(&sidebar, "Thread", cx);
+    assert_eq!(summary(cx), (20, "Thread 1 (!)".into()));
 }
 
 #[gpui::test]
@@ -7474,7 +7534,9 @@ async fn test_rename_thread_from_sidebar_keeps_title_override_for_unsupported_ag
                     thread.metadata.thread_id,
                     thread.metadata.display_title(),
                 )),
-                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) => None,
+                ListEntry::ProjectHeader { .. }
+                | ListEntry::Terminal(_)
+                | ListEntry::ShowMore { .. } => None,
             })
             .expect("sidebar should have a thread entry")
     });
@@ -7560,7 +7622,9 @@ async fn test_rename_thread_from_sidebar_keeps_title_override_for_unsupported_ag
             .iter()
             .find_map(|entry| match entry {
                 ListEntry::Thread(thread) => Some(thread),
-                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) => None,
+                ListEntry::ProjectHeader { .. }
+                | ListEntry::Terminal(_)
+                | ListEntry::ShowMore { .. } => None,
             })
             .expect("renamed thread should match the search");
         let title = thread.metadata.display_title();
@@ -7599,7 +7663,9 @@ async fn test_rename_selected_thread_action_renames_selected_thread(cx: &mut Tes
             .enumerate()
             .find_map(|(ix, entry)| match entry {
                 ListEntry::Thread(thread) => Some((ix, thread.metadata.thread_id)),
-                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) => None,
+                ListEntry::ProjectHeader { .. }
+                | ListEntry::Terminal(_)
+                | ListEntry::ShowMore { .. } => None,
             })
             .expect("sidebar should have a thread entry")
     });
@@ -9699,6 +9765,7 @@ async fn test_clicking_worktree_thread_does_not_briefly_render_as_separate_proje
                         terminal.metadata.title
                     );
                 }
+                ListEntry::ShowMore { .. } => panic!("unexpected hidden chats"),
             }
         }
 

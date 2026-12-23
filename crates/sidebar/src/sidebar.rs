@@ -113,6 +113,9 @@ gpui::actions!(
     ]
 );
 
+const INITIAL_CHATS_PER_PROJECT: usize = 5;
+const MORE_CHATS_PER_CLICK: usize = 10;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum SerializedSidebarView {
     #[default]
@@ -436,6 +439,12 @@ enum ListEntry {
     },
     Thread(Arc<ThreadEntry>),
     Terminal(TerminalEntry),
+    /// Ends the section of a project that has more chats than the list shows at first.
+    ShowMore {
+        key: ProjectGroupKey,
+        hidden: Vec<ListEntry>,
+        can_show_less: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,7 +465,7 @@ impl RenameTarget {
                 Self::Terminal(terminal.metadata.terminal_id),
                 terminal.metadata.editable_title(),
             )),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => None,
         }
     }
 }
@@ -484,7 +493,7 @@ impl ActivatableEntry {
                 metadata: terminal.metadata.clone(),
                 workspace: terminal.workspace.clone(),
             }),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => None,
         }
     }
 }
@@ -494,7 +503,9 @@ impl ListEntry {
     fn session_id(&self) -> Option<&acp::SessionId> {
         match self {
             ListEntry::Thread(thread_entry) => thread_entry.metadata.session_id.as_ref(),
-            ListEntry::Terminal(_) | ListEntry::ProjectHeader { .. } => None,
+            ListEntry::Terminal(_)
+            | ListEntry::ProjectHeader { .. }
+            | ListEntry::ShowMore { .. } => None,
         }
     }
 
@@ -516,12 +527,14 @@ impl ListEntry {
                 .workspaces_for_project_group(key, cx)
                 .cloned()
                 .collect(),
+            ListEntry::ShowMore { .. } => Vec::new(),
         }
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum EntryId {
+    ShowMore(ProjectGroupKey),
     Project(ProjectGroupKey),
     Thread(ThreadId),
     Terminal(TerminalId),
@@ -533,12 +546,13 @@ impl ListEntry {
             ListEntry::ProjectHeader { key, .. } => EntryId::Project(key.clone()),
             ListEntry::Thread(thread) => EntryId::Thread(thread.metadata.thread_id),
             ListEntry::Terminal(terminal) => EntryId::Terminal(terminal.metadata.terminal_id),
+            ListEntry::ShowMore { key, .. } => EntryId::ShowMore(key.clone()),
         }
     }
 
     fn date(&self) -> Option<DateTime<Utc>> {
         match self {
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => None,
             ListEntry::Thread(thread) if thread.draft == Some(DraftKind::Empty) => Some(Utc::now()),
             ListEntry::Thread(thread) => Some(Sidebar::thread_display_time(&thread.metadata)),
             ListEntry::Terminal(terminal) => Some(terminal.metadata.created_at),
@@ -596,9 +610,20 @@ enum EntryShape {
         date_heading: Option<DateGroup>,
         has_second_line: bool,
     },
+    ShowMore(ProjectGroupKey),
 }
 
 impl SidebarContents {
+    fn entries_with_hidden(&self) -> impl Iterator<Item = &ListEntry> {
+        self.entries.iter().flat_map(|entry| {
+            let hidden = match entry {
+                ListEntry::ShowMore { hidden, .. } => hidden.as_slice(),
+                _ => &[],
+            };
+            std::iter::once(entry).chain(hidden)
+        })
+    }
+
     fn date_heading(&self, ix: usize) -> Option<DateGroup> {
         self.date_headings.get(ix).copied().flatten()
     }
@@ -1087,6 +1112,8 @@ pub struct Sidebar {
     /// that when a draft that was empty gains content again, we refresh
     /// its interaction time.
     draft_kinds: HashMap<ThreadId, DraftKind>,
+    /// How many chats to show for the projects where the user asked for more.
+    chat_limits: HashMap<ProjectGroupKey, usize>,
     terminal_chats: TerminalChats,
     /// Terminal chats that were stored because they were opened, until they load.
     opening_terminal_chats: HashSet<ThreadId>,
@@ -1273,6 +1300,7 @@ impl Sidebar {
             pending_thread_activation: None,
             live_thread_statuses: HashMap::new(),
             draft_kinds: HashMap::new(),
+            chat_limits: HashMap::new(),
             terminal_chats: TerminalChats::default(),
             opening_terminal_chats: HashSet::new(),
             view: SidebarView::default(),
@@ -2361,13 +2389,20 @@ impl Sidebar {
                     continue;
                 }
 
+                let mut chats = Vec::new();
                 Self::push_entries_by_display_time(
-                    &mut entries,
+                    &mut chats,
                     terminals,
                     threads,
                     &mut current_session_ids,
                     &mut current_thread_ids,
                 );
+                entries.extend(self.limit_chats(
+                    group_key,
+                    chats,
+                    &notified_threads,
+                    &notified_terminals,
+                ));
             }
         }
 
@@ -2758,6 +2793,7 @@ impl Sidebar {
                     date_heading: self.contents.date_heading(ix),
                     has_second_line: shows_worktree(&terminal.worktrees),
                 },
+                ListEntry::ShowMore { key, .. } => EntryShape::ShowMore(key.clone()),
             })
     }
 
@@ -2780,7 +2816,9 @@ impl Sidebar {
             Some(ListEntry::ProjectHeader { key, .. }) => {
                 !self.hides_project_header(self.is_group_collapsed(key, cx))
             }
-            Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => true,
+            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::ShowMore { .. }) => {
+                true
+            }
             None => false,
         }
     }
@@ -2792,7 +2830,7 @@ impl Sidebar {
         let mut new_kinds: HashMap<ThreadId, DraftKind> = HashMap::new();
         let mut refilled: Vec<ThreadId> = Vec::new();
 
-        for entry in &self.contents.entries {
+        for entry in self.contents.entries_with_hidden() {
             let ListEntry::Thread(thread) = entry else {
                 continue;
             };
@@ -2943,6 +2981,11 @@ impl Sidebar {
             ListEntry::Terminal(terminal) => {
                 self.render_terminal(ix, terminal, is_active, is_selected, cx)
             }
+            ListEntry::ShowMore {
+                key,
+                hidden,
+                can_show_less,
+            } => Self::render_show_more(ix, key, hidden.len(), *can_show_less, is_selected, cx),
         };
 
         v_flex()
@@ -3204,6 +3247,150 @@ impl Sidebar {
         } else {
             header.into_any_element()
         }
+    }
+
+    /// Hides the older chats of a project, except for those that the user has to see.
+    fn limit_chats(
+        &self,
+        key: &ProjectGroupKey,
+        chats: Vec<ListEntry>,
+        notified_threads: &HashSet<ThreadId>,
+        notified_terminals: &HashSet<TerminalId>,
+    ) -> Vec<ListEntry> {
+        let limit = self
+            .chat_limits
+            .get(key)
+            .copied()
+            .unwrap_or(INITIAL_CHATS_PER_PROJECT);
+        let is_always_shown = |entry: &ListEntry| {
+            let needs_attention = match entry {
+                ListEntry::Thread(thread) => {
+                    matches!(
+                        thread.status,
+                        AgentThreadStatus::Running
+                            | AgentThreadStatus::WaitingForConfirmation
+                            | AgentThreadStatus::Unconfirmed
+                    ) || notified_threads.contains(&thread.metadata.thread_id)
+                }
+                ListEntry::Terminal(terminal) => {
+                    notified_terminals.contains(&terminal.metadata.terminal_id)
+                }
+                ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => true,
+            };
+            needs_attention
+                || self
+                    .active_entry
+                    .as_ref()
+                    .is_some_and(|active| active.matches_entry(entry))
+                || self.rename_target.is_some_and(|target| {
+                    RenameTarget::from_entry(entry).is_some_and(|(renamed, _)| renamed == target)
+                })
+        };
+
+        let is_shown = chats
+            .iter()
+            .enumerate()
+            .map(|(ix, entry)| ix < limit || is_always_shown(entry))
+            .collect::<Vec<_>>();
+        // The row that shows a single chat would take as much space as the chat.
+        let shows_all = is_shown.iter().filter(|is_shown| !**is_shown).count() <= 1;
+        let can_show_less =
+            limit > INITIAL_CHATS_PER_PROJECT && chats.len() > INITIAL_CHATS_PER_PROJECT + 1;
+
+        let mut shown = Vec::new();
+        let mut hidden = Vec::new();
+        for (entry, is_shown) in chats.into_iter().zip(is_shown) {
+            if is_shown || shows_all {
+                shown.push(entry);
+            } else {
+                hidden.push(entry);
+            }
+        }
+        if !hidden.is_empty() || can_show_less {
+            shown.push(ListEntry::ShowMore {
+                key: key.clone(),
+                hidden,
+                can_show_less,
+            });
+        }
+        shown
+    }
+
+    fn show_more_chats(&mut self, key: &ProjectGroupKey, cx: &mut Context<Self>) {
+        *self
+            .chat_limits
+            .entry(key.clone())
+            .or_insert(INITIAL_CHATS_PER_PROJECT) += MORE_CHATS_PER_CLICK;
+        self.update_entries(cx);
+    }
+
+    fn show_less_chats(&mut self, key: &ProjectGroupKey, cx: &mut Context<Self>) {
+        self.chat_limits.remove(key);
+        self.update_entries(cx);
+
+        // The rows above are gone, so keep the end of this project in view.
+        let row = EntryId::ShowMore(key.clone());
+        let row_ix = self
+            .contents
+            .entries
+            .iter()
+            .position(|entry| entry.id() == row);
+        if self.selection.is_some() {
+            self.selection = row_ix;
+        }
+        if let Some(row_ix) = row_ix {
+            self.list_state.scroll_to_reveal_item(row_ix);
+        }
+    }
+
+    fn render_show_more(
+        ix: usize,
+        key: &ProjectGroupKey,
+        hidden_count: usize,
+        can_show_less: bool,
+        is_selected: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let button = |id: &'static str, label: String| {
+            Button::new((id, ix), label)
+                .label_size(LabelSize::Small)
+                .color(Color::Muted)
+        };
+        h_flex()
+            .w_full()
+            .justify_between()
+            .rounded_md()
+            .border_1()
+            .border_color(if is_selected {
+                cx.theme().colors().panel_focused_border
+            } else {
+                gpui::transparent_black()
+            })
+            .when(hidden_count > 0, |this| {
+                let key = key.clone();
+                this.child(
+                    button("show-more-chats", format!("Show more ({hidden_count})"))
+                        .start_icon(
+                            Icon::new(IconName::ChevronDown)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_more_chats(&key, cx);
+                        })),
+                )
+            })
+            .when(can_show_less, |this| {
+                let key = key.clone();
+                this.child(
+                    button("show-less-chats", "Show less".into()).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.show_less_chats(&key, cx);
+                        },
+                    )),
+                )
+            })
+            .into_any_element()
     }
 
     fn render_no_chats_in_project(cx: &App) -> impl IntoElement + use<> {
@@ -4444,6 +4631,14 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, false, window, cx);
             }
+            ListEntry::ShowMore { key, hidden, .. } => {
+                let key = key.clone();
+                if hidden.is_empty() {
+                    self.show_less_chats(&key, cx);
+                } else {
+                    self.show_more_chats(&key, cx);
+                }
+            }
         }
     }
 
@@ -5124,7 +5319,7 @@ impl Sidebar {
                     self.update_entries(cx);
                 }
             }
-            Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => {
+            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::ShowMore { .. }) => {
                 for i in (0..ix).rev() {
                     if let Some(ListEntry::ProjectHeader { key, .. }) = self.contents.entries.get(i)
                     {
@@ -5151,12 +5346,14 @@ impl Sidebar {
         // Find the group header for the current selection.
         let header_ix = match self.contents.entries.get(ix) {
             Some(ListEntry::ProjectHeader { .. }) => Some(ix),
-            Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => (0..ix).rev().find(|&i| {
-                matches!(
-                    self.contents.entries.get(i),
-                    Some(ListEntry::ProjectHeader { .. })
-                )
-            }),
+            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::ShowMore { .. }) => {
+                (0..ix).rev().find(|&i| {
+                    matches!(
+                        self.contents.entries.get(i),
+                        Some(ListEntry::ProjectHeader { .. })
+                    )
+                })
+            }
             None => None,
         };
 
@@ -6141,15 +6338,18 @@ impl Sidebar {
             .entry_by_session(session_id)
             .cloned();
         let metadata_thread_id = metadata.as_ref().map(|metadata| metadata.thread_id);
-        let thread_entry = self.contents.entries.iter().find_map(|entry| match entry {
-            ListEntry::Thread(thread) => metadata_thread_id
-                .map_or_else(
-                    || thread.metadata.session_id.as_ref() == Some(session_id),
-                    |thread_id| thread.metadata.thread_id == thread_id,
-                )
-                .then(|| thread.clone()),
-            _ => None,
-        });
+        let thread_entry = self
+            .contents
+            .entries_with_hidden()
+            .find_map(|entry| match entry {
+                ListEntry::Thread(thread) => metadata_thread_id
+                    .map_or_else(
+                        || thread.metadata.session_id.as_ref() == Some(session_id),
+                        |thread_id| thread.metadata.thread_id == thread_id,
+                    )
+                    .then(|| thread.clone()),
+                _ => None,
+            });
         (metadata, thread_entry)
     }
 
@@ -6604,7 +6804,7 @@ impl Sidebar {
                 }
                 ListEntry::Thread(thread) => Sidebar::thread_display_time(&thread.metadata),
                 ListEntry::Terminal(terminal) => terminal.metadata.created_at,
-                ListEntry::ProjectHeader { .. } => unreachable!(),
+                ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => unreachable!(),
             }
         }
 
@@ -6654,9 +6854,9 @@ impl Sidebar {
         let mut current_header_key: Option<ProjectGroupKey> = None;
         let mut entries: Vec<ThreadSwitcherEntry> = self
             .contents
-            .entries
-            .iter()
+            .entries_with_hidden()
             .filter_map(|entry| match entry {
+                ListEntry::ShowMore { .. } => None,
                 ListEntry::ProjectHeader { label, key, .. } => {
                     current_header_label = Some(label.clone());
                     current_header_key = Some(key.clone());
@@ -7895,7 +8095,9 @@ impl Sidebar {
     fn selected_group_key(&self) -> Option<ProjectGroupKey> {
         let ix = self.selection?;
         match self.contents.entries.get(ix) {
-            Some(ListEntry::ProjectHeader { key, .. }) => Some(key.clone()),
+            Some(ListEntry::ProjectHeader { key, .. } | ListEntry::ShowMore { key, .. }) => {
+                Some(key.clone())
+            }
             Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => {
                 (0..ix)
                     .rev()
@@ -8047,7 +8249,7 @@ impl Sidebar {
                 // Stepping past a terminal chat would load, and so store, it.
                 Some(ListEntry::Thread(thread)) => !thread.is_from_terminal,
                 Some(ListEntry::Terminal(_)) => true,
-                Some(ListEntry::ProjectHeader { .. }) | None => false,
+                Some(ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. }) | None => false,
             })
             .collect();
 
@@ -8103,7 +8305,7 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, true, window, cx);
             }
-            ListEntry::ProjectHeader { .. } => {}
+            ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => {}
         }
     }
 
