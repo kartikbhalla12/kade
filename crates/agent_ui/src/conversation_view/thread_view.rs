@@ -4642,6 +4642,7 @@ impl ThreadView {
                         self.session_id.clone(),
                         *request_id,
                         request,
+                        None,
                         cx,
                     )
                 })
@@ -4664,8 +4665,13 @@ impl ThreadView {
         let conversation = self.conversation.read(cx);
         let mut cards = Vec::new();
         for (session_id, request_ids) in &conversation.permission_requests {
-            // The strip has a row for each subagent that waits for permission, which opens it.
-            if session_id != &self.session_id {
+            // The strip's row opens the subagent at its request, once there is a view to open.
+            if session_id != &self.session_id
+                && (self.is_subagent()
+                    || self.server_view.upgrade().is_some_and(|server_view| {
+                        server_view.read(cx).thread_view(session_id).is_some()
+                    }))
+            {
                 continue;
             }
             let Some(thread) = conversation.threads.get(session_id) else {
@@ -4679,13 +4685,24 @@ impl ThreadView {
                 else {
                     continue;
                 };
-                if Self::permission_tool_call(thread, request).is_some() {
+                if session_id == &self.session_id
+                    && Self::permission_tool_call(thread, request).is_some()
+                {
                     continue;
                 }
+                let source = if session_id == &self.session_id {
+                    None
+                } else {
+                    Some(format!(
+                        "Subagent: {} ({session_id})",
+                        subagent_label(thread)
+                    ))
+                };
                 cards.push(self.render_generic_permission_card(
                     session_id.clone(),
                     *request_id,
                     request,
+                    source,
                     cx,
                 ));
             }
@@ -4709,6 +4726,7 @@ impl ThreadView {
         session_id: acp_v2::SessionId,
         request_id: PermissionRequestId,
         request: &acp_v2::RequestPermissionRequest,
+        source: Option<String>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let subject = match &request.subject {
@@ -4741,6 +4759,12 @@ impl ThreadView {
             .w_full()
             .min_w_0()
             .text_ui_sm(cx)
+            .children(source.map(|source| {
+                div()
+                    .debug_selector(|| format!("generic-permission-source-{session_id}"))
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(source)
+            }))
             .child(
                 div()
                     .debug_selector(|| format!("generic-permission-title-{}", request.title))
