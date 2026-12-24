@@ -58,7 +58,6 @@ pub struct ThreadItem {
     timestamp: SharedString,
     timestamp_beside_title: bool,
     detail: Option<SharedString>,
-    tag: Option<SharedString>,
     notified: bool,
     status: AgentThreadStatus,
     selected: bool,
@@ -95,7 +94,6 @@ impl ThreadItem {
             timestamp: "".into(),
             timestamp_beside_title: false,
             detail: None,
-            tag: None,
             notified: false,
             status: AgentThreadStatus::default(),
             selected: false,
@@ -129,12 +127,6 @@ impl ThreadItem {
     /// Text at the start of the second line, such as what the thread is doing.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
-        self
-    }
-
-    /// A small chip on the second line, such as where the thread came from.
-    pub fn tag(mut self, tag: impl Into<SharedString>) -> Self {
-        self.tag = Some(tag.into());
         self
     }
 
@@ -457,7 +449,6 @@ impl RenderOnce for ThreadItem {
             .filter(|_| !has_icon)
             .map(ChatStatusBadge::new);
         let has_detail = self.detail.is_some();
-        let has_tag = self.tag.is_some();
 
         let show_tooltip = !has_title_slot;
 
@@ -471,7 +462,6 @@ impl RenderOnce for ThreadItem {
         let has_worktree = !linked_worktrees.is_empty();
 
         let has_metadata = has_detail
-            || has_tag
             || has_project_name
             || has_project_paths
             || has_worktree
@@ -566,20 +556,8 @@ impl RenderOnce for ThreadItem {
                                     .color(Color::Muted),
                             )
                         })
-                        .when_some(self.tag, |this, tag| {
-                            this.child(
-                                div()
-                                    .flex_none()
-                                    .px_1p5()
-                                    .rounded_md()
-                                    .bg(color.element_background)
-                                    .child(
-                                        Label::new(tag).size(LabelSize::XSmall).color(Color::Muted),
-                                    ),
-                            )
-                        })
                         .when(
-                            (has_detail || has_tag)
+                            has_detail
                                 && (has_project_name
                                     || has_project_paths
                                     || has_worktree

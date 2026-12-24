@@ -85,7 +85,7 @@ fn message_text_style(cx: &App) -> (TextStyle, Pixels) {
         font_weight: settings.ui_font.weight,
         ..Default::default()
     };
-    (text_style, settings.agent_ui_font_size(cx))
+    (text_style, settings.agent_message_font_size(cx))
 }
 
 /// The space that an editor without a gutter keeps free around its text.

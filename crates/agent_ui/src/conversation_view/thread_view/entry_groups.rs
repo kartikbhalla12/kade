@@ -14,6 +14,8 @@ pub(super) enum StepKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StepStatus {
     Running,
+    /// The tool call ended, but the process that it started still runs.
+    Background,
     Done,
     Failed,
 }
@@ -93,7 +95,12 @@ pub(super) fn summarize_steps<'a>(steps: impl IntoIterator<Item = &'a Step>) -> 
     let mut commands = 0;
     let mut other_tools = 0;
     let mut failures = 0;
+    let mut running = 0;
     for step in steps {
+        if step.status == StepStatus::Background {
+            running += 1;
+            continue;
+        }
         match step.kind {
             StepKind::Thinking => {}
             StepKind::Read => match &step.file {
@@ -128,11 +135,14 @@ pub(super) fn summarize_steps<'a>(steps: impl IntoIterator<Item = &'a Step>) -> 
     parts.extend(count_phrase("fetched", fetches, "page", "pages"));
     parts.extend(count_phrase("ran", commands, "command", "commands"));
     parts.extend(count_phrase("used", other_tools, "tool", "tools"));
-    if parts.is_empty() {
+    if parts.is_empty() && running == 0 {
         parts.push("thought".to_string());
     }
     if failures > 0 {
         parts.push(format!("{failures} failed"));
+    }
+    if running > 0 {
+        parts.push(format!("{running} still running"));
     }
 
     let summary = parts.join(", ");
@@ -348,6 +358,22 @@ mod tests {
         assert_eq!(
             summarize_steps(&[failed, read("b")]),
             "Read 2 files, 1 failed"
+        );
+    }
+
+    #[test]
+    fn test_summary_counts_background_commands_as_running() {
+        let background = Step {
+            status: StepStatus::Background,
+            ..done(StepKind::Command)
+        };
+        assert_eq!(
+            summarize_steps(std::slice::from_ref(&background)),
+            "1 still running"
+        );
+        assert_eq!(
+            summarize_steps(&[background, done(StepKind::Command), done(StepKind::Command)]),
+            "Ran 2 commands, 1 still running"
         );
     }
 

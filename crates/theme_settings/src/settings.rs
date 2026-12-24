@@ -402,6 +402,12 @@ impl ThemeSettings {
             .unwrap_or_else(|| self.ui_font_size(cx))
     }
 
+    /// The size of the chat's messages and message box. It is a step below the agent panel's
+    /// size, which its labels scale down from, so that messages match the names in the chat list.
+    pub fn agent_message_font_size(&self, cx: &App) -> Pixels {
+        clamp_font_size(self.agent_ui_font_size(cx) - px(1.))
+    }
+
     pub fn agent_ui_font_family(&self) -> &SharedString {
         self.agent_ui_font_family
             .as_ref()
