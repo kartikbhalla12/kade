@@ -8,7 +8,7 @@ use gpui::{
 use objc2::{AnyThread as _, MainThreadMarker, rc::Retained, runtime::AnyObject};
 use objc2_av_foundation::{
     AVMediaTypeVideo, AVPlayer, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput,
-    AVVideoComposition,
+    AVURLAsset, AVVideoComposition,
 };
 use objc2_core_foundation::{CFRetained, CGAffineTransform};
 use objc2_core_media::{CMTime, kCMTimeZero};
@@ -52,21 +52,23 @@ struct Player {
 impl Player {
     fn from_path(path: &Path) -> Result<Self> {
         let path = path.to_str().context("the path is not valid text")?;
-        Self::new(&NSURL::fileURLWithPath(&NSString::from_str(path)))
+        Self::new(&NSURL::fileURLWithPath(&NSString::from_str(path)), None)
     }
 
     /// The errors never hold the address, because it can give access to the video.
-    fn from_url(url: &str) -> Result<Self> {
+    fn from_url(url: &str, name: &Path) -> Result<Self> {
         anyhow::ensure!(
             url.starts_with("https://"),
             "the address of the video is not encrypted"
         );
         let url = NSURL::URLWithString(&NSString::from_str(url))
             .context("the address of the video is not valid")?;
-        Self::new(&url)
+        Self::new(&url, content_type(name))
     }
 
-    fn new(url: &NSURL) -> Result<Self> {
+    /// Without a content type, the player goes by the end of the address and by what
+    /// the server says, and refuses a video when neither tells it the format.
+    fn new(url: &NSURL, content_type: Option<&str>) -> Result<Self> {
         let main_thread = MainThreadMarker::new().context("not on the main thread")?;
 
         // SAFETY: These are constant strings of CoreVideo, which are the same
@@ -90,7 +92,19 @@ impl Player {
                 AVPlayerItemVideoOutput::alloc(),
                 Some(&attributes),
             );
-            let item = AVPlayerItem::playerItemWithURL(url, main_thread);
+            let item = match content_type {
+                Some(content_type) => {
+                    // The value of `AVURLAssetOverrideMIMETypeKey`. The constant itself is
+                    // missing on macOS 13, where using it would keep Kade from starting.
+                    let key = NSString::from_str("AVURLAssetOutOfBandMIMETypeKey");
+                    let content_type = NSString::from_str(content_type);
+                    let options: Retained<NSDictionary<NSString, AnyObject>> =
+                        NSDictionary::from_slices(&[&*key], &[&*content_type]);
+                    let asset = AVURLAsset::URLAssetWithURL_options(url, Some(&options));
+                    AVPlayerItem::playerItemWithAsset(&asset, main_thread)
+                }
+                None => AVPlayerItem::playerItemWithURL(url, main_thread),
+            };
             item.addOutput(&output);
             let player = AVPlayer::playerWithPlayerItem(Some(&item), main_thread);
             Ok(Self {
@@ -115,6 +129,13 @@ impl Player {
             .map(|error| error.localizedDescription().to_string())
             .unwrap_or_else(|| "the format is not supported".to_string())
             .into()
+    }
+
+    /// Leaves out the description, which can hold the address.
+    fn error_code(&self) -> String {
+        unsafe { self.item.error() }
+            .map(|error| format!("{} {}", error.domain(), error.code()))
+            .unwrap_or_else(|| "no reason given".to_string())
     }
 
     fn position(&self) -> f64 {
@@ -188,6 +209,15 @@ impl Drop for Player {
     }
 }
 
+fn content_type(name: &Path) -> Option<&'static str> {
+    match name.extension()?.to_str()?.to_lowercase().as_str() {
+        "mp4" => Some("video/mp4"),
+        "m4v" => Some("video/x-m4v"),
+        "mov" => Some("video/quicktime"),
+        _ => None,
+    }
+}
+
 fn finite_seconds(seconds: f64) -> f64 {
     if seconds.is_finite() {
         seconds.max(0.)
@@ -244,13 +274,14 @@ impl VideoView {
     }
 
     /// Like [`Self::from_path`], for a video that is loaded while it plays. Only
-    /// the player keeps the address.
+    /// the player keeps the address. The format comes from the end of the name.
     pub fn from_url(
         url: &str,
+        name: &Path,
         render_actions: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::embedded(Player::from_url(url), render_actions, cx)
+        Self::embedded(Player::from_url(url, name), render_actions, cx)
     }
 
     fn embedded(
@@ -332,7 +363,13 @@ impl VideoView {
 
     fn finish_frame_check(&mut self, cx: &mut Context<Self>) {
         let has_failed = match &self.player {
-            Ok(player) => player.status() == AVPlayerItemStatus::Failed,
+            Ok(player) => {
+                let has_failed = player.status() == AVPlayerItemStatus::Failed;
+                if has_failed {
+                    log::warn!("Could not play a video: {}", player.error_code());
+                }
+                has_failed
+            }
             Err(_) => true,
         };
         if let Some(embedding) = &mut self.embedding {
@@ -629,7 +666,7 @@ mod tests {
     #[test]
     fn test_only_encrypted_addresses_are_played() {
         for address in ["http://example.com/secret", "file:///secret", ""] {
-            let error = Player::from_url(address)
+            let error = Player::from_url(address, Path::new("clip.mp4"))
                 .err()
                 .expect("this should not be played");
             assert!(!error.to_string().contains("secret"));
@@ -648,5 +685,17 @@ mod tests {
         assert_eq!(format_time(65.9), "1:05");
         assert_eq!(format_time(3725.), "1:02:05");
         assert_eq!(finite_seconds(f64::NAN), 0.);
+    }
+
+    #[test]
+    fn test_every_playable_video_has_a_content_type() {
+        for name in ["a.mp4", "a.MOV", "a.m4v", "a.webm", "a.png", "a"] {
+            let name = Path::new(name);
+            assert_eq!(
+                content_type(name).is_some(),
+                crate::can_play_video(name),
+                "{name:?}"
+            );
+        }
     }
 }

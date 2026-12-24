@@ -36,6 +36,7 @@ mod video {
 
         pub fn from_url(
             _: &str,
+            _: &Path,
             render_actions: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
             cx: &mut Context<Self>,
         ) -> Self {
