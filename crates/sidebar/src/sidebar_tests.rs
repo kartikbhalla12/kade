@@ -988,58 +988,58 @@ async fn test_key_change_keeps_the_group_of_closed_rows_that_stay_listed(cx: &mu
     assert_eq!(
         entries,
         vec![
-            vec!["v [repo, tools]", "  Own root {repo:a}", "v [other]"],
+            vec!["v [other]", "v [repo, tools]", "  Own root {repo:a}"],
             vec![
+                "v [other]",
                 "v [repo]",
                 "  Own root {a}",
-                "  Own subfolder {a}",
-                "v [other]"
+                "  Own subfolder {a}"
             ],
             vec![
+                "v [other]",
                 "v [repo]",
                 "  Own root {repo}",
-                "v [other]",
                 "v [repo]",
                 "  Own subfolder {a}"
             ],
             vec![
+                "v [other]",
                 "v [repo]",
                 "  Own root {a}",
-                "  Own subfolder {a}",
-                "v [other]"
+                "  Own subfolder {a}"
             ],
             vec![
+                "v [other]",
                 "v [next]",
                 "  Own root {a}",
-                "v [other]",
                 "v [repo]",
                 "  Own subfolder {a}"
             ],
             vec![
+                "v [other]",
                 "v [repo]",
                 "  Own root {a}",
-                "  Own subfolder {a}",
-                "v [other]"
+                "  Own subfolder {a}"
             ],
             vec![
+                "v [other]",
                 "v [repo, tools]",
                 "  Own root {repo:a}",
-                "v [other]",
                 "v [repo]",
                 "  Other draft {b}",
                 "  Own subfolder {a}"
             ],
             vec![
+                "v [other]",
                 "v [repo]",
                 "  Own root {a}",
                 "  Other draft {b}",
-                "  Own subfolder {a}",
-                "v [other]"
+                "  Own subfolder {a}"
             ],
             vec![
+                "v [other]",
                 "v [repo, tools]",
                 "  Own root {repo:a}",
-                "v [other]",
                 "v [repo]",
                 "  Other terminal {b}",
                 "  Own subfolder {a}"
@@ -14876,11 +14876,11 @@ async fn test_unused_legacy_delta_headers_follow_their_threads(cx: &mut TestAppC
     assert_eq!(
         visible_entries_as_strings(&sidebar, cx),
         vec![
-            "v [.dotfiles]",
-            "  one {one}",
             "v [two]",
             "  two {.dotfiles}",
             "  container",
+            "v [.dotfiles]",
+            "  one {one}",
             "v [other]",
         ],
         "rows of an open checkout join its source and its unused old header goes; \
@@ -14902,7 +14902,7 @@ async fn test_unused_legacy_delta_headers_follow_their_threads(cx: &mut TestAppC
 
     assert_eq!(
         visible_entries_as_strings(&sidebar, cx),
-        vec!["v [other]", "v [two]", "  two {.dotfiles}", "  container"]
+        vec!["v [two]", "  two {.dotfiles}", "  container", "v [other]"]
     );
 
     let checkout_project =
@@ -18876,7 +18876,7 @@ async fn test_archived_terminal_chat_stays_hidden(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_current_project_is_listed_first(cx: &mut TestAppContext) {
+async fn test_projects_keep_their_place_when_selected(cx: &mut TestAppContext) {
     let (fs, project_a) = init_multi_project_test(&["/project-a", "/project-b"], cx).await;
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
@@ -18885,14 +18885,14 @@ async fn test_current_project_is_listed_first(cx: &mut TestAppContext) {
         multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
     let workspace_b = add_test_project("/project-b", &fs, &multi_workspace, cx).await;
 
-    for (workspace, expected) in [
-        (workspace_a, vec!["v [project-a]", "v [project-b]"]),
-        (workspace_b, vec!["v [project-b]", "v [project-a]"]),
-    ] {
+    for workspace in [workspace_a, workspace_b] {
         multi_workspace.update_in(cx, |multi_workspace, window, cx| {
             multi_workspace.activate(workspace, None, window, cx);
         });
         cx.run_until_parked();
-        assert_eq!(visible_entries_as_strings(&sidebar, cx), expected);
+        assert_eq!(
+            visible_entries_as_strings(&sidebar, cx),
+            vec!["v [project-b]", "v [project-a]"]
+        );
     }
 }

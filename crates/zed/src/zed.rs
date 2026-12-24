@@ -603,6 +603,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
         let github_account_button =
             cx.new(|cx| git_ui::GitHubAccountButton::new(workspace, window, cx));
+        let spotify_button = cx.new(spotify::SpotifyButton::new);
         workspace.status_bar().update(cx, |status_bar, cx| {
             status_bar.add_left_item(search_button, window, cx);
             status_bar.add_left_item(lsp_button, window, cx);
@@ -620,6 +621,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_right_item(cursor_position, window, cx);
             status_bar.add_right_item(image_info, window, cx);
             // Keep these last so they stay leftmost and can change without moving the other items.
+            status_bar.add_right_item(spotify_button, window, cx);
             status_bar.add_right_item(pending_keystrokes_indicator, window, cx);
         });
 

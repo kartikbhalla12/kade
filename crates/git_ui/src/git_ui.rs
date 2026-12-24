@@ -34,7 +34,7 @@ use workspace::{
 use crate::{
     commit_view::CommitView,
     git_panel::{GitPanel, GitStatusEntry, RemoteOperationKind},
-    solo_diff_view::SoloDiffView,
+    solo_diff_view::{SoloDiffOpenMode, SoloDiffView},
     text_diff_view::TextDiffView,
 };
 
@@ -376,8 +376,16 @@ fn open_file_diff(
     cx: &mut App,
 ) {
     window.defer(cx, move |window, cx| {
-        SoloDiffView::open_or_focus(entry, repository, diff_base, workspace.clone(), window, cx)
-            .detach_and_notify_err(workspace, window, cx);
+        SoloDiffView::open_diff_or_media(
+            entry,
+            repository,
+            diff_base,
+            SoloDiffOpenMode::Permanent,
+            workspace.clone(),
+            window,
+            cx,
+        )
+        .detach_and_notify_err(workspace, window, cx);
     });
 }
 

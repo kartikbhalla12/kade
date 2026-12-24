@@ -582,6 +582,10 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub github_account_button: Option<bool>,
+    /// Whether to show what Spotify is playing in the status bar, on macOS.
+    ///
+    /// Default: true
+    pub spotify_button: Option<bool>,
     /// Whether to show active line endings button in the status bar.
     ///
     /// Default: false

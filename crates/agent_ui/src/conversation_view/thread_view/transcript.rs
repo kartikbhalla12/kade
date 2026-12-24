@@ -64,7 +64,7 @@ impl Transcript {
     fn record(
         &mut self,
         entry_ix: usize,
-        description: EntryDescription,
+        mut description: EntryDescription,
         is_generating: bool,
     ) -> bool {
         let now = Instant::now();
@@ -80,8 +80,12 @@ impl Transcript {
         let Some(entry) = self.entries.get_mut(entry_ix) else {
             return false;
         };
-        if let EntryDescription::Step(step) = &description {
-            if step.status == StepStatus::Running {
+        if let EntryDescription::Step(step) = &mut description {
+            // A chat that is loaded again may never learn how its old processes ended.
+            if step.status == StepStatus::Background && entry.started_at.is_none() {
+                step.status = StepStatus::Done;
+            }
+            if matches!(step.status, StepStatus::Running | StepStatus::Background) {
                 entry.ended_at = None;
             } else if step.kind != StepKind::Thinking {
                 entry.ended_at.get_or_insert(now);
@@ -261,17 +265,27 @@ impl ThreadView {
                 Some(tool_call.id.clone())
             })
             .collect::<HashSet<_>>();
-        let mut changed = false;
+        let mut changed_entries = Vec::new();
         for entry_ix in entries {
             let Some(entry) = thread.entries().get(entry_ix) else {
                 break;
             };
             let description = describe_entry(thread, entry, &awaiting_permission, cx);
-            changed |= self.transcript.record(entry_ix, description, is_generating);
+            if self.transcript.record(entry_ix, description, is_generating) {
+                changed_entries.push(entry_ix);
+            }
         }
-        if changed || self.transcript.entries.len() != self.thread.read(cx).entries().len() {
+        if !changed_entries.is_empty()
+            || self.transcript.entries.len() != self.thread.read(cx).entries().len()
+        {
             if let Some(changed) = self.transcript.regroup() {
                 self.list_state.remeasure_items(changed);
+            }
+            // The first entry of a group also draws the steps that still run.
+            for entry_ix in changed_entries {
+                if let Some(group) = group_containing(&self.transcript.groups, entry_ix) {
+                    self.list_state.remeasure_items(group.range.clone());
+                }
             }
             cx.notify();
         }
@@ -349,9 +363,13 @@ impl ThreadView {
         } else {
             self.render_group_summary(group, is_open, cx)
         };
+        let background_steps = (!is_live && !is_open)
+            .then(|| self.render_background_steps(group, cx))
+            .flatten();
         v_flex()
             .w_full()
             .child(line)
+            .children(background_steps)
             .when(is_open, |this| this.child(entry))
             .into_any_element()
     }
@@ -410,6 +428,50 @@ impl ThreadView {
             .into_any_element()
     }
 
+    /// The commands that still run stay visible while the rest of their group is folded.
+    fn render_background_steps(
+        &self,
+        group: &EntryGroup,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let start = group.range.start;
+        let entries = self.thread.read(cx).entries();
+        let lines = self
+            .transcript
+            .steps(group)
+            .filter(|(_, _, step)| step.status == StepStatus::Background)
+            .map(|(entry_ix, entry, step)| {
+                let elapsed = entry
+                    .started_at
+                    .map(|started_at| started_at.elapsed())
+                    .filter(|elapsed| elapsed.as_secs() > 0);
+                render_live_step(entries.get(entry_ix), step, true, elapsed, cx)
+            })
+            .collect::<Vec<_>>();
+        if lines.is_empty() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .id(("background-steps", start))
+                .debug_selector(move || format!("background-steps-{start}"))
+                .mb_1()
+                .mx_5()
+                .pl_3()
+                .py_0p5()
+                .gap_1()
+                .border_l_2()
+                .border_color(cx.theme().colors().text_accent)
+                .cursor_pointer()
+                .children(lines)
+                .tooltip(Tooltip::text("Show Details"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.toggle_entry_group(start, window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn render_live_steps(&self, group: &EntryGroup, cx: &Context<Self>) -> AnyElement {
         let start = group.range.start;
         let entries = self.thread.read(cx).entries();
@@ -422,7 +484,7 @@ impl ThreadView {
             .map(|(entry_ix, entry, step)| {
                 let is_running = match step.kind {
                     StepKind::Thinking => entry_ix + 1 == entries.len(),
-                    _ => step.status == StepStatus::Running,
+                    _ => matches!(step.status, StepStatus::Running | StepStatus::Background),
                 };
                 let elapsed = entry
                     .started_at
@@ -647,6 +709,13 @@ fn describe_tool_call(tool_call: &ToolCall, cx: &App) -> EntryDescription {
         }
         ToolCallStatus::Failed => StepStatus::Failed,
         ToolCallStatus::Completed if exited_with_error => StepStatus::Failed,
+        ToolCallStatus::Completed
+            if tool_call
+                .terminals()
+                .any(|terminal| terminal.read(cx).output().is_none()) =>
+        {
+            StepStatus::Background
+        }
         ToolCallStatus::Completed | ToolCallStatus::Canceled => StepStatus::Done,
     };
     // Agents routinely look for things that don't exist, and commands that only check something

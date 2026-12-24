@@ -1,0 +1,814 @@
+//! The part of Spotify that needs a login: search, playlists, Liked Songs, the queue and devices.
+
+use anyhow::{Context as _, Result};
+use base64::Engine as _;
+use futures::{AsyncReadExt as _, channel::mpsc::UnboundedSender, lock::Mutex};
+use gpui::{
+    SharedString,
+    http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Request},
+};
+use rand::Rng as _;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use url::form_urlencoded;
+
+const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
+const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
+const API_URL: &str = "https://api.spotify.com/v1";
+const SCOPES: &str = "user-read-playback-state user-modify-playback-state \
+    playlist-read-private playlist-read-collaborative user-library-read user-library-modify";
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// Replaces a token before it ends, so that it doesn't end on the way to Spotify.
+const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
+
+/// Spotify no longer accepts the saved login, so the user has to log in again.
+#[derive(Debug, thiserror::Error)]
+#[error("Your Spotify login has ended. Log in again.")]
+pub(crate) struct LoginEnded;
+
+#[derive(Debug, thiserror::Error)]
+#[error("No device is ready to play. Open Spotify on this Mac or on another device.")]
+struct NoActiveDevice;
+
+pub(crate) struct Pkce {
+    pub verifier: String,
+    pub challenge: String,
+    /// Shows that an answer belongs to the login that was started here.
+    pub state: String,
+}
+
+impl Pkce {
+    pub fn generate() -> Self {
+        let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let random_text = || {
+            let mut bytes = [0u8; 32];
+            rand::rng().fill(&mut bytes);
+            engine.encode(bytes)
+        };
+        let verifier = random_text();
+        Self {
+            challenge: engine.encode(Sha256::digest(verifier.as_bytes())),
+            verifier,
+            state: random_text(),
+        }
+    }
+}
+
+fn encode_form(fields: &[(&str, &str)]) -> String {
+    form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(fields)
+        .finish()
+}
+
+pub(crate) fn authorize_url(client_id: &str, redirect_uri: &str, pkce: &Pkce) -> String {
+    let query = encode_form(&[
+        ("client_id", client_id),
+        ("response_type", "code"),
+        ("redirect_uri", redirect_uri),
+        ("code_challenge_method", "S256"),
+        ("code_challenge", &pkce.challenge),
+        ("state", &pkce.state),
+        ("scope", SCOPES),
+    ]);
+    format!("{AUTHORIZE_URL}?{query}")
+}
+
+#[derive(Deserialize)]
+struct TokenAnswer {
+    access_token: String,
+    expires_in: u64,
+    refresh_token: Option<String>,
+}
+
+struct AccessToken {
+    token: String,
+    expires_at: Instant,
+}
+
+struct Session {
+    refresh_token: String,
+    access: Option<AccessToken>,
+}
+
+#[derive(Clone)]
+pub(crate) struct WebApi {
+    http_client: Arc<dyn HttpClient>,
+    client_id: Arc<str>,
+    session: Arc<Mutex<Session>>,
+    /// Spotify sometimes replaces the refresh token, and the old one then stops working.
+    replaced_refresh_tokens: UnboundedSender<String>,
+}
+
+impl WebApi {
+    pub fn new(
+        http_client: Arc<dyn HttpClient>,
+        client_id: Arc<str>,
+        refresh_token: String,
+        replaced_refresh_tokens: UnboundedSender<String>,
+    ) -> Self {
+        Self {
+            http_client,
+            client_id,
+            session: Arc::new(Mutex::new(Session {
+                refresh_token,
+                access: None,
+            })),
+            replaced_refresh_tokens,
+        }
+    }
+
+    /// Returns the refresh token, which is what has to be saved.
+    pub async fn log_in(
+        http_client: &Arc<dyn HttpClient>,
+        client_id: &str,
+        redirect_uri: &str,
+        code: &str,
+        verifier: &str,
+    ) -> Result<String> {
+        let answer = request_token(
+            http_client,
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", client_id),
+                ("code_verifier", verifier),
+            ],
+        )
+        .await?;
+        answer
+            .refresh_token
+            .context("Spotify did not return a login that can be saved")
+    }
+
+    /// `rejected` is a token that Spotify refused, even though it should still work.
+    async fn access_token(&self, rejected: Option<&str>) -> Result<String> {
+        // Held while asking, so that requests at the same time share one new token.
+        let mut session = self.session.lock().await;
+        if let Some(access) = &session.access
+            && access.expires_at > Instant::now()
+            && Some(access.token.as_str()) != rejected
+        {
+            return Ok(access.token.clone());
+        }
+        let answer = request_token(
+            &self.http_client,
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &session.refresh_token),
+                ("client_id", &self.client_id),
+            ],
+        )
+        .await?;
+        if let Some(refresh_token) = answer.refresh_token
+            && refresh_token != session.refresh_token
+        {
+            session.refresh_token = refresh_token.clone();
+            if self
+                .replaced_refresh_tokens
+                .unbounded_send(refresh_token)
+                .is_err()
+            {
+                log::debug!("logged out of Spotify while renewing the login");
+            }
+        }
+        let lifetime = Duration::from_secs(answer.expires_in).saturating_sub(EXPIRY_MARGIN);
+        session.access = Some(AccessToken {
+            token: answer.access_token.clone(),
+            expires_at: Instant::now() + lifetime,
+        });
+        Ok(answer.access_token)
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<Vec<u8>> {
+        let mut url = format!("{API_URL}{path}");
+        if !query.is_empty() {
+            url = format!("{url}?{}", encode_form(query));
+        }
+        let mut token = self.access_token(None).await?;
+        let mut is_retry = false;
+        loop {
+            let body = match &body {
+                Some(body) => Some(("application/json", serde_json::to_vec(body)?)),
+                None => None,
+            };
+            let answer = send(
+                &self.http_client,
+                method.clone(),
+                &url,
+                Some(&format!("Bearer {token}")),
+                body,
+            )
+            .await?;
+            match answer.status {
+                200..=299 => return Ok(answer.body),
+                401 if !is_retry => {
+                    is_retry = true;
+                    token = self.access_token(Some(&token)).await?;
+                }
+                401 => return Err(LoginEnded.into()),
+                _ => return Err(api_error(&answer)),
+            }
+        }
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {
+        let body = self.request(Method::GET, path, query, None).await?;
+        serde_json::from_slice(&body).context("Spotify's answer could not be read")
+    }
+
+    pub async fn playlists(&self) -> Result<Vec<Row>> {
+        let playlists: Page<Playlist> = self.get("/me/playlists", &[("limit", "50")]).await?;
+        Ok(playlists.into_items().map(Playlist::into_row).collect())
+    }
+
+    pub async fn liked_songs(&self) -> Result<Vec<Row>> {
+        let songs: Page<SavedSong> = self.get("/me/tracks", &[("limit", "50")]).await?;
+        Ok(song_rows(
+            songs.into_items().filter_map(|saved| saved.track),
+        ))
+    }
+
+    pub async fn queue(&self) -> Result<Vec<Row>> {
+        let queue: Queue = self.get("/me/player/queue", &[]).await?;
+        Ok(song_rows(queue.queue.into_iter().flatten()))
+    }
+
+    pub async fn devices(&self) -> Result<Vec<Row>> {
+        Ok(self
+            .usable_devices()
+            .await?
+            .into_iter()
+            .map(|(id, device)| Row {
+                title: device.name,
+                detail: if device.is_active {
+                    "Playing here".into()
+                } else {
+                    device.kind
+                },
+                cover_url: None,
+                action: RowAction::MoveTo(id),
+            })
+            .collect())
+    }
+
+    async fn usable_devices(&self) -> Result<Vec<(SharedString, Device)>> {
+        let devices: Devices = self.get("/me/player/devices", &[]).await?;
+        Ok(devices
+            .devices
+            .into_iter()
+            .filter(|device| !device.is_restricted)
+            .filter_map(|device| Some((device.id.clone()?, device)))
+            .collect())
+    }
+
+    pub async fn search(&self, text: &str) -> Result<Vec<Row>> {
+        let results: SearchResults = self
+            .get(
+                "/search",
+                &[
+                    ("q", text),
+                    ("type", "track,artist,playlist"),
+                    ("limit", "6"),
+                ],
+            )
+            .await?;
+        // Each song on its own: the other results are not what should play next.
+        let songs = results
+            .tracks
+            .into_items()
+            .flat_map(|song| song_rows([song]));
+        let artists = results.artists.into_items().take(3).map(|artist| Row {
+            title: artist.name,
+            detail: "Artist".into(),
+            cover_url: smallest_image(&artist.images),
+            action: RowAction::PlayAll(artist.uri),
+        });
+        let playlists = results.playlists.into_items().map(Playlist::into_row);
+        Ok(songs.chain(artists).chain(playlists).collect())
+    }
+
+    pub async fn is_liked(&self, uri: &str) -> Result<bool> {
+        let liked: Vec<bool> = self.get("/me/library/contains", &[("uris", uri)]).await?;
+        Ok(liked.first().copied().unwrap_or(false))
+    }
+
+    pub async fn set_liked(&self, uri: &str, is_liked: bool) -> Result<()> {
+        let method = if is_liked {
+            Method::PUT
+        } else {
+            Method::DELETE
+        };
+        self.request(method, "/me/library", &[("uris", uri)], None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn run(&self, action: &RowAction) -> Result<()> {
+        let body = match action {
+            RowAction::MoveTo(device_id) => {
+                self.request(
+                    Method::PUT,
+                    "/me/player",
+                    &[],
+                    Some(json!({ "device_ids": [device_id] })),
+                )
+                .await?;
+                return Ok(());
+            }
+            RowAction::PlayAll(uri) => json!({ "context_uri": uri }),
+            RowAction::PlaySongs { uris, first } => json!({
+                "uris": uris.as_ref(),
+                "offset": { "position": first },
+            }),
+        };
+        let played = self
+            .request(Method::PUT, "/me/player/play", &[], Some(body.clone()))
+            .await;
+        match played {
+            Err(error) if error.is::<NoActiveDevice>() => {
+                let devices = self.usable_devices().await?;
+                let (device_id, _) = devices
+                    .iter()
+                    .find(|(_, device)| device.kind.eq_ignore_ascii_case("computer"))
+                    .or_else(|| devices.first())
+                    .ok_or(NoActiveDevice)?;
+                self.request(
+                    Method::PUT,
+                    "/me/player/play",
+                    &[("device_id", device_id)],
+                    Some(body),
+                )
+                .await?;
+                Ok(())
+            }
+            played => played.map(|_| ()),
+        }
+    }
+}
+
+struct Answer {
+    status: u16,
+    retry_after: Option<String>,
+    body: Vec<u8>,
+}
+
+/// Never follows redirects, so that the login only goes to Spotify.
+async fn send(
+    http_client: &Arc<dyn HttpClient>,
+    method: Method,
+    url: &str,
+    authorization: Option<&str>,
+    body: Option<(&str, Vec<u8>)>,
+) -> Result<Answer> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(url)
+        .header("User-Agent", "Kade")
+        .follow_redirects(RedirectPolicy::NoFollow)
+        .timeout(TIMEOUT);
+    if let Some(authorization) = authorization {
+        request = request.header("Authorization", authorization);
+    }
+    let body = match body {
+        Some((content_type, body)) => {
+            request = request.header("Content-Type", content_type);
+            AsyncBody::from(body)
+        }
+        None => AsyncBody::empty(),
+    };
+    let request = request
+        .body(body)
+        // The error is left out because it is about the headers, which hold the token.
+        .ok()
+        .context("could not build the request to Spotify")?;
+    let mut response = http_client
+        .send(request)
+        .await
+        .context("Could not reach Spotify")?;
+    let mut body = Vec::new();
+    response
+        .body_mut()
+        .read_to_end(&mut body)
+        .await
+        .context("The connection to Spotify was interrupted")?;
+    Ok(Answer {
+        status: response.status().as_u16(),
+        retry_after: response
+            .headers()
+            .get("Retry-After")
+            .and_then(|value| value.to_str().ok())
+            .map(ToString::to_string),
+        body,
+    })
+}
+
+async fn request_token(
+    http_client: &Arc<dyn HttpClient>,
+    fields: &[(&str, &str)],
+) -> Result<TokenAnswer> {
+    let answer = send(
+        http_client,
+        Method::POST,
+        TOKEN_URL,
+        None,
+        Some((
+            "application/x-www-form-urlencoded",
+            encode_form(fields).into_bytes(),
+        )),
+    )
+    .await?;
+    if (200..300).contains(&answer.status) {
+        // The error is left out because it can quote the answer, which holds the tokens.
+        return serde_json::from_slice(&answer.body)
+            .ok()
+            .context("Spotify's answer to the login could not be read");
+    }
+
+    #[derive(Deserialize)]
+    struct TokenError {
+        error: String,
+    }
+    let error = serde_json::from_slice::<TokenError>(&answer.body)
+        .map(|error| error.error)
+        .unwrap_or_default();
+    match error.as_str() {
+        "invalid_grant" => Err(LoginEnded.into()),
+        "invalid_client" => anyhow::bail!("Spotify does not know this Client ID"),
+        _ => anyhow::bail!("Spotify refused the login (error {})", answer.status),
+    }
+}
+
+fn api_error(answer: &Answer) -> anyhow::Error {
+    #[derive(Default, Deserialize)]
+    struct Details {
+        #[serde(default)]
+        message: String,
+        #[serde(default)]
+        reason: String,
+    }
+    #[derive(Default, Deserialize)]
+    struct ApiError {
+        #[serde(default)]
+        error: Details,
+    }
+    let details = serde_json::from_slice::<ApiError>(&answer.body)
+        .unwrap_or_default()
+        .error;
+    if details.reason == "NO_ACTIVE_DEVICE" {
+        return NoActiveDevice.into();
+    }
+    if details.reason == "PREMIUM_REQUIRED" {
+        return anyhow::anyhow!("This needs Spotify Premium");
+    }
+    if answer.status == 429 {
+        return match &answer.retry_after {
+            Some(seconds) => {
+                anyhow::anyhow!("Too many requests to Spotify. Try again in {seconds} seconds.")
+            }
+            None => anyhow::anyhow!("Too many requests to Spotify. Try again later."),
+        };
+    }
+    if details.message.is_empty() {
+        anyhow::anyhow!("Spotify returned error {}", answer.status)
+    } else {
+        anyhow::anyhow!("Spotify: {}", details.message)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RowAction {
+    PlayAll(SharedString),
+    /// Continues with the songs after `first`.
+    PlaySongs {
+        uris: Arc<[SharedString]>,
+        first: usize,
+    },
+    MoveTo(SharedString),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Row {
+    pub title: SharedString,
+    pub detail: SharedString,
+    pub cover_url: Option<SharedString>,
+    pub action: RowAction,
+}
+
+fn song_rows(songs: impl IntoIterator<Item = Song>) -> Vec<Row> {
+    let songs = songs.into_iter().collect::<Vec<_>>();
+    let uris = songs
+        .iter()
+        .map(|song| song.uri.clone())
+        .collect::<Arc<[_]>>();
+    songs
+        .into_iter()
+        .enumerate()
+        .map(|(first, song)| Row {
+            cover_url: smallest_image(&song.album.images).or_else(|| smallest_image(&song.images)),
+            detail: if song.artists.is_empty() {
+                song.show.name
+            } else {
+                song.artists
+                    .iter()
+                    .map(|artist| artist.name.as_ref())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    .into()
+            },
+            title: song.name,
+            action: RowAction::PlaySongs {
+                uris: uris.clone(),
+                first,
+            },
+        })
+        .collect()
+}
+
+/// Spotify lists images from large to small.
+fn smallest_image(images: &Option<Vec<Image>>) -> Option<SharedString> {
+    images
+        .as_ref()?
+        .last()
+        .map(|image| image.url.clone())
+        .filter(|url| url.starts_with("https://"))
+}
+
+/// Spotify leaves gaps for items that are no longer available.
+#[derive(Deserialize)]
+struct Page<T> {
+    items: Vec<Option<T>>,
+}
+
+impl<T> Page<T> {
+    fn into_items(self) -> impl Iterator<Item = T> {
+        self.items.into_iter().flatten()
+    }
+}
+
+#[derive(Deserialize)]
+struct Image {
+    url: SharedString,
+}
+
+#[derive(Deserialize)]
+struct Count {
+    total: usize,
+}
+
+#[derive(Deserialize)]
+struct Playlist {
+    name: SharedString,
+    uri: SharedString,
+    images: Option<Vec<Image>>,
+    items: Option<Count>,
+}
+
+impl Playlist {
+    fn into_row(self) -> Row {
+        Row {
+            title: self.name,
+            detail: match self.items.map(|items| items.total) {
+                None => "Playlist".into(),
+                Some(1) => "1 song".into(),
+                Some(count) => format!("{count} songs").into(),
+            },
+            cover_url: smallest_image(&self.images),
+            action: RowAction::PlayAll(self.uri),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct Named {
+    name: SharedString,
+}
+
+#[derive(Default, Deserialize)]
+struct Album {
+    images: Option<Vec<Image>>,
+}
+
+/// A song, or an episode of a podcast, which has a show instead of artists and an album.
+#[derive(Deserialize)]
+struct Song {
+    name: SharedString,
+    uri: SharedString,
+    #[serde(default)]
+    artists: Vec<Named>,
+    #[serde(default)]
+    album: Album,
+    #[serde(default)]
+    show: Named,
+    images: Option<Vec<Image>>,
+}
+
+#[derive(Deserialize)]
+struct SavedSong {
+    track: Option<Song>,
+}
+
+#[derive(Deserialize)]
+struct Queue {
+    queue: Vec<Option<Song>>,
+}
+
+#[derive(Deserialize)]
+struct Artist {
+    name: SharedString,
+    uri: SharedString,
+    images: Option<Vec<Image>>,
+}
+
+#[derive(Deserialize)]
+struct SearchResults {
+    tracks: Page<Song>,
+    artists: Page<Artist>,
+    playlists: Page<Playlist>,
+}
+
+#[derive(Deserialize)]
+struct Devices {
+    devices: Vec<Device>,
+}
+
+#[derive(Deserialize)]
+struct Device {
+    id: Option<SharedString>,
+    name: SharedString,
+    #[serde(rename = "type")]
+    kind: SharedString,
+    is_active: bool,
+    is_restricted: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::{channel::mpsc::unbounded, executor::block_on};
+    use gpui::http_client::{FakeHttpClient, Response};
+    use std::sync::Mutex as StdMutex;
+
+    type Requests = Arc<StdMutex<Vec<String>>>;
+
+    /// Answers with each status and body in turn, and records what was asked.
+    fn fake_client(answers: Vec<(u16, &'static str)>) -> (Arc<dyn HttpClient>, Requests) {
+        let requests = Requests::default();
+        let answers = Arc::new(StdMutex::new(answers.into_iter()));
+        let client = FakeHttpClient::create({
+            let requests = requests.clone();
+            move |mut request| {
+                let requests = requests.clone();
+                let answers = answers.clone();
+                async move {
+                    let mut body = String::new();
+                    request.body_mut().read_to_string(&mut body).await?;
+                    let authorization = request
+                        .headers()
+                        .get("Authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or("-");
+                    requests.lock().expect("requests").push(format!(
+                        "{} {} {authorization} {body}",
+                        request.method(),
+                        request.uri()
+                    ));
+                    let (status, body) = answers
+                        .lock()
+                        .expect("answers")
+                        .next()
+                        .context("one request too many")?;
+                    Ok(Response::builder().status(status).body(body.into())?)
+                }
+            }
+        });
+        (client, requests)
+    }
+
+    fn api(
+        client: Arc<dyn HttpClient>,
+    ) -> (WebApi, futures::channel::mpsc::UnboundedReceiver<String>) {
+        let (sender, receiver) = unbounded();
+        (
+            WebApi::new(client, "client".into(), "old-refresh".into(), sender),
+            receiver,
+        )
+    }
+
+    #[test]
+    fn test_challenge_belongs_to_the_verifier() {
+        let pkce = Pkce::generate();
+        assert_eq!(pkce.verifier.len(), 43);
+        assert_ne!(pkce.verifier, pkce.state);
+        let url = authorize_url("client", "http://127.0.0.1:8000/callback", &pkce);
+        assert!(url.contains(&pkce.challenge));
+        assert!(!url.contains(&pkce.verifier), "the verifier is a secret");
+        assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8000%2Fcallback"));
+    }
+
+    #[test]
+    fn test_renews_a_refused_token_once_and_keeps_the_new_login() {
+        let (client, requests) = fake_client(vec![
+            (200, r#"{"access_token":"a1","expires_in":3600}"#),
+            (401, "{}"),
+            (
+                200,
+                r#"{"access_token":"a2","expires_in":3600,"refresh_token":"new-refresh"}"#,
+            ),
+            (200, "[true]"),
+            (200, "[false]"),
+        ]);
+        let (api, mut replaced) = api(client);
+        assert!(block_on(api.is_liked("spotify:track:1")).expect("liked"));
+        assert!(!block_on(api.is_liked("spotify:track:2")).expect("not liked"));
+        assert_eq!(replaced.try_recv().ok().as_deref(), Some("new-refresh"));
+
+        let requests = requests.lock().expect("requests");
+        assert!(requests[1].contains("Bearer a1"));
+        assert!(requests[2].contains("refresh_token=old-refresh"));
+        assert!(requests[3].contains("Bearer a2"));
+        assert!(requests[4].contains("Bearer a2"), "the token is reused");
+    }
+
+    #[test]
+    fn test_ended_login_is_recognized() {
+        let (client, _) = fake_client(vec![(400, r#"{"error":"invalid_grant"}"#)]);
+        let error = block_on(api(client).0.playlists()).expect_err("the login has ended");
+        assert!(error.is::<LoginEnded>());
+
+        let (client, _) = fake_client(vec![(503, "")]);
+        let error = block_on(api(client).0.playlists()).expect_err("Spotify is down");
+        assert!(!error.is::<LoginEnded>(), "an outage must not log out");
+    }
+
+    #[test]
+    fn test_plays_on_a_computer_when_nothing_is_active() {
+        let (client, requests) = fake_client(vec![
+            (200, r#"{"access_token":"a","expires_in":3600}"#),
+            (
+                404,
+                r#"{"error":{"status":404,"message":"No device","reason":"NO_ACTIVE_DEVICE"}}"#,
+            ),
+            (
+                200,
+                r#"{"devices":[
+                    {"id":"phone","name":"Phone","type":"Smartphone","is_active":false,"is_restricted":false},
+                    {"id":"mac","name":"Mac","type":"Computer","is_active":false,"is_restricted":false}
+                ]}"#,
+            ),
+            (204, ""),
+        ]);
+        block_on(
+            api(client)
+                .0
+                .run(&RowAction::PlayAll("spotify:playlist:1".into())),
+        )
+        .expect("should play");
+        let requests = requests.lock().expect("requests");
+        assert!(requests[3].contains("/me/player/play?device_id=mac"));
+        assert!(requests[3].contains(r#"{"context_uri":"spotify:playlist:1"}"#));
+    }
+
+    #[test]
+    fn test_reads_lists_with_gaps_and_episodes() {
+        let page: Page<Playlist> = serde_json::from_str(
+            r#"{"items":[null,
+                {"name":"Focus","uri":"spotify:playlist:1","images":null,"items":{"total":84}},
+                {"name":"Shared","uri":"spotify:playlist:2","images":[{"url":"https://i/large"},{"url":"https://i/small"}]}
+            ]}"#,
+        )
+        .expect("playlists");
+        let rows = page
+            .into_items()
+            .map(Playlist::into_row)
+            .collect::<Vec<_>>();
+        assert_eq!(rows[0].detail, "84 songs");
+        assert_eq!(rows[1].detail, "Playlist");
+        assert_eq!(rows[1].cover_url.as_deref(), Some("https://i/small"));
+
+        let queue: Queue = serde_json::from_str(
+            r#"{"queue":[
+                {"name":"Song","uri":"spotify:track:1","artists":[{"name":"A"},{"name":"B"}],"album":{"images":[]}},
+                {"name":"Episode","uri":"spotify:episode:1","show":{"name":"Podcast"},"images":[{"url":"https://i/show"}]}
+            ]}"#,
+        )
+        .expect("queue");
+        let rows = song_rows(queue.queue.into_iter().flatten());
+        assert_eq!(rows[0].detail, "A, B");
+        assert_eq!(rows[1].detail, "Podcast");
+        assert!(
+            matches!(&rows[1].action, RowAction::PlaySongs { uris, first: 1 } if uris.len() == 2)
+        );
+    }
+}

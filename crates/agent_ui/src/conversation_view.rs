@@ -11212,6 +11212,59 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_background_commands_stay_visible_until_they_end(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.remove_global::<super::thread_view::transcript::ShowEveryEntry>();
+        });
+        let connection = StubAgentConnection::new();
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let thread =
+            active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
+        let turn = thread.update(cx, |thread, cx| thread.send_raw("Build it", cx));
+        cx.background_executor.spawn(turn).detach();
+        cx.run_until_parked();
+
+        let update: acp_v2::ToolCallUpdate = serde_json::from_value(json!({
+            "toolCallId": "build", "title": "cargo build", "kind": "execute",
+            "status": "completed",
+            "content": [{"type": "terminal", "terminalId": "build-terminal"}]
+        }))
+        .expect("tool call should deserialize");
+        thread
+            .update(cx, |thread, cx| thread.upsert_wire_tool_call(update, cx))
+            .expect("tool call should apply");
+        let session_id = thread.read_with(cx, |thread, _| thread.session_id().clone());
+        cx.update(|_, cx| {
+            connection.send_update(
+                session_id,
+                acp_v1::SessionUpdate::AgentMessageChunk(acp_v1::ContentChunk::new(
+                    "The build is running".into(),
+                )),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-group-1").is_some());
+        assert!(cx.debug_bounds("background-steps-1").is_some());
+
+        thread.update(cx, |thread, cx| {
+            thread.on_terminal_provider_event(
+                acp_thread::TerminalProviderEvent::Exit {
+                    terminal_id: acp_v1::TerminalId::new("build-terminal"),
+                    status: acp_v1::TerminalExitStatus::new().exit_code(0),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-group-1").is_some());
+        assert!(cx.debug_bounds("background-steps-1").is_none());
+    }
+
+    #[gpui::test]
     async fn test_failed_commands_fold_and_other_failed_tools_stay_visible(
         cx: &mut TestAppContext,
     ) {

@@ -2269,7 +2269,7 @@ impl Render for MessageEditor {
                     font_family: settings.ui_font.family.clone(),
                     font_fallbacks: settings.ui_font.fallbacks.clone(),
                     font_features: settings.ui_font.features.clone(),
-                    font_size: settings.agent_ui_font_size(cx).into(),
+                    font_size: settings.agent_message_font_size(cx).into(),
                     font_weight: settings.ui_font.weight,
                     line_height: relative(settings.buffer_line_height.value()),
                     ..Default::default()

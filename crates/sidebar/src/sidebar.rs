@@ -409,8 +409,7 @@ impl ThreadEntry {
     }
 
     fn has_second_line(&self) -> bool {
-        self.is_from_terminal
-            || self.detail().is_some()
+        self.detail().is_some()
             || self.diff_stats.lines_added > 0
             || self.diff_stats.lines_removed > 0
             || shows_worktree(&self.worktrees)
@@ -597,6 +596,8 @@ enum EntryShape {
         // `!is_collapsed && !has_threads`).
         is_collapsed: bool,
         is_hidden: bool,
+        // Sets the space above the header.
+        follows_chats: bool,
     },
     Thread {
         thread_id: ThreadId,
@@ -626,55 +627,12 @@ impl SidebarContents {
         self.date_headings.get(ix).copied().flatten()
     }
 
-    fn first_project_key(&self) -> Option<&ProjectGroupKey> {
-        match self.entries.first() {
-            Some(ListEntry::ProjectHeader { key, .. }) => Some(key),
-            _ => None,
-        }
-    }
-
     fn is_thread_notified(&self, thread_id: &agent_ui::ThreadId) -> bool {
         self.notified_threads.contains(thread_id)
     }
 
     fn is_terminal_notified(&self, terminal_id: TerminalId) -> bool {
         self.notified_terminals.contains(&terminal_id)
-    }
-}
-
-/// Moves the current project's section to the top. This runs after the sections are built,
-/// because a thread that matches two projects goes to the one that is built first.
-fn move_active_project_first(entries: &mut [ListEntry], project_header_indices: &mut [usize]) {
-    let Some(position) = project_header_indices.iter().position(|&ix| {
-        matches!(
-            entries.get(ix),
-            Some(ListEntry::ProjectHeader {
-                is_active: true,
-                ..
-            })
-        )
-    }) else {
-        return;
-    };
-    let Some(&section_start) = project_header_indices.get(position) else {
-        return;
-    };
-    let section_end = project_header_indices
-        .get(position + 1)
-        .copied()
-        .unwrap_or(entries.len());
-    let Some(entries_to_rotate) = entries.get_mut(..section_end) else {
-        return;
-    };
-    entries_to_rotate.rotate_right(section_end - section_start);
-
-    let header_indices = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| matches!(entry, ListEntry::ProjectHeader { .. }))
-        .map(|(ix, _)| ix);
-    for (header_index, ix) in project_header_indices.iter_mut().zip(header_indices) {
-        *header_index = ix;
     }
 }
 
@@ -2403,7 +2361,6 @@ impl Sidebar {
 
         self.live_thread_statuses = new_live_statuses;
 
-        move_active_project_first(&mut entries, &mut project_header_indices);
         let date_headings = date_headings(
             entries.iter().map(|entry| {
                 entry
@@ -2677,12 +2634,6 @@ impl Sidebar {
         let previous_shapes: Vec<EntryShape> =
             self.entry_shapes(multi_workspace.read(cx)).collect();
 
-        let previous_first_project = self.contents.first_project_key().cloned();
-        let selected_entry = self
-            .selection
-            .and_then(|ix| self.contents.entries.get(ix))
-            .map(ListEntry::id);
-
         self.rebuild_contents(cx);
         self.refresh_terminal_chats(cx);
         self.refresh_refilled_draft_times(cx);
@@ -2690,22 +2641,6 @@ impl Sidebar {
 
         // Preserve measurements for unchanged entries so sticky headers do not flicker.
         self.apply_list_state_diff(&previous_shapes, multi_workspace.read(cx));
-
-        // The current project moves to the top, so follow it there.
-        if previous_first_project.is_some()
-            && self.contents.first_project_key() != previous_first_project.as_ref()
-        {
-            self.selection = selected_entry.and_then(|selected| {
-                self.contents
-                    .entries
-                    .iter()
-                    .position(|entry| entry.id() == selected)
-            });
-            self.list_state.scroll_to(gpui::ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.),
-            });
-        }
 
         self.prefetch_worktree_default_branches(cx);
 
@@ -2748,6 +2683,12 @@ impl Sidebar {
         self.list_state.splice(old_changed, new_changed_count);
     }
 
+    fn follows_chats(&self, ix: usize) -> bool {
+        ix.checked_sub(1)
+            .and_then(|previous_ix| self.contents.entries.get(previous_ix))
+            .is_some_and(|previous| !matches!(previous, ListEntry::ProjectHeader { .. }))
+    }
+
     fn entry_shapes<'a>(
         &'a self,
         multi_workspace: &'a MultiWorkspace,
@@ -2769,6 +2710,7 @@ impl Sidebar {
                         has_threads: *has_threads,
                         is_collapsed,
                         is_hidden: self.hides_project_header(is_collapsed),
+                        follows_chats: self.follows_chats(ix),
                     }
                 }
                 ListEntry::Thread(thread) => EntryShape::Thread {
@@ -2943,6 +2885,7 @@ impl Sidebar {
 
         let is_group_header_after_first =
             ix > 0 && matches!(entry, ListEntry::ProjectHeader { .. });
+        let follows_chats = self.follows_chats(ix);
         let date_heading = self.contents.date_heading(ix);
         let guide_color = self.guide_color(ix, cx);
 
@@ -3002,7 +2945,13 @@ impl Sidebar {
         v_flex()
             .w_full()
             .px_1()
-            .when(is_group_header_after_first, |this| this.pt_2())
+            .when(is_group_header_after_first, |this| {
+                if follows_chats {
+                    this.pt_2()
+                } else {
+                    this.pt_0p5()
+                }
+            })
             .when(guide_color.is_some(), |this| this.pl(px(18.)))
             .child(
                 v_flex()
@@ -3150,7 +3099,7 @@ impl Sidebar {
                 .group(&group_name)
                 .when(!has_filter, |this| this.cursor_pointer())
                 .relative()
-                .h(Tab::content_height(cx))
+                .h(DynamicSpacing::Base24.px(cx))
                 .w_full()
                 .pl_2()
                 .pr_1p5()
@@ -7290,7 +7239,6 @@ impl Sidebar {
             .without_icon()
             .status(thread.status)
             .when_some(thread.detail(), |this, detail| this.detail(detail))
-            .when(is_from_terminal, |this| this.tag("Terminal"))
             .worktrees(worktrees)
             .timestamp(timestamp)
             .timestamp_beside_title()
@@ -8155,47 +8103,19 @@ impl Sidebar {
         Some(multi_workspace.project_group_key_for_workspace(multi_workspace.workspace(), cx))
     }
 
-    /// The start and end of each project's entries, in the window's project order. The list
-    /// itself always starts with the current project, so stepping through it in displayed
-    /// order would go back and forth between two projects.
-    fn sections_in_project_order(
-        &self,
-        cx: &App,
-    ) -> Vec<(ProjectGroupKey, std::ops::Range<usize>)> {
-        let Some(multi_workspace) = self.multi_workspace.upgrade() else {
-            return Vec::new();
-        };
-        let header_indices = &self.contents.project_header_indices;
-        multi_workspace
-            .read(cx)
-            .project_group_keys()
-            .into_iter()
-            .filter_map(|project_key| {
-                let position = header_indices.iter().position(|&ix| {
-                    matches!(
-                        self.contents.entries.get(ix),
-                        Some(ListEntry::ProjectHeader { key, .. }) if *key == project_key
-                    )
-                })?;
-                let start = *header_indices.get(position)?;
-                let end = header_indices
-                    .get(position + 1)
-                    .copied()
-                    .unwrap_or(self.contents.entries.len());
-                Some((project_key, start..end))
-            })
-            .collect()
-    }
-
     fn cycle_project_impl(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(multi_workspace) = self.multi_workspace.upgrade() else {
             return;
         };
 
         let project_keys = self
-            .sections_in_project_order(cx)
-            .into_iter()
-            .map(|(key, _)| key)
+            .contents
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::ProjectHeader { key, .. } => Some(key.clone()),
+                _ => None,
+            })
             .collect::<Vec<_>>();
         let project_count = project_keys.len();
         let active_key = self.active_project_group_key(cx);
@@ -8243,15 +8163,17 @@ impl Sidebar {
 
     fn cycle_thread_impl(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let thread_indices: Vec<usize> = self
-            .sections_in_project_order(cx)
-            .into_iter()
-            .flat_map(|(_, section)| section)
-            .filter(|&ix| match self.contents.entries.get(ix) {
+            .contents
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| match entry {
                 // Stepping past a terminal chat would load, and so store, it.
-                Some(ListEntry::Thread(thread)) => !thread.is_from_terminal,
-                Some(ListEntry::Terminal(_)) => true,
-                Some(ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. }) | None => false,
+                ListEntry::Thread(thread) => !thread.is_from_terminal,
+                ListEntry::Terminal(_) => true,
+                ListEntry::ProjectHeader { .. } | ListEntry::ShowMore { .. } => false,
             })
+            .map(|(ix, _)| ix)
             .collect();
 
         if thread_indices.is_empty() {
