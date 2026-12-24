@@ -472,58 +472,10 @@
     },
   },
   {
-    "context": "BufferSearchBar || ProjectSearchBar",
+    "context": "BufferSearchBar",
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-enter": "editor::Newline",
-    },
-  },
-  {
-    "context": "ProjectSearchBar",
-    "use_key_equivalents": true,
-    "bindings": {
-      "escape": "project_search::ToggleFocus",
-      "cmd-shift-j": "project_search::ToggleFilters",
-      "cmd-shift-enter": "project_search::ToggleAllSearchResults",
-      "cmd-shift-f": "search::FocusSearch",
-      "cmd-shift-h": "search::ToggleReplace",
-      "alt-cmd-g": "search::ToggleRegex",
-      "alt-cmd-x": "search::ToggleRegex",
-      "alt-cmd-f": "project_search::OpenTextFinder",
-    },
-  },
-  {
-    "context": "ProjectSearchBar > Editor",
-    "bindings": {
-      "up": "search::PreviousHistoryQuery",
-      "down": "search::NextHistoryQuery",
-    },
-  },
-  {
-    "context": "ProjectSearchBar && in_replace > Editor",
-    "use_key_equivalents": true,
-    "bindings": {
-      "enter": "search::ReplaceNext",
-      "cmd-enter": "search::ReplaceAll",
-    },
-  },
-  {
-    "context": "ProjectSearchBar && !in_replace > Editor",
-    "bindings": {
-      "ctrl-enter": "editor::Newline",
-    },
-  },
-  {
-    "context": "ProjectSearchView",
-    "use_key_equivalents": true,
-    "bindings": {
-      "escape": "project_search::ToggleFocus",
-      "cmd-shift-j": "project_search::ToggleFilters",
-      "cmd-shift-enter": "project_search::ToggleAllSearchResults",
-      "cmd-shift-h": "search::ToggleReplace",
-      "alt-cmd-g": "search::ToggleRegex",
-      "alt-cmd-x": "search::ToggleRegex",
-      "alt-cmd-f": "project_search::OpenTextFinder",
     },
   },
   {
@@ -544,7 +496,6 @@
       "cmd-k u": ["pane::CloseCleanItems", { "close_pinned": false }],
       "cmd-k w": ["pane::CloseAllItems", { "close_pinned": false }],
       "cmd-k cmd-w": "workspace::CloseAllItemsAndPanes",
-      "cmd-f": "project_search::ToggleFocus",
       "cmd-g": "search::SelectNextMatch",
       "cmd-shift-g": "search::SelectPreviousMatch",
       "cmd-shift-h": "search::ToggleReplace",
@@ -976,10 +927,34 @@
     },
   },
   {
-    "context": "ProjectSearchBar && !in_replace",
+    "context": "SearchPanel",
     "use_key_equivalents": true,
     "bindings": {
-      "cmd-enter": "project_search::SearchInNew",
+      "cmd-shift-j": "search_panel::ToggleFilters",
+      "cmd-shift-enter": "search_panel::ToggleAllFiles",
+      "alt-cmd-enter": "search::ReplaceAll",
+      "alt-cmd-c": "search::ToggleCaseSensitive",
+      "alt-cmd-w": "search::ToggleWholeWord",
+      "alt-cmd-g": "search::ToggleRegex",
+      "alt-cmd-x": "search::ToggleRegex",
+    },
+  },
+  {
+    "context": "SearchPanel > Editor",
+    "bindings": {
+      "up": "search::PreviousHistoryQuery",
+      "down": "search::NextHistoryQuery",
+    },
+  },
+  {
+    "context": "SearchPanel && results",
+    "use_key_equivalents": true,
+    "bindings": {
+      "left": "search_panel::CollapseSelected",
+      "right": "search_panel::ExpandSelected",
+      "backspace": "search_panel::HideSelected",
+      "delete": "search_panel::HideSelected",
+      "alt-enter": "search::ReplaceNext",
     },
   },
   {

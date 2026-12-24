@@ -1,33 +1,29 @@
 use bitflags::bitflags;
 pub use buffer_search::BufferSearchBar;
 pub use editor::HighlightKey;
-use editor::SearchSettings;
+use editor::{Editor, SearchSettings, SplittableEditor};
 use gpui::{Action, App, ClickEvent, Entity, FocusHandle, IntoElement, actions};
 use project::search::SearchQuery;
-pub use project_search::ProjectSearchView;
 use ui::{IconButtonShape, Tooltip, prelude::*};
 use util::paths::PathMatcher;
 use workspace::notifications::NotificationId;
-use workspace::{Toast, Workspace};
+use workspace::{ItemHandle, Toast, Workspace, searchable::SearchableItemHandle as _};
 pub use zed_actions::search::{
     FocusSearch, SelectNextMatch, SelectPreviousMatch, ToggleCaseSensitive, ToggleIncludeIgnored,
 };
 
-pub use search_status_button::SEARCH_ICON;
-
-use crate::project_search::ProjectSearchBar;
+pub const SEARCH_ICON: IconName = IconName::MagnifyingGlass;
 
 pub mod buffer_search;
-pub mod project_search;
 pub(crate) mod search_bar;
-pub mod search_status_button;
+pub mod search_panel;
 pub mod text_finder;
 
 pub fn init(cx: &mut App) {
     menu::init();
     buffer_search::init(cx);
-    project_search::init(cx);
     text_finder::init(cx);
+    search_panel::init(cx);
 }
 
 actions!(
@@ -79,17 +75,12 @@ pub enum SearchOption {
     Backwards,
 }
 
-const REPLACE_PLACEHOLDER: &str = "Replace in project…";
-const INCLUDE_PLACEHOLDER: &str = "Include: e.g. src/**/*.rs";
-const EXCLUDE_PLACEHOLDER: &str = "Exclude: e.g. vendor/*, *.lock";
-
 pub enum SearchSource<'a, 'b> {
     /// Dispatches the toggle action from the button's focus handle. Only use this when the
     /// action handlers are on that focus handle's dispatch path, as workspace-level handlers
     /// resolve the active pane before a click in another pane has activated it.
     Buffer,
     BufferSearchBar(&'a Context<'b, BufferSearchBar>),
-    Project(&'a Context<'b, ProjectSearchBar>),
 }
 
 impl SearchSource<'_, '_> {
@@ -97,7 +88,6 @@ impl SearchSource<'_, '_> {
         match self {
             SearchSource::Buffer => 0,
             SearchSource::BufferSearchBar(_) => 1,
-            SearchSource::Project(_) => 2,
         }
     }
 }
@@ -161,12 +151,6 @@ impl SearchOption {
                     let options = self.as_options();
                     button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         window.focus(&focus_handle, cx);
-                        this.toggle_search_option(options, window, cx);
-                    }))
-                }
-                SearchSource::Project(cx) => {
-                    let options = self.as_options();
-                    button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.toggle_search_option(options, window, cx);
                     }))
                 }
@@ -236,6 +220,74 @@ impl SearchOptions {
             )
         }
     }
+}
+
+pub(crate) enum QuerySeed {
+    /// Content of a search bar: already query syntax, with escaping already
+    /// applied if it was seeded in regex mode, so it must never be re-escaped.
+    /// It's carried over verbatim even if the source search's mode differs.
+    Query(String),
+    /// Raw text from a selection or the word under the cursor, so it gets
+    /// escaped when entering a regex query.
+    Text(String),
+}
+
+impl QuerySeed {
+    pub(crate) fn into_query(self, options: SearchOptions) -> String {
+        match self {
+            QuerySeed::Query(query) => query,
+            QuerySeed::Text(text) if options.contains(SearchOptions::REGEX) => regex::escape(&text),
+            QuerySeed::Text(text) => text,
+        }
+    }
+}
+
+/// What to search for when a search starts from the active item.
+pub(crate) fn query_seed(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<QuerySeed> {
+    workspace.active_item(cx).and_then(|item| {
+        if let Some(buffer_search_query) = buffer_search_query(workspace, item.as_ref(), cx) {
+            return Some(QuerySeed::Query(buffer_search_query));
+        }
+
+        let editor = item
+            .to_searchable_item_handle(cx)
+            .and_then(|item| item.to_any_view().downcast::<SplittableEditor>().ok())
+            .map(|split| split.read(cx).focused_editor().clone())
+            .or_else(|| item.act_as::<Editor>(cx))?;
+        let query = editor.query_suggestion(None, window, cx);
+        if query.is_empty() {
+            None
+        } else {
+            Some(QuerySeed::Text(query))
+        }
+    })
+}
+
+pub(crate) fn buffer_search_query(
+    workspace: &mut Workspace,
+    item: &dyn ItemHandle,
+    cx: &mut Context<Workspace>,
+) -> Option<String> {
+    let buffer_search_bar = workspace
+        .pane_for(item)
+        .and_then(|pane| {
+            pane.read(cx)
+                .toolbar()
+                .read(cx)
+                .item_of_type::<BufferSearchBar>()
+        })?
+        .read(cx);
+    if buffer_search_bar.query_editor_focused() {
+        let buffer_search_query = buffer_search_bar.query(cx);
+        if !buffer_search_query.is_empty() {
+            return Some(buffer_search_query);
+        }
+    }
+    None
 }
 
 pub(crate) fn show_no_more_matches(window: &mut Window, cx: &mut App) {

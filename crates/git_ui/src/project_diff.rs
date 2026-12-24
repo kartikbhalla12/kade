@@ -1218,6 +1218,14 @@ mod tests {
                 .active_item_as::<ProjectDiff>(cx)
                 .expect("uncommitted changes should open a ProjectDiff")
         });
+        let search_panel = workspace.update_in(cx, |workspace, window, cx| {
+            let handle = workspace.weak_handle();
+            let project = workspace.project().clone();
+            let panel =
+                cx.new(|cx| search::search_panel::SearchPanel::new(handle, project, window, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        });
 
         for (style, select_left, selection, expected_query) in [
             (DiffViewStyle::Split, true, "«old textˇ»\n", "old text"),
@@ -1256,11 +1264,8 @@ mod tests {
             editor_cx.set_selections_state(selection);
             editor_cx.cx.run_until_parked();
             editor_cx.dispatch_action(workspace::DeploySearch::default());
-            workspace.read_with(&editor_cx.cx, |workspace, cx| {
-                let search = workspace
-                    .active_item_as::<search::ProjectSearchView>(cx)
-                    .expect("DeploySearch should activate project search");
-                assert_eq!(search.read(cx).search_query_text(cx), expected_query);
+            search_panel.read_with(&editor_cx.cx, |panel, cx| {
+                assert_eq!(panel.query(cx), expected_query);
             });
         }
     }

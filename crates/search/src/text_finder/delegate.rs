@@ -1,39 +1,15 @@
-//! The text_finder is a minimal modal interface to the project_search. It is
-//! targeted towards search for exploration. It can also be used as a filter
-//! step to the project_search.
-//!
-//! Basic interaction:
-//!
-//! ```txt
-//! Open text finder --- Open file ---> File tab
-//!
-//!                     (text_finder action)
-//! Open text finder --- ToProjectSearch ---> Project search tab
-//!
-//! Can also have a little loop where the user uses the ProjectSearch filters etc
-//! to refine the search:
-//!
-//!                     (project search tab)
-//!                  (removes tab, opens modal)
-//! Project search tab --- ToTextFinder ---> Text finder modal
-//!                             ^                  |
-//!                             |             ToProjectSearch (adds tab,
-//!                             |                  |          closes modal)
-//!                             |                  V
-//!                             . --------  Project search tab
-//! ```
-use std::ops::ControlFlow;
+//! The text finder is a small pop-up for searching in the project.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{ops::Range, time::Duration};
 
-use collections::{HashMap, HashSet};
-use editor::{Editor, MultiBufferSnapshot, PathKey, multibuffer_context_lines};
+use collections::HashSet;
+use editor::{Editor, EditorSettings};
 use file_icons::FileIcons;
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClickEvent, DismissEvent, EntityId, HighlightStyle,
-    Modifiers, StyledText, Task, TextStyle, prelude::*,
+    AnyElement, App, AsyncApp, ClickEvent, DismissEvent, HighlightStyle, Modifiers, StyledText,
+    Task, TextStyle, prelude::*,
 };
 use gpui::{Entity, FocusHandle, WeakEntity};
 use language::{Buffer, Language, LanguageAwareStyling};
@@ -41,28 +17,26 @@ use picker::{Picker, PickerDelegate};
 use project::{Project, ProjectPath, Search};
 use project::{SearchResults, search::SearchQuery, search::SearchResult};
 use settings::Settings;
-use smol::future::yield_now;
 use text::Anchor;
 use theme_settings::ThemeSettings;
 use ui::{
     Disclosure, Divider, FluentBuilder, ListItem, ListItemSpacing, Toggleable, Tooltip, prelude::*,
     text_for_keystroke,
 };
-use util::ResultExt;
+use util::{ResultExt, paths::PathMatcher};
 use workspace::SplitDirection;
 use workspace::Workspace;
 use workspace::item::ItemSettings;
 use workspace::pane::Pane;
 
 use super::{Fold, SearchMatch, Unfold};
-use crate::project_search::{ActiveSettings, ProjectSearch};
-use crate::{ProjectSearchView, SearchOption, SearchOptions};
+use crate::{SearchOption, SearchOptions};
 
 pub struct Delegate {
-    pub(crate) project_search_view: Entity<ProjectSearchView>,
+    pub(crate) project: Entity<Project>,
+    pub(crate) workspace: WeakEntity<Workspace>,
     pub(crate) focus_handle: FocusHandle,
-    /// Flat list of every match, in result order. This is the canonical list
-    /// handed off to the project search; [`Self::entries`] is a grouped view
+    /// Flat list of every match, in result order. [`Self::entries`] is a grouped view
     /// derived from it for rendering.
     pub(crate) matches: Vec<SearchMatch>,
     /// Display rows derived from [`Self::matches`]: a non-selectable header per
@@ -72,15 +46,10 @@ pub struct Delegate {
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected_index: usize,
     pub(crate) cancel_flag: Arc<AtomicBool>,
-    pub(crate) text_finder_turning_into_project_search: Arc<AtomicBool>,
     pub(crate) last_selection_change_time: Option<std::time::Instant>,
     pub(crate) last_click: Option<(usize, std::time::Instant)>,
     pub(crate) search_options: SearchOptions,
-    /// Kept around for switching to project search
-    pub(crate) active_query: Option<SearchQuery>,
-    pub(crate) imported_from_project_search: bool,
-    /// When `is_ready` there is not a search in progress
-    pub(crate) in_progress_search: InProgressSearch,
+    pub(crate) has_query: bool,
     pub(crate) unique_files: HashSet<ProjectPath>,
     /// Largest line number across [`Self::matches`], used to size the line-number
     /// column so every row's number right-aligns to the widest one. Recomputed in
@@ -116,248 +85,27 @@ pub(crate) enum Entry {
     Separator,
 }
 
-async fn get_ongoing_search(
-    project_search_view: &Entity<ProjectSearchView>,
-    cx: &mut AsyncApp,
-) -> Option<SearchResults<SearchResult>> {
-    let ongoing_search = project_search_view.update(cx, |view, cx| {
-        view.entity.update(cx, |search, _| {
-            search.pending_search.take().inspect(|_| {
-                search
-                    .project_search_turning_into_text_finder
-                    .store(true, Ordering::Relaxed);
-            })
-        })
-    })?;
-
-    ongoing_search.await
-}
-
-fn multibuffer_ranges_to_search_matches<'a>(
-    match_ranges: &'a [Range<multi_buffer::Anchor>],
-    multi_buffer: &'a editor::MultiBuffer,
-    snapshot: MultiBufferSnapshot,
-    cx: &'a App,
-) -> impl Iterator<Item = SearchMatch> + 'a {
-    match_ranges.iter().cloned().filter_map(move |mb_range| {
-        let (buffer_snapshot, text_range) =
-            snapshot.anchor_range_to_buffer_anchor_range(mb_range)?;
-
-        let file = buffer_snapshot.file()?;
-        let path = ProjectPath {
-            worktree_id: file.worktree_id(cx),
-            path: Arc::clone(file.path()),
-        };
-        let buffer = multi_buffer.buffer(buffer_snapshot.remote_id())?;
-
-        let start_offset: usize = buffer_snapshot.summary_for_anchor(&text_range.start);
-        let end_offset: usize = buffer_snapshot.summary_for_anchor(&text_range.end);
-        let point = buffer_snapshot.offset_to_point(start_offset);
-
-        Some(SearchMatch {
-            path,
-            buffer,
-            anchor_range: text_range,
-            range: start_offset..end_offset,
-            match_start_byte_column: point.column,
-            line_number: point.row + 1,
-        })
-    })
-}
-
-/// Stream the matches already sitting in the project search's multibuffer into
-/// the picker, a chunk at a time. Inverse of [`matches_to_multibuffer`].
-async fn stream_plunder_to_picker(
-    project_search_view: Entity<ProjectSearchView>,
-    cancel_flag: Arc<AtomicBool>,
-    picker: gpui::WeakEntity<Picker<Delegate>>,
-    cx: &mut AsyncApp,
-) {
-    let chunk_size = 1000;
-    let mut n_read = 0;
-
-    loop {
-        if cancel_flag.load(Ordering::SeqCst) {
-            return; // user cancelled or changed the query
-        }
-
-        let res = picker.update(cx, |picker, cx| {
-            let new_matches: Vec<SearchMatch> = {
-                let ps = project_search_view.read(cx).entity.read(cx);
-                let len = ps.match_ranges.len();
-                if n_read >= len {
-                    return ControlFlow::Break(());
-                }
-                let end = (n_read + chunk_size).min(len);
-                let chunk = &ps.match_ranges[n_read..end];
-                let multi_buffer = ps.excerpts.read(cx);
-                let snapshot = multi_buffer.snapshot(cx);
-                let matches =
-                    multibuffer_ranges_to_search_matches(chunk, multi_buffer, snapshot, cx)
-                        .collect();
-                n_read = end;
-                matches
-            };
-
-            let delegate = &mut picker.delegate;
-            delegate
-                .unique_files
-                .extend(new_matches.iter().map(|m| m.path.clone()));
-            delegate.matches.extend(new_matches);
-            delegate.rebuild_entries();
-            cx.notify();
-            ControlFlow::Continue(())
-        });
-
-        match res {
-            Ok(ControlFlow::Continue(())) => {}
-            Ok(ControlFlow::Break(())) | Err(_) => break,
-        }
-
-        // Critical or the search transformation will hold the background thread for too long
-        yield_now().await;
-    }
-}
-
-pub(crate) enum InProgressSearch {
-    Connected(Task<Option<SearchResults<SearchResult>>>),
-    Disconnected(SearchResults<SearchResult>),
-    None,
-}
-
-impl InProgressSearch {
-    /// If this is in disconnected state set it to None and return the search results
-    fn take_disconnected(&mut self) -> Option<SearchResults<SearchResult>> {
-        if matches!(self, InProgressSearch::Disconnected(_)) {
-            let mut placeholder = InProgressSearch::None;
-            std::mem::swap(self, &mut placeholder);
-            match placeholder {
-                InProgressSearch::Disconnected(results_stream) => return Some(results_stream),
-                _ => unreachable!("guarded with matches! above"),
-            }
-        } else {
-            None
-        }
-    }
-
-    /// If a search is currently streaming into the picker, take its task so it
-    /// can be awaited to recover the underlying result stream.
-    pub(crate) fn take_connected(&mut self) -> Option<Task<Option<SearchResults<SearchResult>>>> {
-        if matches!(self, InProgressSearch::Connected(_)) {
-            match std::mem::replace(self, InProgressSearch::None) {
-                InProgressSearch::Connected(task) => Some(task),
-                _ => unreachable!("guarded with matches! above"),
-            }
-        } else {
-            None
-        }
-    }
-}
-
 impl Delegate {
-    pub fn hook_up_any_ongoing_search(
-        &mut self,
-        picker: gpui::WeakEntity<Picker<Delegate>>,
-        cx: &App,
-    ) {
-        let cancel_flag = Arc::clone(&self.cancel_flag);
-        let text_finder_turning_into_project_search =
-            Arc::clone(&self.text_finder_turning_into_project_search);
-        let project_search_view = self.project_search_view.clone();
-        let ongoing = self.in_progress_search.take_disconnected();
-
-        self.in_progress_search = InProgressSearch::Connected(cx.spawn(async move |cx| {
-            stream_plunder_to_picker(project_search_view, cancel_flag.clone(), picker.clone(), cx)
-                .await;
-
-            if let Some(results_stream) = ongoing {
-                return stream_results_to_picker(
-                    cancel_flag,
-                    text_finder_turning_into_project_search,
-                    picker,
-                    results_stream,
-                    ImportedMatches::Yes,
-                    cx,
-                )
-                .await;
-            }
-            None
-        }));
-    }
-
-    pub fn new_from_project_search(
-        project_search: Entity<ProjectSearchView>,
-        cx: &mut AsyncApp,
-    ) -> Task<Delegate> {
-        cx.spawn(async move |cx| {
-            let ongoing = get_ongoing_search(&project_search, cx).await;
-
-            let in_progress_search = if let Some(results_stream) = ongoing {
-                InProgressSearch::Disconnected(results_stream)
-            } else {
-                InProgressSearch::None
-            };
-
-            let (search_options, active_query, has_existing_matches) =
-                cx.read_entity(&project_search, |ps, cx| {
-                    let entity = ps.entity.read(cx);
-                    (
-                        ps.search_options,
-                        entity.active_query.clone(),
-                        !entity.match_ranges.is_empty(),
-                    )
-                });
-
-            let imported_from_project_search =
-                has_existing_matches || !matches!(in_progress_search, InProgressSearch::None);
-
-            let this = cx.update(move |cx| Self {
-                project_search_view: project_search,
-                focus_handle: cx.focus_handle(),
-                matches: Vec::new(),
-                entries: Vec::new(),
-                selected_index: 0,
-                cancel_flag: Arc::new(AtomicBool::new(false)),
-                text_finder_turning_into_project_search: Arc::new(AtomicBool::new(false)),
-                last_selection_change_time: None,
-                last_click: None,
-                search_options,
-                active_query,
-                imported_from_project_search,
-                in_progress_search,
-                unique_files: HashSet::default(),
-                max_line_number: 0,
-                selected_matches: Vec::new(),
-                collapsed_paths: HashSet::default(),
-                query_editor: None,
-                regex_language: None,
-            });
-
-            this
-        })
-    }
-
-    pub fn new(
-        workspace: &mut Workspace,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) -> Task<Self> {
-        let project = workspace.project().clone();
-        let weak_workspace = workspace.weak_handle();
-        let settings = cx
-            .global::<ActiveSettings>()
-            .0
-            .get(&project.downgrade())
-            .cloned();
-
-        let search = cx.new(|cx| ProjectSearch::new(project, weak_workspace.clone(), cx));
-        let project_search =
-            cx.new(|cx| ProjectSearchView::new(weak_workspace, search, window, cx, settings));
-        cx.spawn(async move |_, cx| Self::new_from_project_search(project_search, cx).await)
-    }
-
-    pub(crate) fn project<'a>(&self, cx: &'a App) -> &'a Entity<Project> {
-        &self.project_search_view.read(cx).entity.read(cx).project
+    pub fn new(workspace: &Workspace, cx: &mut Context<Workspace>) -> Self {
+        Self {
+            project: workspace.project().clone(),
+            workspace: workspace.weak_handle(),
+            focus_handle: cx.focus_handle(),
+            matches: Vec::new(),
+            entries: Vec::new(),
+            selected_index: 0,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            last_selection_change_time: None,
+            last_click: None,
+            search_options: SearchOptions::from_settings(&EditorSettings::get_global(cx).search),
+            has_query: false,
+            unique_files: HashSet::default(),
+            max_line_number: 0,
+            selected_matches: Vec::new(),
+            collapsed_paths: HashSet::default(),
+            query_editor: None,
+            regex_language: None,
+        }
     }
 
     /// Rebuilds the grouped [`Self::entries`] display list from the flat
@@ -509,7 +257,7 @@ impl Delegate {
         let path = search_match.path.clone();
         let row = search_match.line_number.saturating_sub(1);
         let column = search_match.match_start_byte_column;
-        let Some(workspace) = self.project_search_view.read(cx).workspace.upgrade() else {
+        let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
         let open_task = workspace.update(cx, |workspace, cx| {
@@ -544,7 +292,7 @@ impl Delegate {
         cx: &mut Context<Picker<Self>>,
     ) {
         if !self.selected_matches.is_empty() {
-            let Some(workspace) = self.project_search_view.read(cx).workspace.upgrade() else {
+            let Some(workspace) = self.workspace.upgrade() else {
                 return;
             };
             let selected = std::mem::take(&mut self.selected_matches);
@@ -571,7 +319,7 @@ impl Delegate {
         let path = selected_match.path.clone();
         let line_number = selected_match.line_number;
         let column = selected_match.match_start_byte_column;
-        let Some(workspace) = self.project_search_view.read(cx).workspace.upgrade() else {
+        let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
         let open_task = workspace.update(cx, |workspace, cx| {
@@ -636,91 +384,6 @@ pub(crate) fn toggle_search_option(
     picker.refresh(window, cx);
 }
 
-pub(crate) enum PopulateProjectSearch {
-    Completed,
-    SupersededByNewSearch,
-}
-
-/// Convert the picker's list of matches into multibuffer. Inverse of
-/// [`plunder_multibuffer`].
-pub(crate) async fn matches_to_multibuffer(
-    project_search_view: &Entity<ProjectSearchView>,
-    matches: &[SearchMatch],
-    cx: &mut AsyncApp,
-) -> PopulateProjectSearch {
-    let mut buffer_order_in_text_finder: Vec<EntityId> = Vec::new();
-    let mut by_buffer: HashMap<_, (_, Vec<_>)> = HashMap::default();
-
-    for m in matches {
-        let buffer = Entity::clone(&m.buffer);
-        by_buffer
-            .entry(buffer.entity_id())
-            .and_modify(|(_, ranges)| ranges.push(m.anchor_range.clone()))
-            .or_insert_with(|| {
-                buffer_order_in_text_finder.push(buffer.entity_id());
-                (buffer, vec![m.anchor_range.clone()])
-            });
-    }
-
-    let excerpts =
-        project_search_view.read_with(cx, |view, cx| view.entity.read(cx).excerpts.clone());
-    excerpts.update(cx, |excerpts, cx| excerpts.clear(cx));
-
-    // Every await point is a place where the user could type a search
-    // query in which case we gotta abort. Store the search id so we
-    // can check if that happened.
-    let search_id = project_search_view.update(cx, |view, cx| {
-        view.entity.update(cx, |search, _| {
-            search.match_ranges.clear();
-            search.search_id
-        })
-    });
-
-    let context_lines = cx.update(|cx| multibuffer_context_lines(cx));
-
-    let still_current = |cx: &mut AsyncApp| {
-        project_search_view.update(cx, |view, cx| view.entity.read(cx).search_id == search_id)
-    };
-
-    let mut excerpts_added = 0;
-    for buffer_id in buffer_order_in_text_finder {
-        if !still_current(cx) {
-            return PopulateProjectSearch::SupersededByNewSearch;
-        }
-        let (buffer, ranges) = by_buffer.remove(&buffer_id).expect("just put them in");
-        excerpts_added += ranges.len();
-        let new_ranges = excerpts
-            .update(cx, |excerpts, cx| {
-                excerpts.set_anchored_excerpts_for_path(
-                    PathKey::for_buffer(&buffer, cx),
-                    buffer,
-                    ranges,
-                    context_lines,
-                    cx,
-                )
-            })
-            .await;
-
-        if !still_current(cx) {
-            return PopulateProjectSearch::SupersededByNewSearch;
-        }
-        project_search_view.update(cx, |view, cx| {
-            view.entity.update(cx, |search, cx| {
-                search.match_ranges.extend(new_ranges);
-                cx.notify();
-            })
-        });
-
-        // Adding items to the multibuffer can take time. Be sure to not hold
-        // the foreground hostage.
-        if excerpts_added > 100 {
-            yield_now().await;
-            excerpts_added = 0;
-        }
-    }
-    PopulateProjectSearch::Completed
-}
-
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
 const CLICK_THRESHOLD: Duration = Duration::from_millis(50);
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(300);
@@ -781,8 +444,8 @@ impl PickerDelegate for Delegate {
                 .children(filter_buttons)
                 .child(Divider::vertical().ml_px().mr_0p5())
                 .children(picker::parts::project_scan_indicator(
-                    self.active_query.is_some(),
-                    self.project(cx),
+                    self.has_query,
+                    &self.project,
                     cx,
                 ))
                 .into_any_element(),
@@ -819,7 +482,6 @@ impl PickerDelegate for Delegate {
                 },
                 menu::Confirm.boxed_clone(),
             ),
-            picker::PickerAction::button("Open as Tab", super::ToProjectSearch.boxed_clone()),
         ]
     }
 
@@ -864,70 +526,28 @@ impl PickerDelegate for Delegate {
         self.cancel_flag = Arc::new(AtomicBool::new(false));
 
         let cancel_flag = Arc::clone(&self.cancel_flag);
-        let text_finder_turning_into_project_search =
-            Arc::clone(&self.text_finder_turning_into_project_search);
-
-        // The picker runs `update_matches("")` once on open. When the text
-        // finder was opened from an existing project search, the query editor is
-        // empty but we have already plundered that search's matches. Preserve
-        // them on that first call, otherwise the modal would show up empty.
-        let imported_from_project_search = std::mem::take(&mut self.imported_from_project_search);
 
         let Some(search_query) = self.build_search_query(&query, cx) else {
-            if query.is_empty() && imported_from_project_search {
-                return Task::ready(());
-            }
-
             self.clear_results();
-            self.active_query = None;
+            self.has_query = false;
             self.prepend_selected_matches();
             self.rebuild_entries();
             cx.notify();
             return Task::ready(());
         };
 
-        // Remember the exact query we are running so that a later switch to the
-        // project search hands over a query consistent with the results.
-        self.active_query = Some(search_query.clone());
-
-        let search_results = self.project_search_view.update(cx, |ps, cx| {
-            ps.entity.update(cx, |pr, cx| {
-                pr.project.update(cx, |p, cx| p.search(search_query, cx))
-            })
-        });
-
-        let (signal_done, match_updating_done) = futures::channel::oneshot::channel();
-        self.in_progress_search =
-            InProgressSearch::Connected(cx.spawn_in(window, async move |picker, cx| {
-                cx.background_executor().timer(SEARCH_DEBOUNCE).await;
-
-                if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    return None;
-                }
-
-                let res = stream_results_to_picker(
-                    cancel_flag,
-                    text_finder_turning_into_project_search,
-                    picker,
-                    search_results,
-                    ImportedMatches::No,
-                    cx,
-                )
-                .await;
-
-                // We must own the search task so we can take out the search
-                // result stream in case we are transforming into project
-                // search. The picker relies on the task returned
-                // `PickerDelegate::update_matches` to detect when we are done
-                // updating. So we have a placeholder task that completes when
-                // this signal is send.
-                let _ = signal_done.send(());
-                res
-            }));
+        self.has_query = true;
+        let search_results = self
+            .project
+            .update(cx, |project, cx| project.search(search_query, cx));
 
         cx.notify();
-        cx.spawn(async move |_, _| {
-            let _ = match_updating_done.await;
+        cx.spawn_in(window, async move |picker, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            if cancel_flag.load(Ordering::SeqCst) {
+                return;
+            }
+            stream_results_to_picker(cancel_flag, picker, search_results, cx).await;
         })
     }
 
@@ -1079,7 +699,7 @@ impl Delegate {
                     .into_any_element(),
             ),
             Entry::Header(path) => {
-                let path_style = self.project(cx).read(cx).path_style(cx);
+                let path_style = self.project.read(cx).path_style(cx);
                 let file_name = path
                     .path
                     .file_name()
@@ -1224,19 +844,12 @@ impl Delegate {
     }
 }
 
-enum ImportedMatches {
-    No,
-    Yes,
-}
-
 async fn stream_results_to_picker(
     cancel_flag: Arc<AtomicBool>,
-    text_finder_turning_into_project_search: Arc<AtomicBool>,
     picker: gpui::WeakEntity<Picker<Delegate>>,
     search_results: SearchResults<SearchResult>,
-    imported_matches: ImportedMatches,
     cx: &mut AsyncApp,
-) -> Option<SearchResults<SearchResult>> {
+) {
     let mut results_stream = std::pin::pin!(
         search_results
             .rx
@@ -1249,7 +862,7 @@ async fn stream_results_to_picker(
     let cap = Search::MAX_SEARCH_RESULT_RANGES;
     let mut total_matches = 0;
 
-    let mut clear_existing = matches!(imported_matches, ImportedMatches::No);
+    let mut clear_existing = true;
     while let Some(results) = results_stream.next().await {
         if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
             break;
@@ -1305,13 +918,6 @@ async fn stream_results_to_picker(
             break;
         }
 
-        // Note the difference with the cancel flag. We need the results to be
-        // processed before taking out the search result stream. The cancel flag
-        // just needs to stop the search.
-        if text_finder_turning_into_project_search.load(Ordering::Relaxed) {
-            return Some(search_results);
-        }
-
         smol::future::yield_now().await;
     }
 
@@ -1327,8 +933,6 @@ async fn stream_results_to_picker(
             })
             .log_err();
     }
-
-    None
 }
 
 /// Byte range around the match to render: a bounded slice of the matched line so rendering never scales with line length.
@@ -1357,6 +961,15 @@ fn matched_line_window(
 /// Renders the matched source line with syntax highlighting, overlaying the
 /// search match with a highlighted background and bold weight.
 fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
+    render_matched_line_with_replacement(search_match, None, cx)
+}
+
+/// Like [`render_matched_line`]. With a replacement, the match is crossed out and followed by it.
+pub(crate) fn render_matched_line_with_replacement(
+    search_match: &SearchMatch,
+    replacement: Option<&str>,
+    cx: &App,
+) -> StyledText {
     let settings = ThemeSettings::get_global(cx);
     let text_style = TextStyle {
         color: cx.theme().colors().text,
@@ -1432,14 +1045,59 @@ fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
         .range
         .end
         .clamp(visible_start_abs, visible_end_abs);
-    let match_highlight = (
-        match_start - visible_start_abs..match_end - visible_start_abs,
-        search_match_style,
-    );
+    let match_range = match_start - visible_start_abs..match_end - visible_start_abs;
 
-    let highlights = gpui::combine_highlights(syntax_highlights, [match_highlight]);
+    let Some(replacement) = replacement else {
+        let highlights =
+            gpui::combine_highlights(syntax_highlights, [(match_range, search_match_style)]);
+        return StyledText::new(line_text.to_string())
+            .with_default_highlights(&text_style, highlights);
+    };
 
-    StyledText::new(line_text.to_string()).with_default_highlights(&text_style, highlights)
+    let mut replacement = replacement.replace('\n', "⏎");
+    replacement.truncate(replacement.floor_char_boundary(MAX_MATCH_CONTEXT_BYTES));
+    let insert_at = match_range.end;
+    let inserted = insert_at..insert_at + replacement.len();
+    let mut shifted_highlights = Vec::with_capacity(syntax_highlights.len() + 1);
+    for (range, style) in syntax_highlights {
+        if range.start < insert_at {
+            shifted_highlights.push((range.start..range.end.min(insert_at), style));
+        }
+        if range.end > insert_at {
+            let start = range.start.max(insert_at) + replacement.len();
+            shifted_highlights.push((start..range.end + replacement.len(), style));
+        }
+    }
+    let status = cx.theme().status();
+    let mut changes = Vec::new();
+    if !match_range.is_empty() {
+        changes.push((
+            match_range,
+            HighlightStyle {
+                color: Some(status.deleted),
+                background_color: Some(status.deleted_background.opacity(0.25)),
+                strikethrough: Some(gpui::StrikethroughStyle {
+                    thickness: gpui::px(1.),
+                    color: Some(status.deleted),
+                }),
+                ..Default::default()
+            },
+        ));
+    }
+    if !replacement.is_empty() {
+        changes.push((
+            inserted,
+            HighlightStyle {
+                color: Some(status.created),
+                background_color: Some(status.created_background.opacity(0.25)),
+                ..Default::default()
+            },
+        ));
+    }
+    let mut text = line_text.to_string();
+    text.insert_str(insert_at, &replacement);
+    let highlights = gpui::combine_highlights(shifted_highlights, changes);
+    StyledText::new(text).with_default_highlights(&text_style, highlights)
 }
 
 impl Delegate {
@@ -1452,23 +1110,18 @@ impl Delegate {
             return None;
         }
 
-        // Reuse the include/exclude filters configured on the shared project
-        // search view so the text finder respects them too.
-        let (files_to_include, files_to_exclude) =
-            self.project_search_view.read(cx).file_path_filters(cx);
-
         // If the project contains multiple visible worktrees, we match the
         // include/exclude patterns against full paths to allow them to be
         // disambiguated. For single worktree projects we use worktree relative
         // paths for convenience.
-        let match_full_paths = self.project(cx).read(cx).visible_worktrees(cx).count() > 1;
+        let match_full_paths = self.project.read(cx).visible_worktrees(cx).count() > 1;
         let open_buffers = None;
 
         self.search_options
             .build_query(
                 query,
-                files_to_include,
-                files_to_exclude,
+                PathMatcher::default(),
+                PathMatcher::default(),
                 match_full_paths,
                 open_buffers,
             )
@@ -1522,7 +1175,6 @@ mod tests {
     use serde_json::json;
     use settings::SettingsStore;
     use util::path;
-    use util::paths::PathMatcher;
     use workspace::MultiWorkspace;
 
     fn init_test(cx: &mut TestAppContext) {
@@ -1556,11 +1208,7 @@ mod tests {
             .unwrap();
 
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let delegate = workspace
-            .update_in(cx, |workspace, window, cx| {
-                Delegate::new(workspace, window, cx)
-            })
-            .await;
+        let delegate = workspace.update(cx, |workspace, cx| Delegate::new(workspace, cx));
         let picker = cx.new_window_entity(|window, cx| Picker::list(delegate, window, cx));
 
         picker.update_in(cx, |picker, window, cx| {
@@ -1652,11 +1300,7 @@ mod tests {
             .unwrap();
 
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let delegate = workspace
-            .update_in(cx, |workspace, window, cx| {
-                Delegate::new(workspace, window, cx)
-            })
-            .await;
+        let delegate = workspace.update(cx, |workspace, cx| Delegate::new(workspace, cx));
         let picker = cx.new_window_entity(|window, cx| Picker::list(delegate, window, cx));
 
         picker.update_in(cx, |picker, window, cx| {

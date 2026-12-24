@@ -109,8 +109,10 @@ Build one slice at a time and let the user try it before starting the next.
 
 ## Later steps
 
-- **Global search:** the user finds project search a very bad experience. Ask what is wrong with it
-  first, then plan it.
+- **Global search:** built, waiting for the user to try it: a Search panel on the left (`crates/search/src/search_panel.rs`)
+  that lists files first and replaces in them. Zed's search tab is removed (`project_search.rs`), with
+  the outline panel's list of its results. When Zed changes that file, a merge says it was deleted
+  here: keep it deleted.
 - **Inline assist:** select code, type an instruction, get the edit in place. Upstream removed this
   feature before the fork, so it is a new feature on the Claude connection.
 - **Agent window, what is left:** delete the `agent` crate and its leftovers here (search for `shortcut:`

@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::atomic::Ordering};
+use std::ops::Range;
 
 use db::{
     query,
@@ -8,7 +8,7 @@ use db::{
 use editor::Editor;
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    Subscription, Task, TaskExt as _, WeakEntity, actions,
+    Subscription, TaskExt as _, actions,
 };
 use language::Buffer;
 use picker::Picker;
@@ -21,15 +21,13 @@ use workspace::{DismissDecision, ItemHandle, ModalView, Workspace, WorkspaceDb, 
 
 mod delegate;
 mod render;
-use delegate::{Delegate, matches_to_multibuffer};
+use delegate::Delegate;
+pub(crate) use delegate::render_matched_line_with_replacement;
 use util::ResultExt as _;
 
-use crate::{
-    ProjectSearchView, SearchOptions, project_search::QuerySeed,
-    text_finder::delegate::PopulateProjectSearch,
-};
+use crate::{QuerySeed, SearchOptions, buffer_search_query};
 
-actions!(text_finder, [ToProjectSearch, Fold, Unfold, ToggleFoldAll]);
+actions!(text_finder, [Fold, Unfold, ToggleFoldAll]);
 
 pub struct TextFinder {
     picker: Entity<Picker<Delegate>>,
@@ -132,7 +130,7 @@ impl TextFinder {
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
             let Some(text_picker) = workspace.active_modal::<Self>(cx) else {
                 let seed_query = Self::seed_query(workspace, window, cx);
-                Self::open(seed_query, window, cx).detach();
+                Self::open(workspace, seed_query, window, cx);
                 return;
             };
 
@@ -142,85 +140,6 @@ impl TextFinder {
                 });
             })
         });
-    }
-
-    pub fn open_from_project_search<T: 'static>(
-        project_search_view: Entity<ProjectSearchView>,
-        window: &mut Window,
-        cx: &mut Context<T>,
-    ) -> Task<()> {
-        let project_search_item_id = project_search_view.entity_id();
-        cx.spawn_in(window, async move |_, cx| {
-            let workspace =
-                project_search_view.read_with(cx, |view, _| WeakEntity::clone(&view.workspace));
-            let delegate = Delegate::new_from_project_search(project_search_view, cx).await;
-            workspace
-                .update_in(cx, |workspace, window, cx| {
-                    remove_project_search_tab(project_search_item_id, workspace, window, cx);
-                    let workspace_id = workspace.database_id();
-                    workspace.toggle_modal(window, cx, |window, cx| {
-                        Self::new(delegate, None, workspace_id, window, cx)
-                    });
-                })
-                .ok();
-        })
-    }
-
-    /// Transition this text finder into a project search tab, carrying over the
-    /// current results (and any in-progress search stream) instead of re-running
-    /// the search. Inverse of [`Self::open_from_project_search`].
-    fn to_project_search(
-        &mut self,
-        _: &ToProjectSearch,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let picker = Entity::clone(&self.picker);
-        let workspace = self.weak_workspace(cx);
-
-        let connected_task = self.take_search_task(cx);
-        let project_search_view = self.project_search_view(cx);
-        let query = picker.read(cx).delegate.active_query.clone();
-        let search_options = picker.read(cx).delegate.search_options;
-
-        cx.spawn_in(window, async move |this, cx| {
-            let search_stream = connected_task.unwrap_or(gpui::Task::ready(None)).await;
-            let matches =
-                picker.update(cx, |picker, _| std::mem::take(&mut picker.delegate.matches));
-
-            project_search_view
-                .update_in(cx, |view, window, cx| {
-                    view.adopt_text_finder_state(search_options, query, window, cx);
-                })
-                .log_err();
-
-            this.update(cx, |_, cx| cx.emit(DismissEvent)).log_err();
-            workspace
-                .update_in(cx, |workspace, window, cx| {
-                    workspace.add_item_to_active_pane(
-                        Box::new(project_search_view.clone()),
-                        None,
-                        true, // focus item
-                        window,
-                        cx,
-                    );
-                })
-                .log_err();
-
-            if let PopulateProjectSearch::SupersededByNewSearch =
-                matches_to_multibuffer(&project_search_view, &matches, cx).await
-            {
-                return;
-            }
-
-            if let Some(stream) = search_stream {
-                project_search_view.update(cx, |view, cx| {
-                    view.entity
-                        .update(cx, |search, cx| search.hook_up_ongoing_search(stream, cx));
-                });
-            }
-        })
-        .detach();
     }
 
     fn split_left(
@@ -288,32 +207,6 @@ impl TextFinder {
         });
     }
 
-    fn weak_workspace(&self, cx: &App) -> WeakEntity<Workspace> {
-        let workspace = WeakEntity::clone(
-            &self
-                .picker
-                .read(cx)
-                .delegate
-                .project_search_view
-                .read(cx)
-                .workspace,
-        );
-        workspace
-    }
-
-    fn take_search_task(
-        &self,
-        cx: &mut App,
-    ) -> Option<Task<Option<project::SearchResults<project::search::SearchResult>>>> {
-        self.picker
-            .read(cx)
-            .delegate
-            .text_finder_turning_into_project_search
-            .store(true, Ordering::Relaxed);
-        self.picker
-            .update(cx, |p, _| p.delegate.in_progress_search.take_connected())
-    }
-
     /// Guess the query the user probably wants for pre-populating the search input.
     fn seed_query(
         workspace: &mut Workspace,
@@ -368,14 +261,7 @@ impl TextFinder {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Option<QuerySeed> {
-        if let Some(project_search) = item.downcast::<ProjectSearchView>() {
-            let query = project_search.read(cx).search_query_text(cx);
-            if !query.is_empty() {
-                return Some(QuerySeed::Query(query));
-            }
-        }
-
-        if let Some(query) = crate::project_search::buffer_search_query(workspace, item, cx) {
+        if let Some(query) = buffer_search_query(workspace, item, cx) {
             return Some(QuerySeed::Query(query));
         }
 
@@ -390,28 +276,17 @@ impl TextFinder {
         None
     }
 
-    pub(crate) fn open(
+    fn open(
+        workspace: &mut Workspace,
         seed_query: Option<SearchSeed>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
-    ) -> Task<()> {
-        cx.spawn_in(window, async move |workspace, cx| {
-            let Ok(delegate_task) = workspace.update_in(cx, |workspace, window, cx| {
-                Delegate::new(workspace, window, cx)
-            }) else {
-                return;
-            };
-
-            let delegate = delegate_task.await;
-            workspace
-                .update_in(cx, |workspace, window, cx| {
-                    let workspace_id = workspace.database_id();
-                    workspace.toggle_modal(window, cx, |window, cx| {
-                        Self::new(delegate, seed_query, workspace_id, window, cx)
-                    });
-                })
-                .ok();
-        })
+    ) {
+        let delegate = Delegate::new(workspace, cx);
+        let workspace_id = workspace.database_id();
+        workspace.toggle_modal(window, cx, |window, cx| {
+            Self::new(delegate, seed_query, workspace_id, window, cx)
+        });
     }
 
     fn new(
@@ -421,7 +296,7 @@ impl TextFinder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let project = delegate.project(cx).clone();
+        let project = delegate.project.clone();
         let languages = project.read(cx).languages().clone();
         let preview = picker_preview::editor_preview(project, window, cx);
         let query_editor = cx.new(|cx| Editor::single_line(window, cx));
@@ -435,12 +310,10 @@ impl TextFinder {
                 cx,
             )
         });
-        let picker_weak = picker.downgrade();
         let picker_focus_handle = picker.focus_handle(cx);
         picker.update(cx, |picker, cx| {
             picker.delegate.focus_handle = picker_focus_handle.clone();
             picker.delegate.query_editor = Some(query_editor);
-            picker.delegate.hook_up_any_ongoing_search(picker_weak, cx);
             if let Some(seed_query) = seed_query {
                 // Restore filters before seeding the query so the initial search runs with them.
                 if let Some(options) = seed_query.options {
@@ -479,23 +352,6 @@ impl TextFinder {
             workspace_id,
             _subscription: subscription,
         }
-    }
-
-    fn project_search_view(&self, cx: &mut App) -> Entity<ProjectSearchView> {
-        Entity::clone(&self.picker.read(cx).delegate.project_search_view)
-    }
-}
-
-fn remove_project_search_tab(
-    project_search_item_id: gpui::EntityId,
-    workspace: &mut Workspace,
-    window: &mut Window,
-    cx: &mut Context<'_, Workspace>,
-) {
-    if let Some(pane) = workspace.pane_for_item_id(project_search_item_id) {
-        pane.update(cx, |pane, cx| {
-            pane.remove_item(project_search_item_id, false, false, window, cx);
-        });
     }
 }
 
@@ -582,11 +438,9 @@ mod tests {
             query: QuerySeed::Query("ONE".to_string()),
             options: None,
         };
-        workspace
-            .update_in(cx, |_, window, cx| {
-                TextFinder::open(Some(seed_query), window, cx)
-            })
-            .await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            TextFinder::open(workspace, Some(seed_query), window, cx)
+        });
 
         workspace.update(cx, |workspace, cx| {
             assert!(workspace.active_modal::<TextFinder>(cx).is_some());
@@ -628,11 +482,9 @@ mod tests {
             query: QuerySeed::Query(initial_query.to_string()),
             options: None,
         };
-        workspace
-            .update_in(cx, |_, window, cx| {
-                TextFinder::open(Some(seed_query), window, cx)
-            })
-            .await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            TextFinder::open(workspace, Some(seed_query), window, cx)
+        });
         workspace.update_in(cx, |workspace, window, cx| {
             assert!(workspace.hide_modal(window, cx));
         });
@@ -645,9 +497,9 @@ mod tests {
             seed_query.as_ref().map(|seed| &seed.query),
             Some(QuerySeed::Query(query)) if query == initial_query
         ));
-        workspace
-            .update_in(cx, |_, window, cx| TextFinder::open(seed_query, window, cx))
-            .await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            TextFinder::open(workspace, seed_query, window, cx)
+        });
 
         let picker = workspace.update(cx, |workspace, cx| {
             workspace
@@ -706,11 +558,9 @@ mod tests {
             seed_query.options = Some(SearchOptions::REGEX);
             seed_query
         });
-        workspace
-            .update_in(cx, |_, window, cx| {
-                TextFinder::open(Some(seed_query), window, cx)
-            })
-            .await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            TextFinder::open(workspace, Some(seed_query), window, cx)
+        });
         cx.run_until_parked();
 
         let picker = workspace.update(cx, |workspace, cx| {
