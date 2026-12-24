@@ -2,9 +2,9 @@ use anyhow::{Context as _, Result};
 use fs::Fs;
 
 use gpui::{
-    AnyView, App, Context, Corners, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, ManagedView, MouseButton, Pixels, Render, Subscription, Task, TaskExt, WeakEntity,
-    Window, WindowId, actions, deferred, px,
+    AnyView, AnyWindowHandle, App, Context, Corners, DragMoveEvent, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, ManagedView, MouseButton, Pixels, Render, Subscription, Task, TaskExt,
+    WeakEntity, Window, WindowId, actions, deferred, px,
 };
 pub use project::ProjectGroupKey;
 use project::{DisableAiSettings, Project, WorktreePaths};
@@ -342,6 +342,8 @@ struct HeldWorkspace {
 
 pub struct MultiWorkspace {
     window_id: WindowId,
+    own_window: AnyWindowHandle,
+    chat_window: Option<AnyWindowHandle>,
     held: Vec<HeldWorkspace>,
     project_groups: Vec<ProjectGroupState>,
     /// Source of truth for which workspace is presented in this window, shared
@@ -406,6 +408,8 @@ impl MultiWorkspace {
         });
         Self {
             window_id: window.window_handle().window_id(),
+            own_window: window.window_handle(),
+            chat_window: None,
             held: vec![HeldWorkspace {
                 workspace,
                 pinned: false,
@@ -436,6 +440,30 @@ impl MultiWorkspace {
                 }
             }));
         self.sidebar = Some(Box::new(sidebar));
+    }
+
+    pub fn own_window(&self) -> AnyWindowHandle {
+        self.own_window
+    }
+
+    /// The window that shows the chats of this window's projects, if they were moved out.
+    pub fn chat_window(&self) -> Option<AnyWindowHandle> {
+        self.chat_window
+    }
+
+    pub fn set_chat_window(
+        &mut self,
+        chat_window: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        self.chat_window = chat_window;
+        cx.notify();
+    }
+
+    /// Returns this entity's window if `window` is another one, which is the case when the
+    /// chat list is used from the chat window.
+    fn window_to_use_instead_of(&self, window: &Window) -> Option<AnyWindowHandle> {
+        (window.window_handle() != self.own_window).then_some(self.own_window)
     }
 
     pub fn sidebar(&self) -> Option<&dyn SidebarHandle> {
@@ -1228,6 +1256,28 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            return cx.spawn(async move |this, cx| {
+                own_window
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.find_or_create_workspace(
+                                paths,
+                                host,
+                                provisional_project_group_key,
+                                connect_remote,
+                                init,
+                                open_mode,
+                                source_workspace,
+                                window,
+                                cx,
+                            )
+                        })
+                    })??
+                    .await
+            });
+        }
+
         if let Some(workspace) = self.workspace_for_paths(&paths, host.as_ref(), cx) {
             self.activate(workspace.clone(), source_workspace, window, cx);
             return Task::ready(Ok(workspace));
@@ -1331,6 +1381,26 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            return cx.spawn(async move |this, cx| {
+                own_window
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.find_or_create_local_workspace(
+                                path_list,
+                                project_group,
+                                init,
+                                open_mode,
+                                source_workspace,
+                                window,
+                                cx,
+                            )
+                        })
+                    })??
+                    .await
+            });
+        }
+
         let local_workspace_for_paths = |multi_workspace: &Self, path_list: &PathList, cx: &App| {
             multi_workspace
                 .workspaces()
@@ -1446,6 +1516,21 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                own_window
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.activate(workspace, source_workspace, window, cx)
+                        })
+                    })
+                    .flatten()
+                    .log_err();
+            });
+            return;
+        }
+
         if self.workspace() == &workspace {
             self.focus_active_workspace(window, cx);
             return;
@@ -1907,6 +1992,16 @@ impl MultiWorkspace {
 
         if workspaces.is_empty() {
             return Task::ready(Ok(false));
+        }
+
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            return cx.spawn(async move |this, cx| {
+                own_window
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| this.remove(workspaces, intent, window, cx))
+                    })??
+                    .await
+            });
         }
 
         let original_active = self.workspace().clone();

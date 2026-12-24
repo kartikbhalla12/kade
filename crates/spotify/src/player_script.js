@@ -18,6 +18,9 @@ function run(argv) {
         case "previous":
             spotify.previousTrack();
             break;
+        case "seek":
+            spotify.playerPosition = Number(argv[1]);
+            break;
         case "toggle_shuffle":
             spotify.shuffling = !spotify.shuffling();
             break;

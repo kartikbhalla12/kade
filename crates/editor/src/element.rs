@@ -5468,10 +5468,11 @@ impl EditorElement {
                             &layout.position_map.snapshot,
                             cx,
                         );
+                        let hunk_bounds = Self::diff_bar_bounds(hunk_bounds, cx);
                         Some((
                             hunk_bounds,
                             cx.theme().colors().version_control_modified,
-                            Corners::all(px(0.)),
+                            Corners::all(hunk_bounds.size.width / 2.),
                             DiffHunkStatus::modified_none(),
                         ))
                     }
@@ -5508,7 +5509,11 @@ impl EditorElement {
                                 Corners::all(1. * line_height),
                                 *status,
                             ),
-                            _ => (hunk_hitbox.bounds, color, Corners::all(px(0.)), *status),
+                            _ => {
+                                let bounds = Self::diff_bar_bounds(hunk_hitbox.bounds, cx);
+                                let corner_radii = Corners::all(bounds.size.width / 2.);
+                                (bounds, color, corner_radii, *status)
+                            }
                         }
                     }),
                 };
@@ -5536,20 +5541,89 @@ impl EditorElement {
                             .theme()
                             .colors()
                             .editor_background
-                            .blend(background_color.opacity(0.3));
+                            .blend(background_color.opacity(0.4));
 
                         window.paint_quad(quad(
                             hunk_bounds,
                             corner_radii,
                             flattened_unstaged_background_color,
-                            Edges::all(px(1.0)),
-                            flattened_background_color,
-                            BorderStyle::Solid,
+                            Edges::default(),
+                            transparent_black(),
+                            BorderStyle::default(),
                         ));
                     }
                 }
             }
         });
+    }
+
+    /// The bar is thinner than the strip that can be clicked.
+    fn diff_bar_bounds(strip: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
+        const BAR_WIDTH: Pixels = px(3.);
+        const GAP: Pixels = px(1.);
+        let width = match EditorSettings::get_global(cx).gutter.git_gutter_width {
+            GitGutterWidth::Custom(_) => strip.size.width,
+            GitGutterWidth::Default => strip.size.width.min(BAR_WIDTH),
+        };
+        Bounds::new(
+            strip.origin + point(Pixels::ZERO, GAP),
+            size(width, (strip.size.height - GAP * 2.).max(Pixels::ZERO)),
+        )
+    }
+
+    /// Marks staged changes, which are paler too. The buttons of a change take the same place.
+    fn paint_staged_ticks(&self, layout: &EditorLayout, window: &mut Window, cx: &mut App) {
+        if self.split_side == Some(SplitSide::Left) {
+            return;
+        }
+        let renderer = self.editor.read(cx).diff_hunk_renderer();
+        let line_height = layout.position_map.line_height;
+        let tick_size = line_height * 0.6;
+        let color = cx.theme().colors().version_control_added.opacity(0.7);
+        for (hunk, _) in &layout.display_hunks {
+            let DisplayDiffHunk::Unfolded {
+                status,
+                display_row_range,
+                ..
+            } = hunk
+            else {
+                continue;
+            };
+            let row = display_row_range.start;
+            let is_expanded = layout.highlighted_rows.contains_key(&row);
+            let has_buttons = layout
+                .position_map
+                .diff_hunk_control_bounds
+                .iter()
+                .any(|(control_row, _)| *control_row == row);
+            if !is_expanded
+                || has_buttons
+                || !layout.visible_display_row_range.contains(&row)
+                || !renderer.render_hunk_as_staged(status, cx)
+            {
+                continue;
+            }
+            let text_bounds = layout.position_map.text_hitbox.bounds;
+            let top = text_bounds.top()
+                + Pixels::from(
+                    (row.as_f64() - layout.position_map.scroll_position.y)
+                        * ScrollPixelOffset::from(line_height),
+                );
+            let origin = point(
+                text_bounds.right() - layout.right_margin - tick_size - px(10.),
+                top + (line_height - tick_size) / 2.,
+            );
+            window
+                .paint_svg(
+                    Bounds::new(origin, size(tick_size, tick_size)),
+                    IconName::Check.path().into(),
+                    None,
+                    gpui::TransformationMatrix::unit(),
+                    color,
+                    cx,
+                )
+                .log_err();
+        }
     }
 
     const DEFAULT_STRIP_WIDTH_RATIO: f32 = 0.275;
@@ -6024,12 +6098,17 @@ impl EditorElement {
         window.paint_layer(|window| {
             let mut invisible_display_ranges = SmallVec::<[Range<DisplayPoint>; 32]>::new();
             let line_end_overshoot = 0.15 * layout.position_map.line_height;
-            for (range, color) in &layout.highlighted_ranges {
+            for (index, (range, color)) in layout.highlighted_ranges.iter().enumerate() {
+                let corner_radius = if index >= layout.first_word_diff {
+                    0.15 * layout.position_map.line_height
+                } else {
+                    Pixels::ZERO
+                };
                 self.paint_highlighted_range(
                     range.clone(),
                     true,
                     *color,
-                    Pixels::ZERO,
+                    corner_radius,
                     line_end_overshoot,
                     layout,
                     window,
@@ -6757,6 +6836,7 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.paint_staged_ticks(layout, window, cx);
         for mut diff_hunk_control in layout.diff_hunk_controls.drain(..) {
             diff_hunk_control.paint(window, cx);
         }
@@ -9014,19 +9094,16 @@ impl Element for EditorElement {
                     struct DiffHunkHighlightColors {
                         filled_background: Hsla,
                         hollow_background: Hsla,
-                        hollow_border: Hsla,
                     }
 
                     let colors = cx.theme().colors();
                     let added_diff_hunk_colors = DiffHunkHighlightColors {
                         filled_background: colors.editor_diff_hunk_added_background,
                         hollow_background: colors.editor_diff_hunk_added_hollow_background,
-                        hollow_border: colors.editor_diff_hunk_added_hollow_border,
                     };
                     let deleted_diff_hunk_colors = DiffHunkHighlightColors {
                         filled_background: colors.editor_diff_hunk_deleted_background,
                         hollow_background: colors.editor_diff_hunk_deleted_hollow_background,
-                        hollow_border: colors.editor_diff_hunk_deleted_hollow_border,
                     };
                     let drag_highlight_color = colors.editor_active_line_background;
                     let drag_border_color = colors.border_focused;
@@ -9047,7 +9124,7 @@ impl Element for EditorElement {
 
                         let hollow_highlight = LineHighlight {
                             background: diff_hunk_colors.hollow_background.into(),
-                            border: Some(diff_hunk_colors.hollow_border),
+                            border: None,
                             include_gutter: true,
                             type_id: None,
                         };
@@ -9320,6 +9397,7 @@ impl Element for EditorElement {
                         cx,
                     );
 
+                    let first_word_diff = highlighted_ranges.len();
                     Self::layout_word_diff_highlights(
                         &display_hunks,
                         &row_infos,
@@ -10234,6 +10312,8 @@ impl Element for EditorElement {
                         active_rows,
                         highlighted_rows,
                         highlighted_ranges,
+                        first_word_diff,
+                        right_margin,
                         highlighted_gutter_ranges,
                         redacted_ranges,
                         document_colors,
@@ -10455,6 +10535,9 @@ pub struct EditorLayout {
     blocks: Vec<BlockLayout>,
     spacer_blocks: Vec<BlockLayout>,
     highlighted_ranges: Vec<(Range<DisplayPoint>, Hsla)>,
+    /// From here on, the highlighted ranges are changed words.
+    first_word_diff: usize,
+    right_margin: Pixels,
     highlighted_gutter_ranges: Vec<(Range<DisplayPoint>, Hsla)>,
     redacted_ranges: Vec<Range<DisplayPoint>>,
     visible_cursors: Vec<CursorLayout>,

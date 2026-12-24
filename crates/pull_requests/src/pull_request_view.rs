@@ -52,6 +52,8 @@ enum ViewTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Description,
+    /// Only in a narrow tab. Otherwise, the details are in the sidebar.
+    Details,
     Timeline(usize),
     Threads,
     Merge,
@@ -399,6 +401,9 @@ impl PullRequestView {
     /// Only touches the rows that differ, which keeps the scroll position.
     fn update_rows(&mut self, pull_request: &PullRequest) {
         let mut rows = vec![Row::Description];
+        if !self.has_room_for_sidebar {
+            rows.push(Row::Details);
+        }
         rows.extend((0..pull_request.timeline.len()).map(Row::Timeline));
         if submitted_threads(pull_request).next().is_some() {
             rows.push(Row::Threads);
@@ -447,8 +452,9 @@ impl PullRequestView {
         let client = self.client.clone();
         let repository = self.repository.clone();
         let project = self.project.clone();
+        let is_narrow = !self.has_room_for_sidebar;
         let files = cx.new(|cx| {
-            PullRequestFiles::new(
+            let mut files = PullRequestFiles::new(
                 client,
                 pull_request,
                 repository,
@@ -456,7 +462,9 @@ impl PullRequestView {
                 workspace,
                 window,
                 cx,
-            )
+            );
+            files.set_narrow(is_narrow, cx);
+            files
         });
         self._files_subscription =
             Some(
@@ -1008,7 +1016,7 @@ impl PullRequestView {
                     )
                     .child(
                         h_flex()
-                            .flex_none()
+                            .flex_wrap()
                             .gap_1()
                             .child(
                                 IconButton::new("reload", IconName::RotateCw)
@@ -1082,6 +1090,7 @@ impl PullRequestView {
             .count();
         h_flex()
             .flex_none()
+            .flex_wrap()
             .px_3()
             .pb_1p5()
             .gap_1()
@@ -1247,6 +1256,14 @@ impl PullRequestView {
         };
         let content = match row {
             Row::Description => self.render_description(&pull_request, window, cx),
+            Row::Details => h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_start()
+                .gap_x_6()
+                .gap_y_3()
+                .children(self.render_details(&pull_request, cx))
+                .into_any_element(),
             Row::Timeline(index) => match pull_request.timeline.get(index) {
                 Some(item) => self.render_timeline_item(index, item, window, cx),
                 None => Empty.into_any_element(),
@@ -1760,15 +1777,6 @@ impl PullRequestView {
         pull_request: &PullRequest,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let jira_key = ProjectSettings::get_global(cx)
-            .git
-            .jira_url
-            .as_ref()
-            .and_then(|_| {
-                jira_key(&pull_request.summary.title)
-                    .or_else(|| jira_key(&pull_request.summary.head_ref))
-            })
-            .map(SharedString::from);
         v_flex()
             .id("pull-request-sidebar")
             .w(rems(16.))
@@ -1779,65 +1787,77 @@ impl PullRequestView {
             .overflow_y_scroll()
             .border_l_1()
             .border_color(cx.theme().colors().border)
-            .child(
-                sidebar_section("Reviewers")
-                    .when(pull_request.reviewers.is_empty(), |this| {
-                        this.child(muted("None"))
-                    })
-                    .children(pull_request.reviewers.iter().map(|reviewer| {
-                        h_flex()
-                            .gap_2()
-                            .child(if reviewer.is_team {
-                                small_icon(IconName::Person).into_any_element()
-                            } else {
-                                avatar(&reviewer.name).into_any_element()
-                            })
-                            .child(
-                                div().min_w_0().flex_1().child(
-                                    Label::new(reviewer.name.clone())
-                                        .size(LabelSize::Small)
-                                        .truncate(),
-                                ),
-                            )
-                            .child(reviewer_icon(reviewer.state))
-                    })),
-            )
-            .child(
-                sidebar_section("Assignees")
-                    .when(pull_request.assignees.is_empty(), |this| {
-                        this.child(muted("None"))
-                    })
-                    .children(pull_request.assignees.iter().map(|assignee| {
-                        h_flex()
-                            .gap_2()
-                            .child(avatar(assignee))
-                            .child(Label::new(assignee.clone()).size(LabelSize::Small))
-                    })),
-            )
-            .when(!pull_request.summary.labels.is_empty(), |this| {
-                this.child(
-                    sidebar_section("Labels").child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .children(pull_request.summary.labels.iter().cloned().map(Chip::new)),
-                    ),
-                )
+            .children(self.render_details(pull_request, cx))
+    }
+
+    fn render_details(&self, pull_request: &PullRequest, cx: &mut Context<Self>) -> Vec<Div> {
+        let jira_key = ProjectSettings::get_global(cx)
+            .git
+            .jira_url
+            .as_ref()
+            .and_then(|_| {
+                jira_key(&pull_request.summary.title)
+                    .or_else(|| jira_key(&pull_request.summary.head_ref))
             })
-            .when_some(jira_key, |this, key| {
-                this.child(
-                    sidebar_section("Jira Issue").items_start().child(
-                        Button::new("jira-issue", key.clone())
-                            .label_size(LabelSize::Small)
-                            .color(Color::Accent)
-                            .start_icon(small_icon(IconName::ListTodo))
-                            .tooltip(Tooltip::text("Open Issue"))
-                            .on_click(move |_, window, cx| {
-                                window.dispatch_action(Box::new(OpenIssue { key: key.clone() }), cx)
-                            }),
-                    ),
-                )
-            })
+            .map(SharedString::from);
+        let mut sections = vec![
+            sidebar_section("Reviewers")
+                .when(pull_request.reviewers.is_empty(), |this| {
+                    this.child(muted("None"))
+                })
+                .children(pull_request.reviewers.iter().map(|reviewer| {
+                    h_flex()
+                        .gap_2()
+                        .child(if reviewer.is_team {
+                            small_icon(IconName::Person).into_any_element()
+                        } else {
+                            avatar(&reviewer.name).into_any_element()
+                        })
+                        .child(
+                            div().min_w_0().flex_1().child(
+                                Label::new(reviewer.name.clone())
+                                    .size(LabelSize::Small)
+                                    .truncate(),
+                            ),
+                        )
+                        .child(reviewer_icon(reviewer.state))
+                })),
+            sidebar_section("Assignees")
+                .when(pull_request.assignees.is_empty(), |this| {
+                    this.child(muted("None"))
+                })
+                .children(pull_request.assignees.iter().map(|assignee| {
+                    h_flex()
+                        .gap_2()
+                        .child(avatar(assignee))
+                        .child(Label::new(assignee.clone()).size(LabelSize::Small))
+                })),
+        ];
+        if !pull_request.summary.labels.is_empty() {
+            sections.push(
+                sidebar_section("Labels").child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(pull_request.summary.labels.iter().cloned().map(Chip::new)),
+                ),
+            );
+        }
+        if let Some(key) = jira_key {
+            sections.push(
+                sidebar_section("Jira Issue").items_start().child(
+                    Button::new("jira-issue", key.clone())
+                        .label_size(LabelSize::Small)
+                        .color(Color::Accent)
+                        .start_icon(small_icon(IconName::Jira))
+                        .tooltip(Tooltip::text("Open Issue"))
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(OpenIssue { key: key.clone() }), cx)
+                        }),
+                ),
+            );
+        }
+        sections
     }
 
     fn render_conversation(
@@ -2025,7 +2045,13 @@ impl PullRequestView {
                     cx.defer(move |cx| {
                         view.update(cx, |view, cx| {
                             view.has_room_for_sidebar = has_room;
-                            view.list_state.remeasure();
+                            match view.pull_request.clone() {
+                                Some(pull_request) => view.update_rows(&pull_request),
+                                None => view.list_state.remeasure(),
+                            }
+                            if let Some(files) = &view.files {
+                                files.update(cx, |files, cx| files.set_narrow(!has_room, cx));
+                            }
                             cx.notify();
                         })
                         .ok();

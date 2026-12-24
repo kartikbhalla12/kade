@@ -1,7 +1,7 @@
 use crate::{
     AttachFiles, CycleResponseSpeed, DEFAULT_THREAD_TITLE, SelectPermissionGranularity,
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},
-    entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
+    entry_view_state::{ExpandedParts, TERMINAL_CONTENT_TOP_PADDING},
     open_abs_path_at_point, project_path_for_file_link,
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
@@ -92,6 +92,15 @@ pub(super) struct ThreadRecovery {
     pub submissions: Vec<SavedSubmission>,
     pub draft: Vec<acp_v2::ContentBlock>,
     queued: Vec<QueuedMessageRecovery>,
+    /// Only when the chat moves to another window. After an interruption, the user decides.
+    keeps_sending_queue: bool,
+    moved_view: Option<MovedView>,
+}
+
+/// How a chat looked in the view that another one takes over from.
+struct MovedView {
+    expanded_parts: ExpandedParts,
+    transcript: transcript::MovedTranscript,
 }
 
 struct QueuedMessageRecovery {
@@ -993,6 +1002,20 @@ impl ThreadView {
         Some(self.snapshot_input(cx))
     }
 
+    /// The input of a chat that another view takes over. Messages that were sent stay with the
+    /// thread, which goes on.
+    pub(super) fn snapshot_for_move(&self, cx: &App) -> ThreadRecovery {
+        ThreadRecovery {
+            submissions: Vec::new(),
+            keeps_sending_queue: !self.message_queue.is_paused(),
+            moved_view: Some(MovedView {
+                expanded_parts: self.entry_view_state.read(cx).expanded_parts(),
+                transcript: self.transcript.snapshot_for_move(),
+            }),
+            ..self.snapshot_input(cx)
+        }
+    }
+
     pub(super) fn snapshot_input(&self, cx: &App) -> ThreadRecovery {
         let thread = self.thread.read(cx);
         let editor = self.message_editor.read(cx);
@@ -1031,6 +1054,8 @@ impl ThreadView {
                     }
                 })
                 .collect(),
+            keeps_sending_queue: false,
+            moved_view: None,
         }
     }
 
@@ -1048,7 +1073,19 @@ impl ThreadView {
                 cx,
             );
         }
-        self.message_queue.pause();
+        if !recovery.keeps_sending_queue {
+            self.message_queue.pause();
+        }
+        if let Some(moved_view) = &recovery.moved_view {
+            self.entry_view_state.update(cx, |state, _| {
+                state.set_expanded_parts(moved_view.expanded_parts.clone());
+            });
+            self.transcript.restore_moved(moved_view.transcript.clone());
+            self.rebuild_transcript(cx);
+            let entry_count = self.thread.read(cx).entries().len();
+            self.list_state.remeasure_items(0..entry_count);
+            cx.notify();
+        }
     }
 
     pub(crate) fn new(
@@ -5536,7 +5573,7 @@ impl ThreadView {
                 h_flex()
                     .gap_1()
                     .child(
-                        IconButton::new("review-changes", IconName::ListTodo)
+                        IconButton::new("review-changes", IconName::FileDiff)
                             .icon_size(IconSize::Small)
                             .tooltip({
                                 let focus_handle = focus_handle.clone();
@@ -7123,7 +7160,7 @@ impl ThreadView {
                         }),
                 )
                 .when(!available_skills.is_empty(), |this| {
-                    this.submenu_with_colored_icon("Skills", IconName::Sparkle, Color::Muted, {
+                    this.submenu_with_colored_icon("Skills", IconName::Book, Color::Muted, {
                         let message_editor = message_editor.clone();
                         let available_skills = available_skills.clone();
                         move |mut menu, _window, _cx| {
@@ -7148,7 +7185,7 @@ impl ThreadView {
         let skill = skill.clone();
 
         ContextMenuEntry::new(label)
-            .icon(IconName::Sparkle)
+            .icon(IconName::Book)
             .icon_color(Color::Muted)
             .icon_size(IconSize::XSmall)
             .handler(move |window, cx| {
@@ -9239,6 +9276,9 @@ impl ThreadView {
             }
         });
 
+        let preview = self.foldable_message_preview(message, cx);
+        let is_open = preview.is_none() || self.is_message_open(entry_ix);
+
         v_flex()
             .px_5()
             .py_1p5()
@@ -9247,22 +9287,59 @@ impl ThreadView {
             .text_ui(cx)
             .child(
                 h_flex()
+                    .id(("session-message-header", entry_ix))
+                    .debug_selector(move || format!("session-message-header-{entry_ix}"))
                     .gap_1p5()
+                    .when(preview.is_some(), |this| {
+                        this.rounded_md()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_message(entry_ix, cx);
+                            }))
+                            .child(
+                                Icon::new(if is_open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                            )
+                    })
                     .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
                     .child(
                         Label::new(direction)
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
-                    .children(participant),
+                    .children(participant)
+                    .when_some(preview.filter(|_| !is_open), |this, preview| {
+                        this.child(
+                            div().min_w_0().flex_1().child(
+                                Label::new(preview)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .pl_3()
-                    .border_l_2()
-                    .border_color(cx.theme().colors().border)
-                    .child(self.render_message_content(entry_ix, 0, &message.content, window, cx)),
-            )
+            .when(is_open, |this| {
+                this.child(
+                    div()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(cx.theme().colors().border)
+                        .child(self.render_message_content(
+                            entry_ix,
+                            0,
+                            &message.content,
+                            window,
+                            cx,
+                        )),
+                )
+            })
     }
 
     fn render_acp_subagent_card(

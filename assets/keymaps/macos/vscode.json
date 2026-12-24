@@ -29,7 +29,7 @@
     },
   },
   {
-    "context": "BufferSearchBar || ProjectSearchBar",
+    "context": "BufferSearchBar",
     "use_key_equivalents": true,
     "bindings": {
       "alt-cmd-r": "search::ToggleRegex", // Toggle Find Regex

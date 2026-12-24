@@ -161,6 +161,23 @@ fn count_phrase(verb: &str, count: usize, singular: &str, plural: &str) -> Optio
     }
 }
 
+/// The first line of a message, or `None` if the message is so short that folding it would not
+/// save any space.
+pub(super) fn message_preview(source: &str) -> Option<String> {
+    const MAX_UNFOLDED_LINES: usize = 2;
+    const MAX_UNFOLDED_CHARACTERS: usize = 200;
+
+    let mut lines = source.lines().filter(|line| !line.trim().is_empty());
+    let first_line = lines.next()?;
+    let is_short =
+        lines.count() < MAX_UNFOLDED_LINES && source.chars().nth(MAX_UNFOLDED_CHARACTERS).is_none();
+    if is_short {
+        return None;
+    }
+    let first_line = first_line.trim_start_matches(['#', '>', ' ']);
+    Some(plain_step_label(first_line, true).replace("**", ""))
+}
+
 /// Reduces a tool call's label to one line without Markdown syntax.
 pub(super) fn plain_step_label(source: &str, is_markdown: bool) -> String {
     let line = source
@@ -375,6 +392,19 @@ mod tests {
             summarize_steps(&[background, done(StepKind::Command), done(StepKind::Command)]),
             "Ran 2 commands, 1 still running"
         );
+    }
+
+    #[test]
+    fn test_only_long_messages_have_a_preview() {
+        assert_eq!(message_preview(""), None);
+        assert_eq!(message_preview("Found it"), None);
+        assert_eq!(message_preview("Found it\n\nIn `main.rs`"), None);
+        assert_eq!(
+            message_preview("## **Report** on `main.rs`\n\nOne\n\nTwo").as_deref(),
+            Some("Report on main.rs")
+        );
+        let long_line = "é".repeat(201);
+        assert_eq!(message_preview(&long_line), Some(long_line));
     }
 
     #[test]

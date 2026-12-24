@@ -747,7 +747,7 @@ pub(crate) fn render_buffer_header(
                 .flex_basis(Length::Definite(DefiniteLength::Fraction(0.667)))
                 .pl_1()
                 .pr_2()
-                .rounded_sm()
+                .rounded_md()
                 .gap_1p5()
                 .border_1()
                 .map(|border| {
@@ -755,13 +755,16 @@ pub(crate) fn render_buffer_header(
                         if is_selected && is_folded && focus_handle.contains_focused(window, cx) {
                             colors.border_focused
                         } else {
-                            colors.border
+                            gpui::transparent_black()
                         };
                     border.border_color(border_color)
                 })
                 .when(is_sticky && opaque_window, |s| s.shadow_md())
                 .when(show_header_background, |s| {
-                    s.bg(colors.editor_subheader_background)
+                    // Without a border, it has to stand out from the code.
+                    s.bg(colors
+                        .editor_subheader_background
+                        .blend(colors.element_background.opacity(0.7)))
                 })
                 .hover(|s| s.bg(colors.element_hover))
                 .map(|header| {

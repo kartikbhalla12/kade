@@ -14,8 +14,8 @@ use anyhow::{Context as _, Result, ensure};
 use buffer_diff::{BufferDiff, changed_row_ranges};
 use collections::{BTreeSet, HashMap, HashSet};
 use editor::{
-    Addon, DiffStyleControls, Editor, EditorSettings, HiddenDiffHunkRenderer, SelectionEffects,
-    SplittableEditor,
+    Addon, DiffStyleControls, Editor, EditorSettings, HiddenUnstagedDiffHunkRenderer,
+    SelectionEffects, SplittableEditor,
     display_map::{
         BlockPlacement, BlockProperties, BlockStyle, CustomBlockId, DisplayRow, RenderBlock,
     },
@@ -49,6 +49,7 @@ const CONTEXT_LINES: u32 = 3;
 const FILE_SORT_PREFIX: u64 = 1;
 /// Files are added in batches, so that large pull requests don't block a frame.
 const FILES_PER_BATCH: usize = 10;
+const NARROW_FILE_LIST_HEIGHT: Pixels = px(200.);
 
 pub enum FilesEvent {
     /// Something was changed on GitHub, so the pull request has to be loaded again.
@@ -347,6 +348,8 @@ pub struct PullRequestFiles {
     workspace: WeakEntity<Workspace>,
     editor: Entity<SplittableEditor>,
     was_split: bool,
+    /// The tab has no room for the list of files next to the changes.
+    is_narrow: bool,
     files: HashMap<SharedString, FileEntry>,
     path_for_buffer: HashMap<BufferId, SharedString>,
     load_state: LoadState,
@@ -393,7 +396,7 @@ impl PullRequestFiles {
                 window,
                 cx,
             );
-            editor.set_diff_hunk_renderer(Some(Arc::new(HiddenDiffHunkRenderer)), cx);
+            editor.set_diff_hunk_renderer(Some(Arc::new(HiddenUnstagedDiffHunkRenderer)), cx);
             editor.rhs_editor().update(cx, |editor, cx| {
                 editor.set_show_bookmarks(false, cx);
                 editor.set_show_breakpoints(false, cx);
@@ -438,6 +441,7 @@ impl PullRequestFiles {
             files: HashMap::default(),
             path_for_buffer: HashMap::default(),
             load_state: LoadState::Loading,
+            is_narrow: false,
             loaded_shas: None,
             load_task: Task::ready(()),
             threads: HashMap::default(),
@@ -1514,6 +1518,11 @@ impl PullRequestFiles {
             .into_any_element()
     }
 
+    pub fn set_narrow(&mut self, is_narrow: bool, cx: &mut Context<Self>) {
+        self.is_narrow = is_narrow;
+        cx.notify();
+    }
+
     fn render_file_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let files = &self.pull_request.files;
         let viewed = files.iter().filter(|file| self.is_viewed(file)).count();
@@ -1535,10 +1544,14 @@ impl PullRequestFiles {
             .collect();
 
         v_flex()
-            .w(px(280.))
             .flex_none()
-            .h_full()
-            .border_l_1()
+            .map(|this| {
+                if self.is_narrow {
+                    this.w_full().max_h(NARROW_FILE_LIST_HEIGHT).border_b_1()
+                } else {
+                    this.w(px(280.)).h_full().border_l_1()
+                }
+            })
             .border_color(cx.theme().colors().border)
             .child(
                 h_flex()
@@ -1639,14 +1652,24 @@ impl Render for PullRequestFiles {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_diff = self.files.values().any(|file| file.shown.is_ok());
         let is_ready = matches!(self.load_state, LoadState::Ready);
-        h_flex()
+        div()
+            .flex()
             .size_full()
-            .items_start()
+            .map(|this| {
+                if self.is_narrow {
+                    // The list comes first there, above the changes.
+                    this.flex_col_reverse()
+                } else {
+                    this.flex_row().items_start()
+                }
+            })
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
+                    .min_h_0()
+                    .when(self.is_narrow, |this| this.w_full())
+                    .when(!self.is_narrow, |this| this.h_full())
                     .children(self.render_banner(cx))
                     .when(has_diff, |this| {
                         this.child(div().flex_1().min_h_0().child(self.editor.clone()))

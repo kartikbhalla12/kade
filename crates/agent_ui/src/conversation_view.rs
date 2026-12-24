@@ -888,7 +888,27 @@ pub struct ConversationView {
     pub(crate) code_span_resolver: AgentCodeSpanResolver,
     request_elicitation_form_states: HashMap<ElicitationEntryId, ElicitationFormState>,
     subagent_layout: subagent_side_view::SubagentLayout,
+    /// Another view took over the chat, so its session must stay open when this one goes.
+    was_moved: bool,
+    /// Set when this view took over a chat, whose history is then as complete as it was.
+    moved_history_unavailable: Option<bool>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What a view hands over to the view that replaces it in another window.
+pub(crate) struct MovedConversation {
+    pub(crate) agent: Rc<dyn AgentServer>,
+    pub(crate) agent_key: Agent,
+    pub(crate) thread_id: ThreadId,
+    /// `None` if the chat wasn't connected yet, so that it has to be loaded again.
+    pub(crate) thread: Option<Entity<AcpThread>>,
+    pub(crate) work_dirs: Option<PathList>,
+    pub(crate) title: Option<SharedString>,
+    recovery: Option<ThreadRecovery>,
+    saved_submissions: Vec<SavedSubmission>,
+    pending_selections: Vec<AgentContextSelection>,
+    context_chips: Entity<context_chips::ContextChips>,
+    history_unavailable: bool,
 }
 
 impl ConversationView {
@@ -939,6 +959,59 @@ impl ConversationView {
             ServerState::Connected(connected) => connected.active_view(),
             _ => None,
         }
+    }
+
+    /// Hands the chat over to another view. A view can't move itself, because its editors and
+    /// focus belong to the window that it was made for.
+    pub(crate) fn move_out(&mut self, cx: &mut Context<Self>) -> MovedConversation {
+        let thread_view = self.root_thread_view().filter(|_| {
+            self.as_connected()
+                .is_some_and(|connected| connected.auth_state.is_ok())
+        });
+        let (thread, recovery, history_unavailable) = match thread_view {
+            Some(thread_view) => {
+                let thread_view = thread_view.read(cx);
+                (
+                    Some(thread_view.thread.clone()),
+                    Some(thread_view.snapshot_for_move(cx)),
+                    thread_view.history_unavailable,
+                )
+            }
+            None => (None, self.recovery.take(), false),
+        };
+        let (work_dirs, title) = thread
+            .as_ref()
+            .map(|thread| {
+                let thread = thread.read(cx);
+                (thread.work_dirs().cloned(), thread.title())
+            })
+            .unwrap_or_default();
+        self.dismiss_notifications(cx);
+        self.was_moved = thread.is_some();
+        MovedConversation {
+            agent: self.agent.clone(),
+            agent_key: self.connection_key.clone(),
+            thread_id: self.thread_id,
+            thread,
+            work_dirs,
+            title,
+            recovery,
+            saved_submissions: std::mem::take(&mut self.saved_submissions),
+            pending_selections: std::mem::take(&mut self.pending_selections),
+            context_chips: self.context_chips.clone(),
+            history_unavailable,
+        }
+    }
+
+    /// Has to be called right after the view was made, before it attaches to the thread.
+    pub(crate) fn move_in(&mut self, moved: MovedConversation) {
+        if moved.thread.is_some() {
+            self.moved_history_unavailable = Some(moved.history_unavailable);
+        }
+        self.recovery = moved.recovery;
+        self.saved_submissions = moved.saved_submissions;
+        self.pending_selections = moved.pending_selections;
+        self.context_chips = moved.context_chips;
     }
 
     pub(crate) fn has_saved_input(&self) -> bool {
@@ -1206,7 +1279,9 @@ impl ConversationView {
 
         cx.on_release(|this, cx| {
             this.request_elicitation_form_states.clear();
-            if let Some(connected) = this.as_connected() {
+            if !this.was_moved
+                && let Some(connected) = this.as_connected()
+            {
                 connected.release_sessions(cx).detach_and_log_err(cx);
             }
             if let Some(tag) = this.notification_tag.take() {
@@ -1259,6 +1334,8 @@ impl ConversationView {
             code_span_resolver,
             request_elicitation_form_states: HashMap::default(),
             subagent_layout: Default::default(),
+            was_moved: false,
+            moved_history_unavailable: None,
             _subscriptions: subscriptions,
             focus_handle: cx.focus_handle(),
         }
@@ -1563,7 +1640,7 @@ impl ConversationView {
                     match existing_session {
                         None => connection.new_session(project, work_dirs, cx),
                         Some(ExistingSession::Active(thread)) => {
-                            history_unavailable = true;
+                            history_unavailable = this.moved_history_unavailable.unwrap_or(true);
                             Task::ready(Ok(thread))
                         }
                         Some(ExistingSession::ById(id)) if connection.supports_load_session() => {
@@ -2149,20 +2226,6 @@ impl ConversationView {
         self.as_connected()
             .into_iter()
             .flat_map(|connected| connected.threads.keys())
-    }
-
-    pub fn running_subagent_count(&self, cx: &App) -> usize {
-        self.as_connected().map_or(0, |connected| {
-            connected
-                .threads
-                .values()
-                .filter(|view| {
-                    let thread = view.read(cx).thread.read(cx);
-                    thread.parent_session_id().is_some()
-                        && thread.status() == ThreadStatus::Generating
-                })
-                .count()
-        })
     }
 
     fn send_queued_after_confirmed_idle(
@@ -3693,22 +3756,17 @@ impl ConversationView {
         if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
             self.is_visible(&multi_workspace, cx)
         } else {
-            self.workspace
-                .upgrade()
-                .is_some_and(|workspace| self.is_visible_in_agent_panel(&workspace, cx))
+            self.workspace.upgrade().is_some_and(|workspace| {
+                // The chat window always shows the chat list, which has every status.
+                workspace.read(cx).is_panel_detached::<AgentPanel>()
+                    || self.is_visible_in_agent_panel(&workspace, cx)
+            })
         }
     }
 
     #[cfg(feature = "audio")]
     fn play_notification_sound(&self, window: &Window, cx: &mut Context<Self>) {
-        let visible = window.is_window_active()
-            && if let Some(mw) = window.root::<MultiWorkspace>().flatten() {
-                self.is_visible(&mw, cx)
-            } else {
-                self.workspace
-                    .upgrade()
-                    .is_some_and(|workspace| self.is_visible_in_agent_panel(&workspace, cx))
-            };
+        let visible = self.agent_status_visible(window, cx);
         let settings = AgentSettings::get_global(cx);
         if settings.play_sound_when_agent_done.should_play(visible) {
             Audio::play_sound(Sound::AgentDone, cx);
@@ -3822,7 +3880,9 @@ impl ConversationView {
         let workspace = self.workspace.clone();
         let agent = self.connection_key.clone();
         let view = cx.weak_entity();
-        let handle = window.window_handle().downcast::<MultiWorkspace>();
+        let handle = workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).own_window().downcast::<MultiWorkspace>());
         let project_name = workspace.upgrade().and_then(|workspace| {
             workspace
                 .read(cx)
@@ -23229,6 +23289,66 @@ pub(crate) mod tests {
         assert_eq!(
             scroll_top, 3,
             "the link opens the subagent at its view of the message"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_long_messages_between_agents_fold(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.remove_global::<super::thread_view::transcript::ShowEveryEntry>();
+        });
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let thread_view = active_thread(&conversation_view, cx);
+        let thread = thread_view.read_with(cx, |view, _| view.thread.clone());
+        let session_id = thread.read_with(cx, |thread, _| thread.session_id().clone());
+        for (message_id, text) in [
+            ("short", "Found it"),
+            ("long", "# Report\n\nFirst\n\nSecond\n\nThe papaya is ripe"),
+        ] {
+            thread
+                .update(cx, |thread, cx| {
+                    thread.upsert_session_message(
+                        acp_v2::SessionMessage::new(message_id)
+                            .sender_session_id(acp_v2::SessionId::new("unknown"))
+                            .recipient_session_id(session_id.clone())
+                            .content(vec![text.into()]),
+                        cx,
+                    )
+                })
+                .expect("incoming message");
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("message-content-0-0-0").is_some());
+        assert!(cx.debug_bounds("message-content-1-0-0").is_none());
+
+        for is_open in [true, false] {
+            let header = cx
+                .debug_bounds("session-message-header-1")
+                .expect("message header");
+            cx.simulate_click(header.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("message-content-1-0-0").is_some(), is_open);
+        }
+
+        thread_view.update_in(cx, |view, window, cx| {
+            view.toggle_search(&crate::ToggleSearch, window, cx);
+        });
+        let search_bar = thread_view
+            .read_with(cx, |view, _| view.thread_search_bar.clone())
+            .expect("search should be open");
+        search_bar.update_in(cx, |bar, window, cx| {
+            bar.query_editor.update(cx, |editor, cx| {
+                editor.set_text("papaya", window, cx);
+            });
+            bar.update_matches(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("message-content-1-0-0").is_some(),
+            "a search match opens the message it is in"
         );
     }
 

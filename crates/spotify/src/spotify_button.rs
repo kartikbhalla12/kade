@@ -1,31 +1,51 @@
 use crate::{
+    NextSong, PlayPause, PreviousSong, TogglePlayer,
     player::{Command, Player, PlayerState, Track},
     player_popover::PlayerPopover,
 };
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, ObjectFit, Render, SharedString, Subscription,
-    Window, img,
+    Action, Anchor, AnyElement, App, Context, Entity, ObjectFit, Render, SharedString,
+    Subscription, Window, img,
 };
-use ui::{PopoverMenu, Tooltip, prelude::*};
-use workspace::{HideStatusItem, ItemHandle, StatusItemView};
+use settings::{Settings as _, SpotifyControls};
+use ui::{PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
+use workspace::{HideStatusItem, ItemHandle, StatusBarSettings, StatusItemView, Workspace};
 
 /// Below this width, only the cover and the play button are shown.
 const NARROW_WINDOW_WIDTH: Pixels = px(1000.);
 
 pub struct SpotifyButton {
     player: Option<Entity<Player>>,
+    popover_handle: PopoverMenuHandle<PlayerPopover>,
     _player_subscription: Option<Subscription>,
 }
 
 impl SpotifyButton {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: &mut Workspace, cx: &mut Context<Self>) -> Self {
         let player = Player::global(cx);
+        let popover_handle = PopoverMenuHandle::default();
+        if player.is_some() {
+            workspace.register_action({
+                let popover_handle = popover_handle.clone();
+                move |_, _: &TogglePlayer, window, cx| popover_handle.toggle(window, cx)
+            });
+            workspace.register_action(|_, _: &PlayPause, _, cx| run(Command::PlayPause, cx));
+            workspace.register_action(|_, _: &NextSong, _, cx| run(Command::Next, cx));
+            workspace.register_action(|_, _: &PreviousSong, _, cx| run(Command::Previous, cx));
+        }
         Self {
+            popover_handle,
             _player_subscription: player
                 .as_ref()
                 .map(|player| cx.observe(player, |_, _, cx| cx.notify())),
             player,
         }
+    }
+}
+
+fn run(command: Command, cx: &mut App) {
+    if let Some(player) = Player::global(cx) {
+        player.update(cx, |player, cx| player.run(command, cx));
     }
 }
 
@@ -61,10 +81,19 @@ pub(crate) fn command_button(
     player: &Entity<Player>,
 ) -> IconButton {
     let player = player.clone();
+    let action: Option<Box<dyn Action>> = match command {
+        Command::PlayPause => Some(Box::new(PlayPause)),
+        Command::Next => Some(Box::new(NextSong)),
+        Command::Previous => Some(Box::new(PreviousSong)),
+        Command::ToggleShuffle | Command::Seek(_) => None,
+    };
     IconButton::new(id, icon)
         .icon_size(IconSize::Small)
         .aria_label(label)
-        .tooltip(Tooltip::text(label))
+        .tooltip(move |_, cx| match &action {
+            Some(action) => Tooltip::for_action(label, action.as_ref(), cx),
+            None => Tooltip::simple(label, cx),
+        })
         .on_click(move |_, _, cx| {
             player.update(cx, |player, cx| player.run(command, cx));
         })
@@ -87,6 +116,7 @@ impl Render for SpotifyButton {
         let popover_player = player.clone();
         let popover = PopoverMenu::new("spotify-player")
             .anchor(Anchor::BottomRight)
+            .with_handle(self.popover_handle.clone())
             .menu(move |window, cx| {
                 let player = popover_player.clone();
                 Some(cx.new(|cx| PlayerPopover::new(player, window, cx)))
@@ -108,6 +138,8 @@ impl Render for SpotifyButton {
             ),
             PlayerState::Active { track, .. } => {
                 let is_narrow = window.viewport_size().width < NARROW_WINDOW_WIDTH;
+                let shows_all_controls = !is_narrow
+                    && StatusBarSettings::get_global(cx).spotify_controls == SpotifyControls::All;
                 let description: SharedString = if track.artist.is_empty() {
                     track.name.clone()
                 } else {
@@ -122,7 +154,9 @@ impl Render for SpotifyButton {
                                 IconButton::new("spotify-song", IconName::ChevronUp)
                                     .icon_size(IconSize::Small)
                                     .aria_label(description.clone()),
-                                Tooltip::text(description),
+                                move |_, cx| {
+                                    Tooltip::for_action(description.clone(), &TogglePlayer, cx)
+                                },
                             )
                         } else {
                             popover.trigger_with_tooltip(
@@ -131,10 +165,12 @@ impl Render for SpotifyButton {
                                     util::truncate_and_trailoff(&description, 40),
                                 )
                                 .label_size(LabelSize::Small),
-                                Tooltip::text(description),
+                                move |_, cx| {
+                                    Tooltip::for_action(description.clone(), &TogglePlayer, cx)
+                                },
                             )
                         })
-                        .when(!is_narrow, |this| {
+                        .when(shows_all_controls, |this| {
                             this.child(command_button(
                                 "spotify-previous",
                                 IconName::SkipPrevious,
@@ -144,7 +180,7 @@ impl Render for SpotifyButton {
                             ))
                         })
                         .child(play_button("spotify-play", track, &player))
-                        .when(!is_narrow, |this| {
+                        .when(shows_all_controls, |this| {
                             this.child(command_button(
                                 "spotify-next",
                                 IconName::SkipNext,

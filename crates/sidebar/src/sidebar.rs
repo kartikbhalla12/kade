@@ -1,7 +1,10 @@
 mod chat_list;
+mod chat_window;
 mod thread_switcher;
 
-use acp_thread::{AgentThreadEntry, ThreadStatus};
+pub use chat_window::{ChatWindow, ChatWindowButton};
+
+use acp_thread::ThreadStatus;
 use action_log::DiffStats;
 use agent::{ThreadStore, ZED_AGENT_ID};
 use agent_client_protocol::v2::schema as acp;
@@ -84,8 +87,8 @@ use zed_actions::{CreateWorktree, NewWorktreeBranchTarget, OpenRecent};
 use zed_actions::agents_sidebar::{FocusSidebarFilter, ToggleThreadSwitcher};
 
 use crate::chat_list::{
-    ChatCounts, DateGroup, KnownSessions, ListingKey, TerminalChat, TerminalChats, chat_detail,
-    chat_timestamp, date_headings, list_sessions,
+    ChatCounts, DateGroup, KnownSessions, ListingKey, TerminalChat, TerminalChats, chat_timestamp,
+    date_headings, list_sessions,
 };
 use crate::thread_switcher::{
     ThreadSwitcher, ThreadSwitcherEntry, ThreadSwitcherEvent, ThreadSwitcherSelection,
@@ -224,8 +227,6 @@ struct ActiveThreadInfo {
     is_background: bool,
     is_title_generating: bool,
     diff_stats: DiffStats,
-    running_subagent_count: usize,
-    message_count: usize,
 }
 
 #[derive(Clone)]
@@ -366,9 +367,6 @@ struct ThreadEntry {
     highlight_positions: Vec<usize>,
     worktrees: Vec<ThreadItemWorktreeInfo>,
     diff_stats: DiffStats,
-    running_subagent_count: usize,
-    /// Only known while the chat is loaded, so zero means unknown.
-    message_count: usize,
     /// Started outside of Kade and not opened here yet, so it has no stored metadata.
     is_from_terminal: bool,
 }
@@ -397,19 +395,10 @@ impl ThreadEntry {
         self.is_background = info.is_background;
         self.is_title_generating = info.is_title_generating;
         self.diff_stats = info.diff_stats;
-        self.running_subagent_count = info.running_subagent_count;
-        self.message_count = info.message_count;
-    }
-
-    fn detail(&self) -> Option<SharedString> {
-        if self.draft.is_some() {
-            return Some("Draft".into());
-        }
-        chat_detail(self.status, self.running_subagent_count, self.message_count)
     }
 
     fn has_second_line(&self) -> bool {
-        self.detail().is_some()
+        self.draft.is_some()
             || self.diff_stats.lines_added > 0
             || self.diff_stats.lines_removed > 0
             || shows_worktree(&self.worktrees)
@@ -440,7 +429,6 @@ enum ListEntry {
     ShowMore {
         key: ProjectGroupKey,
         hidden: Vec<ListEntry>,
-        can_show_less: bool,
     },
 }
 
@@ -578,8 +566,6 @@ struct SidebarContents {
     /// The heading above each entry. Headings are not entries, so that the keyboard
     /// selection never stops on one.
     date_headings: Vec<Option<DateGroup>>,
-    /// Includes projects that the search hides.
-    project_count: usize,
     has_open_projects: bool,
 }
 
@@ -595,7 +581,6 @@ enum EntryShape {
         // Determines whether the "No chats yet" row is rendered (only shown when
         // `!is_collapsed && !has_threads`).
         is_collapsed: bool,
-        is_hidden: bool,
         // Sets the space above the header.
         follows_chats: bool,
     },
@@ -1091,6 +1076,7 @@ pub struct Sidebar {
     /// Display names of other release channels that have threads available to
     /// import.
     cross_channel_import_channels: Vec<SharedString>,
+    is_in_chat_window: bool,
 }
 
 impl Sidebar {
@@ -1270,6 +1256,20 @@ impl Sidebar {
             update_task: None,
             import_banners_use_verbose_labels: None,
             cross_channel_import_channels: Vec::new(),
+            is_in_chat_window: false,
+        }
+    }
+
+    /// The list for the window that shows only the chats, whose projects are open in the window
+    /// of `multi_workspace`.
+    pub(crate) fn new_in_chat_window(
+        multi_workspace: Entity<MultiWorkspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            is_in_chat_window: true,
+            ..Self::new(multi_workspace, window, cx)
         }
     }
 
@@ -1288,7 +1288,15 @@ impl Sidebar {
             .unwrap_or(false)
     }
 
-    fn set_group_expanded(&self, key: &ProjectGroupKey, expanded: bool, cx: &mut Context<Self>) {
+    fn set_group_expanded(
+        &mut self,
+        key: &ProjectGroupKey,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !expanded {
+            self.chat_limits.remove(key);
+        }
         if let Some(mw) = self.multi_workspace.upgrade() {
             mw.update(cx, |mw, cx| {
                 if let Some(state) = mw.group_state_by_key_mut(key) {
@@ -1759,10 +1767,10 @@ impl Sidebar {
         let resolve_agent_icon = |agent_id: &AgentId| -> (IconName, Option<SharedString>) {
             let agent = Agent::from(agent_id.clone());
             let icon = match agent {
-                Agent::NativeAgent => IconName::ZedAgent,
+                Agent::NativeAgent => IconName::AiClaude,
                 Agent::Custom { .. } => IconName::Terminal,
 
-                _ => IconName::ZedAgent,
+                _ => IconName::AiClaude,
             };
             let icon_from_external_svg = agent_server_store
                 .as_ref()
@@ -1965,8 +1973,6 @@ impl Sidebar {
                             highlight_positions: Vec::new(),
                             worktrees,
                             diff_stats: DiffStats::default(),
-                            running_subagent_count: 0,
-                            message_count: 0,
                             is_from_terminal: false,
                         })
                     };
@@ -2369,10 +2375,6 @@ impl Sidebar {
             }),
             Local::now().date_naive(),
         );
-        let project_count = groups
-            .iter()
-            .filter(|group| !group.key.path_list().paths().is_empty())
-            .count();
 
         self.contents = SidebarContents {
             entries,
@@ -2380,7 +2382,6 @@ impl Sidebar {
             notified_terminals,
             project_header_indices,
             date_headings,
-            project_count,
             has_open_projects,
         };
     }
@@ -2709,7 +2710,6 @@ impl Sidebar {
                         key: key.clone(),
                         has_threads: *has_threads,
                         is_collapsed,
-                        is_hidden: self.hides_project_header(is_collapsed),
                         follows_chats: self.follows_chats(ix),
                     }
                 }
@@ -2739,12 +2739,11 @@ impl Sidebar {
             .rev()
             .copied()
             .find(|header_ix| *header_ix <= ix)?;
-        let Some(ListEntry::ProjectHeader { key, is_active, .. }) =
-            self.contents.entries.get(header_ix)
+        let Some(ListEntry::ProjectHeader { is_active, .. }) = self.contents.entries.get(header_ix)
         else {
             return None;
         };
-        if header_ix == ix || self.hides_project_header(self.is_group_collapsed(key, cx)) {
+        if header_ix == ix {
             return None;
         }
         let colors = cx.theme().colors();
@@ -2753,30 +2752,6 @@ impl Sidebar {
         } else {
             colors.border_variant.blend(colors.text.opacity(0.1))
         })
-    }
-
-    fn hides_project_header(&self, is_collapsed: bool) -> bool {
-        self.contents.project_count == 1
-            && !is_collapsed
-            && matches!(
-                self.contents.entries.first(),
-                Some(ListEntry::ProjectHeader {
-                    is_active: true,
-                    ..
-                })
-            )
-    }
-
-    fn is_selectable(&self, ix: usize, cx: &App) -> bool {
-        match self.contents.entries.get(ix) {
-            Some(ListEntry::ProjectHeader { key, .. }) => {
-                !self.hides_project_header(self.is_group_collapsed(key, cx))
-            }
-            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::ShowMore { .. }) => {
-                true
-            }
-            None => false,
-        }
     }
 
     /// Detects drafts that just went from empty back to having content and
@@ -2908,15 +2883,6 @@ impl Sidebar {
                     .entry(ix)
                     .or_default();
 
-                if self.hides_project_header(self.is_group_collapsed(key, cx)) {
-                    return div()
-                        .w_full()
-                        .when(!*has_threads, |this| {
-                            this.px_1().child(Self::render_no_chats_in_project(cx))
-                        })
-                        .into_any_element();
-                }
-
                 self.render_project_header(
                     ix,
                     false,
@@ -2935,11 +2901,9 @@ impl Sidebar {
             ListEntry::Terminal(terminal) => {
                 self.render_terminal(ix, terminal, is_active, is_selected, cx)
             }
-            ListEntry::ShowMore {
-                key,
-                hidden,
-                can_show_less,
-            } => Self::render_show_more(ix, key, hidden.len(), *can_show_less, is_selected, cx),
+            ListEntry::ShowMore { key, hidden } => {
+                Self::render_show_more(ix, key, hidden.len(), is_selected, cx)
+            }
         };
 
         v_flex()
@@ -3164,6 +3128,7 @@ impl Sidebar {
                                     &group_name,
                                     cx,
                                 ))
+                                .children(self.render_show_latest(ix, id_prefix, key, cx))
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 }),
@@ -3248,8 +3213,6 @@ impl Sidebar {
             .collect::<Vec<_>>();
         // The row that shows a single chat would take as much space as the chat.
         let shows_all = is_shown.iter().filter(|is_shown| !**is_shown).count() <= 1;
-        let can_show_less =
-            limit > INITIAL_CHATS_PER_PROJECT && chats.len() > INITIAL_CHATS_PER_PROJECT + 1;
 
         let mut shown = Vec::new();
         let mut hidden = Vec::new();
@@ -3260,11 +3223,10 @@ impl Sidebar {
                 hidden.push(entry);
             }
         }
-        if !hidden.is_empty() || can_show_less {
+        if !hidden.is_empty() {
             shown.push(ListEntry::ShowMore {
                 key: key.clone(),
                 hidden,
-                can_show_less,
             });
         }
         shown
@@ -3282,18 +3244,18 @@ impl Sidebar {
         self.chat_limits.remove(key);
         self.update_entries(cx);
 
-        // The rows above are gone, so keep the end of this project in view.
-        let row = EntryId::ShowMore(key.clone());
-        let row_ix = self
+        // The chats that were in view can be gone, so go back to the start of the project.
+        let header = EntryId::Project(key.clone());
+        let header_ix = self
             .contents
             .entries
             .iter()
-            .position(|entry| entry.id() == row);
+            .position(|entry| entry.id() == header);
         if self.selection.is_some() {
-            self.selection = row_ix;
+            self.selection = header_ix;
         }
-        if let Some(row_ix) = row_ix {
-            self.list_state.scroll_to_reveal_item(row_ix);
+        if let Some(header_ix) = header_ix {
+            self.list_state.scroll_to_reveal_item(header_ix);
         }
     }
 
@@ -3301,18 +3263,12 @@ impl Sidebar {
         ix: usize,
         key: &ProjectGroupKey,
         hidden_count: usize,
-        can_show_less: bool,
         is_selected: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let button = |id: &'static str, label: String| {
-            Button::new((id, ix), label)
-                .label_size(LabelSize::Small)
-                .color(Color::Muted)
-        };
+        let key = key.clone();
         h_flex()
             .w_full()
-            .justify_between()
             .rounded_md()
             .border_1()
             .border_color(if is_selected {
@@ -3320,51 +3276,55 @@ impl Sidebar {
             } else {
                 gpui::transparent_black()
             })
-            .when(hidden_count > 0, |this| {
-                let key = key.clone();
-                this.child(
-                    button("show-more-chats", format!("Show more ({hidden_count})"))
-                        .start_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.show_more_chats(&key, cx);
-                        })),
+            .child(
+                Button::new(
+                    ("show-more-chats", ix),
+                    format!("Show more ({hidden_count})"),
                 )
-            })
-            .when(can_show_less, |this| {
-                let key = key.clone();
-                this.child(
-                    button("show-less-chats", "Show less".into()).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.show_less_chats(&key, cx);
-                        },
-                    )),
+                .label_size(LabelSize::Small)
+                .color(Color::Muted)
+                .start_icon(
+                    Icon::new(IconName::ChevronDown)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
                 )
-            })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_more_chats(&key, cx);
+                })),
+            )
             .into_any_element()
     }
 
-    fn render_no_chats_in_project(cx: &App) -> impl IntoElement + use<> {
-        h_flex()
-            .px_2()
-            .pt_1()
-            .pb_2()
-            .gap(px(7.))
-            .child(
-                Icon::new(IconName::Circle)
-                    .size(IconSize::Small)
-                    .color(Color::Custom(
-                        cx.theme().colors().icon_placeholder.opacity(0.1),
-                    )),
+    /// Goes back to the newest chats. It is in the header, which stays in view while scrolling.
+    fn render_show_latest(
+        &self,
+        ix: usize,
+        id_prefix: &str,
+        key: &ProjectGroupKey,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        if self.has_filter_query(cx) || !self.chat_limits.contains_key(key) {
+            return None;
+        }
+        let key = key.clone();
+        Some(
+            Button::new(
+                SharedString::from(format!("{id_prefix}show-latest-chats-{ix}")),
+                format!("Latest {INITIAL_CHATS_PER_PROJECT}"),
             )
-            .child(
-                Label::new("No chats yet")
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
+            .style(ButtonStyle::Filled)
+            .size(ButtonSize::Compact)
+            .label_size(LabelSize::Small)
+            .start_icon(
+                Icon::new(IconName::ChevronUp)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
             )
+            .tooltip(Tooltip::text("Hide the Older Chats Again"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.show_less_chats(&key, cx);
+            })),
+        )
     }
 
     fn render_new_thread_button(
@@ -4131,9 +4091,6 @@ impl Sidebar {
         else {
             return None;
         };
-        if self.hides_project_header(self.is_group_collapsed(key, cx)) {
-            return None;
-        }
 
         let is_focused = self.focus_handle.is_focused(window);
         let is_selected = is_focused && self.selection == Some(header_idx);
@@ -4497,20 +4454,18 @@ impl Sidebar {
     }
 
     fn select_next(&mut self, _: &SelectNext, _window: &mut Window, cx: &mut Context<Self>) {
-        let entry_count = self.contents.entries.len();
-        let start = self.selection.map_or(0, |ix| ix + 1);
-        let next = (0..entry_count)
-            .map(|offset| (start + offset) % entry_count)
-            .find(|&ix| self.is_selectable(ix, cx));
-        if let Some(next) = next {
+        let next = match self.selection {
+            Some(ix) if ix + 1 < self.contents.entries.len() => ix + 1,
+            _ => 0,
+        };
+        if !self.contents.entries.is_empty() {
             self.select_entry(next, cx);
         }
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
         let end = self.selection.unwrap_or(self.contents.entries.len());
-        let previous = (0..end).rev().find(|&ix| self.is_selectable(ix, cx));
-        if let Some(previous) = previous {
+        if let Some(previous) = end.checked_sub(1) {
             self.select_entry(previous, cx);
         } else if self.selection.is_some() {
             self.selection = None;
@@ -4520,17 +4475,13 @@ impl Sidebar {
     }
 
     fn select_first(&mut self, _: &SelectFirst, _window: &mut Window, cx: &mut Context<Self>) {
-        let first = (0..self.contents.entries.len()).find(|&ix| self.is_selectable(ix, cx));
-        if let Some(first) = first {
-            self.select_entry(first, cx);
+        if !self.contents.entries.is_empty() {
+            self.select_entry(0, cx);
         }
     }
 
     fn select_last(&mut self, _: &SelectLast, _window: &mut Window, cx: &mut Context<Self>) {
-        let last = (0..self.contents.entries.len())
-            .rev()
-            .find(|&ix| self.is_selectable(ix, cx));
-        if let Some(last) = last {
+        if let Some(last) = self.contents.entries.len().checked_sub(1) {
             self.select_entry(last, cx);
         }
     }
@@ -4581,13 +4532,9 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, false, window, cx);
             }
-            ListEntry::ShowMore { key, hidden, .. } => {
+            ListEntry::ShowMore { key, .. } => {
                 let key = key.clone();
-                if hidden.is_empty() {
-                    self.show_less_chats(&key, cx);
-                } else {
-                    self.show_more_chats(&key, cx);
-                }
+                self.show_more_chats(&key, cx);
             }
         }
     }
@@ -5328,6 +5275,7 @@ impl Sidebar {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.chat_limits.clear();
         if let Some(mw) = self.multi_workspace.upgrade() {
             mw.update(cx, |mw, _cx| {
                 mw.set_all_groups_expanded(false);
@@ -6892,6 +6840,15 @@ impl Sidebar {
                 mw.set_sidebar_overlay(None, cx);
             });
         }
+        cx.notify();
+    }
+
+    /// The switcher, which the chat window has to draw itself.
+    pub(crate) fn chat_window_overlay(&self) -> Option<gpui::AnyView> {
+        self.thread_switcher
+            .clone()
+            .filter(|_| self.is_in_chat_window)
+            .map(Into::into)
     }
 
     fn on_toggle_thread_switcher(
@@ -7139,7 +7096,9 @@ impl Sidebar {
 
         self.thread_switcher = Some(thread_switcher);
         self._thread_switcher_subscriptions = subscriptions;
-        if let Some(mw) = self.multi_workspace.upgrade() {
+        if self.is_in_chat_window {
+            cx.notify();
+        } else if let Some(mw) = self.multi_workspace.upgrade() {
             mw.update(cx, |mw, cx| {
                 mw.set_sidebar_overlay(Some(overlay_view), cx);
             });
@@ -7238,7 +7197,7 @@ impl Sidebar {
             .base_bg(sidebar_bg)
             .without_icon()
             .status(thread.status)
-            .when_some(thread.detail(), |this, detail| this.detail(detail))
+            .when(is_draft, |this| this.detail("Draft"))
             .worktrees(worktrees)
             .timestamp(timestamp)
             .timestamp_beside_title()
@@ -8301,43 +8260,26 @@ impl Sidebar {
             traffic_lights,
             left: left_window_controls,
             right: right_window_controls,
-        } = SidebarWindowControls::new(self.side(cx), window, cx);
-        let title_bar_visible = TitleBarSettings::is_title_bar_visible(window, cx);
+        } = if self.is_in_chat_window {
+            // That window has a title bar above the chat list.
+            SidebarWindowControls {
+                traffic_lights: false,
+                left: false,
+                right: false,
+            }
+        } else {
+            SidebarWindowControls::new(self.side(cx), window, cx)
+        };
+        let title_bar_visible =
+            !self.is_in_chat_window && TitleBarSettings::is_title_bar_visible(window, cx);
         let header_height = if title_bar_visible {
             platform_title_bar_height(window)
         } else {
             Tab::container_height(cx)
         };
 
-        let group_name = SharedString::new_static("sidebar-header");
-        let current_project = match self.contents.entries.first() {
-            Some(ListEntry::ProjectHeader {
-                key,
-                label,
-                is_active: true,
-                has_threads,
-                ..
-            }) => Some((key.clone(), label.clone(), *has_threads)),
-            _ => None,
-        };
-        let project_name = current_project.as_ref().map(|(_, label, _)| label.clone());
-        let project_menu = current_project
-            .filter(|(key, _, _)| self.hides_project_header(self.is_group_collapsed(key, cx)))
-            .map(|(key, _, has_threads)| {
-                self.render_project_header_ellipsis_menu(
-                    0,
-                    "title-",
-                    &key,
-                    true,
-                    has_threads,
-                    &group_name,
-                    cx,
-                )
-            });
-
         h_flex()
             .debug_selector(|| "sidebar-header".into())
-            .group(&group_name)
             .flex_none()
             .h(header_height)
             .map(|header| {
@@ -8376,20 +8318,7 @@ impl Sidebar {
                         .ml_1()
                         .child(Label::new("Chats").weight(gpui::FontWeight::SEMIBOLD)),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when_some(project_name, |this, project_name| {
-                            this.child(
-                                Label::new(project_name)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            )
-                        }),
-                )
-                .children(project_menu)
+                .child(div().flex_1())
                 .child(self.render_new_chat_button(cx))
             })
             .when(right_window_controls, |this| {
@@ -8539,7 +8468,9 @@ impl Sidebar {
             .p_1()
             .gap_1()
             .when(on_right, |this| this.flex_row_reverse())
-            .child(self.render_sidebar_toggle_button(cx))
+            .when(!self.is_in_chat_window, |this| {
+                this.child(self.render_sidebar_toggle_button(cx))
+            })
             .child(
                 IconButton::new("history", IconName::Clock)
                     .icon_size(IconSize::Small)
@@ -8557,7 +8488,10 @@ impl Sidebar {
                     })),
             )
             .child(div().flex_1())
-            .child(self.render_recent_projects_button(cx))
+            // Projects open in the code window.
+            .when(!self.is_in_chat_window, |this| {
+                this.child(self.render_recent_projects_button(cx))
+            })
     }
 
     fn active_workspace(&self, cx: &App) -> Option<Entity<Workspace>> {
@@ -9204,18 +9138,6 @@ fn all_thread_infos_for_workspace(
 
             let diff_stats = thread.action_log().read(cx).diff_stats(cx);
 
-            let running_subagent_count = conversation_view.read(cx).running_subagent_count(cx);
-            let message_count = thread
-                .entries()
-                .iter()
-                .filter(|entry| {
-                    matches!(
-                        entry,
-                        AgentThreadEntry::UserMessage(_) | AgentThreadEntry::AssistantMessage(_)
-                    )
-                })
-                .count();
-
             Some(ActiveThreadInfo {
                 session_id,
                 title,
@@ -9225,8 +9147,6 @@ fn all_thread_infos_for_workspace(
                 is_background,
                 is_title_generating,
                 diff_stats,
-                running_subagent_count,
-                message_count,
             })
         });
 

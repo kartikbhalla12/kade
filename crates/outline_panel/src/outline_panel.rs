@@ -41,7 +41,7 @@ use std::{
 
 use outline_panel_settings::{DockSide, FolderIndicator, OutlinePanelSettings, ShowIndentGuides};
 use project::{File, Fs, Project, ProjectPath};
-use search::{BufferSearchBar, ProjectSearchView};
+use search::BufferSearchBar;
 use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore};
 use theme::{GlobalTheme, SyntaxTheme};
@@ -158,7 +158,6 @@ enum ItemsDisplayMode {
 
 #[derive(Debug)]
 struct SearchState {
-    kind: SearchKind,
     query: String,
     matches: Vec<(Range<editor::Anchor>, Arc<OnceLock<SearchData>>)>,
     highlight_search_match_tx: async_channel::Sender<HighlightArguments>,
@@ -174,7 +173,6 @@ struct HighlightArguments {
 
 impl SearchState {
     fn new(
-        kind: SearchKind,
         query: String,
         previous_matches: HashMap<Range<editor::Anchor>, Arc<OnceLock<SearchData>>>,
         new_matches: Vec<Range<editor::Anchor>>,
@@ -185,7 +183,6 @@ impl SearchState {
         let (highlight_search_match_tx, highlight_search_match_rx) = async_channel::unbounded();
         let (notify_tx, notify_rx) = async_channel::unbounded::<()>();
         Self {
-            kind,
             query,
             matches: new_matches
                 .into_iter()
@@ -677,14 +674,7 @@ enum PanelEntry {
 #[derive(Clone, Debug)]
 struct SearchEntry {
     match_range: Range<editor::Anchor>,
-    kind: SearchKind,
     render_data: Arc<OnceLock<SearchData>>,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-enum SearchKind {
-    Project,
-    Buffer,
 }
 
 #[derive(Clone, Debug)]
@@ -712,15 +702,13 @@ impl PartialEq for PanelEntry {
             (
                 Self::Search(SearchEntry {
                     match_range: match_range_a,
-                    kind: kind_a,
                     ..
                 }),
                 Self::Search(SearchEntry {
                     match_range: match_range_b,
-                    kind: kind_b,
                     ..
                 }),
-            ) => match_range_a == match_range_b && kind_a == kind_b,
+            ) => match_range_a == match_range_b,
             _ => false,
         }
     }
@@ -2810,7 +2798,6 @@ impl OutlinePanel {
         multi_buffer_snapshot: Option<&MultiBufferSnapshot>,
         match_range: &Range<editor::Anchor>,
         render_data: &Arc<OnceLock<SearchData>>,
-        kind: SearchKind,
         depth: usize,
         string_match: Option<&StringMatch>,
         window: &mut Window,
@@ -2884,7 +2871,6 @@ impl OutlinePanel {
         };
         Some(self.entry_element(
             PanelEntry::Search(SearchEntry {
-                kind,
                 match_range: match_range.clone(),
                 render_data: render_data.clone(),
             }),
@@ -4830,68 +4816,41 @@ impl OutlinePanel {
             return false;
         }
 
-        let project_search = self
-            .active_item()
-            .and_then(|item| item.downcast::<ProjectSearchView>());
-
         let buffer_search_matches = self
             .active_editor()
             .map(|active_editor| {
                 active_editor.update(cx, |editor, cx| editor.get_matches(window, cx).0)
             })
             .unwrap_or_default();
-        let project_search_matches = if buffer_search_matches.is_empty() {
-            project_search
-                .as_ref()
-                .map(|project_search| project_search.read(cx).get_matches(cx))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
 
         let mut update_cached_entries = false;
-        if buffer_search_matches.is_empty() && project_search_matches.is_empty() {
+        if buffer_search_matches.is_empty() {
             if matches!(self.mode, ItemsDisplayMode::Search(_)) {
                 self.mode = ItemsDisplayMode::Outline;
                 update_cached_entries = true;
             }
         } else {
-            let (kind, new_search_matches, new_search_query) = if buffer_search_matches.is_empty() {
-                (
-                    SearchKind::Project,
-                    project_search_matches,
-                    project_search
-                        .map(|project_search| project_search.read(cx).search_query_text(cx))
-                        .unwrap_or_default(),
-                )
-            } else {
-                let buffer_search = self
-                    .active_item()
-                    .as_deref()
-                    .and_then(|active_item| {
-                        self.workspace
-                            .upgrade()
-                            .and_then(|workspace| workspace.read(cx).pane_for(active_item))
-                    })
-                    .and_then(|pane| {
-                        pane.read(cx)
-                            .toolbar()
-                            .read(cx)
-                            .item_of_type::<BufferSearchBar>()
-                    });
-                (
-                    SearchKind::Buffer,
-                    buffer_search_matches,
-                    buffer_search
-                        .map(|buffer_search| buffer_search.read(cx).query(cx))
-                        .unwrap_or_default(),
-                )
-            };
+            let new_search_matches = buffer_search_matches;
+            let new_search_query = self
+                .active_item()
+                .as_deref()
+                .and_then(|active_item| {
+                    self.workspace
+                        .upgrade()
+                        .and_then(|workspace| workspace.read(cx).pane_for(active_item))
+                })
+                .and_then(|pane| {
+                    pane.read(cx)
+                        .toolbar()
+                        .read(cx)
+                        .item_of_type::<BufferSearchBar>()
+                })
+                .map(|buffer_search| buffer_search.read(cx).query(cx))
+                .unwrap_or_default();
 
             let changed = match &self.mode {
                 ItemsDisplayMode::Search(current) => {
                     current.query != new_search_query
-                        || current.kind != kind
                         || current.matches.len() != new_search_matches.len()
                         || current
                             .matches
@@ -4903,13 +4862,10 @@ impl OutlinePanel {
             };
             if changed {
                 let previous_matches = match &mut self.mode {
-                    ItemsDisplayMode::Search(current) if current.kind == kind => {
-                        current.matches.drain(..).collect()
-                    }
+                    ItemsDisplayMode::Search(current) => current.matches.drain(..).collect(),
                     _ => HashMap::default(),
                 };
                 self.mode = ItemsDisplayMode::Search(SearchState::new(
-                    kind,
                     new_search_query,
                     previous_matches,
                     new_search_matches,
@@ -5089,10 +5045,9 @@ impl OutlinePanel {
         is_singleton: bool,
         cx: &mut Context<Self>,
     ) {
-        let ItemsDisplayMode::Search(search_state) = &self.mode else {
+        if !matches!(self.mode, ItemsDisplayMode::Search(_)) {
             return;
-        };
-        let kind = search_state.kind;
+        }
 
         let (buffer_id, excerpts) = match parent_entry {
             FsEntry::Directory(_) => return,
@@ -5145,7 +5100,6 @@ impl OutlinePanel {
                 track_matches,
                 PanelEntry::Search(SearchEntry {
                     match_range: match_range.clone(),
-                    kind,
                     render_data: Arc::clone(search_data),
                 }),
                 depth,
@@ -5381,13 +5335,10 @@ impl OutlinePanel {
                                 PanelEntry::Search(SearchEntry {
                                     match_range,
                                     render_data,
-                                    kind,
-                                    ..
                                 }) => outline_panel.render_search_match(
                                     multi_buffer_snapshot.as_ref(),
                                     &match_range,
                                     &render_data,
-                                    kind,
                                     cached_entry.depth,
                                     cached_entry.string_match.as_ref(),
                                     window,
@@ -6010,13 +5961,10 @@ mod tests {
     use language::{self, FakeLspAdapter, markdown_lang, rust_lang};
     use pretty_assertions::assert_eq;
     use project::FakeFs;
-    use search::{
-        buffer_search,
-        project_search::{self, perform_project_search},
-    };
+    use search::buffer_search;
     use serde_json::json;
     use util::{path, rel_path::rel_path};
-    use workspace::{MultiWorkspace, OpenOptions, OpenVisible, ToolbarItemView};
+    use workspace::{MultiWorkspace, OpenOptions, OpenVisible, ToolbarItemView as _};
 
     use super::*;
 
@@ -6103,752 +6051,6 @@ mod tests {
             assert!(!panel.active);
             assert!(panel.outline_fetch_tasks.is_empty());
             assert_eq!(panel.buffers.len(), 2);
-        });
-    }
-
-    #[gpui::test(iterations = 10)]
-    async fn test_project_search_results_toggling(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.background_executor.clone());
-        let root = path!("/rust-analyzer");
-        populate_with_test_ra_project(&fs, root).await;
-        let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
-        project.read_with(cx, |project, _| project.languages().add(rust_lang()));
-        let (window, workspace) = add_outline_panel(&project, cx).await;
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let outline_panel = outline_panel(&workspace, cx);
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.set_active(true, window, cx)
-        });
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            ProjectSearchView::deploy_search(
-                workspace,
-                &workspace::DeploySearch::default(),
-                window,
-                cx,
-            )
-        });
-        let search_view = workspace.update_in(cx, |workspace, _window, cx| {
-            workspace
-                .active_pane()
-                .read(cx)
-                .items()
-                .find_map(|item| item.downcast::<ProjectSearchView>())
-                .expect("Project search view expected to appear after new search event trigger")
-        });
-
-        let query = "param_names_for_lifetime_elision_hints";
-        perform_project_search(&search_view, query, cx);
-        search_view.update(cx, |search_view, cx| {
-            search_view
-                .results_editor()
-                .update(cx, |results_editor, cx| {
-                    assert_eq!(
-                        results_editor.display_text(cx).match_indices(query).count(),
-                        9
-                    );
-                });
-        });
-
-        let all_matches = r#"rust-analyzer/
-  crates/
-    ide/src/
-      inlay_hints/
-        fn_lifetime_fn.rs
-          search: match config.«param_names_for_lifetime_elision_hints» {
-          search: allocated_lifetimes.push(if config.«param_names_for_lifetime_elision_hints» {
-          search: Some(it) if config.«param_names_for_lifetime_elision_hints» => {
-          search: InlayHintsConfig { «param_names_for_lifetime_elision_hints»: true, ..TEST_CONFIG },
-      inlay_hints.rs
-        search: pub «param_names_for_lifetime_elision_hints»: bool,
-        search: «param_names_for_lifetime_elision_hints»: self
-      static_index.rs
-        search: «param_names_for_lifetime_elision_hints»: false,
-    rust-analyzer/src/
-      cli/
-        analysis_stats.rs
-          search: «param_names_for_lifetime_elision_hints»: true,
-      config.rs
-        search: «param_names_for_lifetime_elision_hints»: self"#
-            .to_string();
-
-        let select_first_in_all_matches = |line_to_select: &str| {
-            assert!(
-                all_matches.contains(line_to_select),
-                "`{line_to_select}` was not found in all matches `{all_matches}`"
-            );
-            all_matches.replacen(
-                line_to_select,
-                &format!("{line_to_select}{SELECTED_MARKER}"),
-                1,
-            )
-        };
-
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                select_first_in_all_matches(
-                    "search: match config.«param_names_for_lifetime_elision_hints» {"
-                )
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.select_parent(&SelectParent, window, cx);
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                select_first_in_all_matches("fn_lifetime_fn.rs")
-            );
-        });
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.collapse_selected_entry(&CollapseSelectedEntry, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                format!(
-                    r#"rust-analyzer/
-  crates/
-    ide/src/
-      inlay_hints/
-        fn_lifetime_fn.rs{SELECTED_MARKER}
-      inlay_hints.rs
-        search: pub «param_names_for_lifetime_elision_hints»: bool,
-        search: «param_names_for_lifetime_elision_hints»: self
-      static_index.rs
-        search: «param_names_for_lifetime_elision_hints»: false,
-    rust-analyzer/src/
-      cli/
-        analysis_stats.rs
-          search: «param_names_for_lifetime_elision_hints»: true,
-      config.rs
-        search: «param_names_for_lifetime_elision_hints»: self"#,
-                )
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.expand_all_entries(&ExpandAllEntries, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.select_parent(&SelectParent, window, cx);
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                select_first_in_all_matches("inlay_hints/")
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.select_parent(&SelectParent, window, cx);
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                select_first_in_all_matches("ide/src/")
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.collapse_selected_entry(&CollapseSelectedEntry, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                format!(
-                    r#"rust-analyzer/
-  crates/
-    ide/src/{SELECTED_MARKER}
-    rust-analyzer/src/
-      cli/
-        analysis_stats.rs
-          search: «param_names_for_lifetime_elision_hints»: true,
-      config.rs
-        search: «param_names_for_lifetime_elision_hints»: self"#,
-                )
-            );
-        });
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.expand_selected_entry(&ExpandSelectedEntry, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                select_first_in_all_matches("ide/src/")
-            );
-        });
-    }
-
-    #[gpui::test(iterations = 10)]
-    async fn test_item_filtering(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.background_executor.clone());
-        let root = path!("/rust-analyzer");
-        populate_with_test_ra_project(&fs, root).await;
-        let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
-        project.read_with(cx, |project, _| project.languages().add(rust_lang()));
-        let (window, workspace) = add_outline_panel(&project, cx).await;
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let outline_panel = outline_panel(&workspace, cx);
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.set_active(true, window, cx)
-        });
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            ProjectSearchView::deploy_search(
-                workspace,
-                &workspace::DeploySearch::default(),
-                window,
-                cx,
-            )
-        });
-        let search_view = workspace.update_in(cx, |workspace, _window, cx| {
-            workspace
-                .active_pane()
-                .read(cx)
-                .items()
-                .find_map(|item| item.downcast::<ProjectSearchView>())
-                .expect("Project search view expected to appear after new search event trigger")
-        });
-
-        let query = "param_names_for_lifetime_elision_hints";
-        perform_project_search(&search_view, query, cx);
-        search_view.update(cx, |search_view, cx| {
-            search_view
-                .results_editor()
-                .update(cx, |results_editor, cx| {
-                    assert_eq!(
-                        results_editor.display_text(cx).match_indices(query).count(),
-                        9
-                    );
-                });
-        });
-        let all_matches = r#"rust-analyzer/
-  crates/
-    ide/src/
-      inlay_hints/
-        fn_lifetime_fn.rs
-          search: match config.«param_names_for_lifetime_elision_hints» {
-          search: allocated_lifetimes.push(if config.«param_names_for_lifetime_elision_hints» {
-          search: Some(it) if config.«param_names_for_lifetime_elision_hints» => {
-          search: InlayHintsConfig { «param_names_for_lifetime_elision_hints»: true, ..TEST_CONFIG },
-      inlay_hints.rs
-        search: pub «param_names_for_lifetime_elision_hints»: bool,
-        search: «param_names_for_lifetime_elision_hints»: self
-      static_index.rs
-        search: «param_names_for_lifetime_elision_hints»: false,
-    rust-analyzer/src/
-      cli/
-        analysis_stats.rs
-          search: «param_names_for_lifetime_elision_hints»: true,
-      config.rs
-        search: «param_names_for_lifetime_elision_hints»: self"#
-            .to_string();
-
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    None,
-                    cx,
-                ),
-                all_matches,
-            );
-        });
-
-        let filter_text = "a";
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.filter_editor.update(cx, |filter_editor, cx| {
-                filter_editor.set_text(filter_text, window, cx);
-            });
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    None,
-                    cx,
-                ),
-                all_matches
-                    .lines()
-                    .skip(1) // `/rust-analyzer/` is a root entry with path `` and it will be filtered out
-                    .filter(|item| item.contains(filter_text))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.filter_editor.update(cx, |filter_editor, cx| {
-                filter_editor.set_text("", window, cx);
-            });
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    None,
-                    cx,
-                ),
-                all_matches,
-            );
-        });
-    }
-
-    #[gpui::test(iterations = 10)]
-    async fn test_item_opening(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.background_executor.clone());
-        let root = path!("/rust-analyzer");
-        populate_with_test_ra_project(&fs, root).await;
-        let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
-        project.read_with(cx, |project, _| project.languages().add(rust_lang()));
-        let (window, workspace) = add_outline_panel(&project, cx).await;
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let outline_panel = outline_panel(&workspace, cx);
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.set_active(true, window, cx)
-        });
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            ProjectSearchView::deploy_search(
-                workspace,
-                &workspace::DeploySearch::default(),
-                window,
-                cx,
-            )
-        });
-        let search_view = workspace.update_in(cx, |workspace, _window, cx| {
-            workspace
-                .active_pane()
-                .read(cx)
-                .items()
-                .find_map(|item| item.downcast::<ProjectSearchView>())
-                .expect("Project search view expected to appear after new search event trigger")
-        });
-
-        let query = "param_names_for_lifetime_elision_hints";
-        perform_project_search(&search_view, query, cx);
-        search_view.update(cx, |search_view, cx| {
-            search_view
-                .results_editor()
-                .update(cx, |results_editor, cx| {
-                    assert_eq!(
-                        results_editor.display_text(cx).match_indices(query).count(),
-                        9
-                    );
-                });
-        });
-        let all_matches = r#"rust-analyzer/
-  crates/
-    ide/src/
-      inlay_hints/
-        fn_lifetime_fn.rs
-          search: match config.«param_names_for_lifetime_elision_hints» {
-          search: allocated_lifetimes.push(if config.«param_names_for_lifetime_elision_hints» {
-          search: Some(it) if config.«param_names_for_lifetime_elision_hints» => {
-          search: InlayHintsConfig { «param_names_for_lifetime_elision_hints»: true, ..TEST_CONFIG },
-      inlay_hints.rs
-        search: pub «param_names_for_lifetime_elision_hints»: bool,
-        search: «param_names_for_lifetime_elision_hints»: self
-      static_index.rs
-        search: «param_names_for_lifetime_elision_hints»: false,
-    rust-analyzer/src/
-      cli/
-        analysis_stats.rs
-          search: «param_names_for_lifetime_elision_hints»: true,
-      config.rs
-        search: «param_names_for_lifetime_elision_hints»: self"#
-            .to_string();
-        let select_first_in_all_matches = |line_to_select: &str| {
-            assert!(
-                all_matches.contains(line_to_select),
-                "`{line_to_select}` was not found in all matches `{all_matches}`"
-            );
-            all_matches.replacen(
-                line_to_select,
-                &format!("{line_to_select}{SELECTED_MARKER}"),
-                1,
-            )
-        };
-        let clear_outline_metadata = |input: &str| {
-            input
-                .replace("search: ", "")
-                .replace("«", "")
-                .replace("»", "")
-        };
-
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-
-        let active_editor = outline_panel.read_with(cx, |outline_panel, _| {
-            outline_panel
-                .active_editor()
-                .expect("should have an active editor open")
-        });
-        let initial_outline_selection =
-            "search: match config.«param_names_for_lifetime_elision_hints» {";
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                select_first_in_all_matches(initial_outline_selection)
-            );
-            assert_eq!(
-                selected_row_text(&active_editor, cx),
-                clear_outline_metadata(initial_outline_selection),
-                "Should place the initial editor selection on the corresponding search result"
-            );
-
-            outline_panel.select_next(&SelectNext, window, cx);
-            outline_panel.select_next(&SelectNext, window, cx);
-        });
-
-        let navigated_outline_selection =
-            "search: Some(it) if config.«param_names_for_lifetime_elision_hints» => {";
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                select_first_in_all_matches(navigated_outline_selection)
-            );
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        outline_panel.update(cx, |_, cx| {
-            assert_eq!(
-                selected_row_text(&active_editor, cx),
-                clear_outline_metadata(navigated_outline_selection),
-                "Should still have the initial caret position after SelectNext calls"
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.open_selected_entry(&OpenSelectedEntry, window, cx);
-        });
-        outline_panel.update(cx, |_outline_panel, cx| {
-            assert_eq!(
-                selected_row_text(&active_editor, cx),
-                clear_outline_metadata(navigated_outline_selection),
-                "After opening, should move the caret to the opened outline entry's position"
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.select_next(&SelectNext, window, cx);
-        });
-        let next_navigated_outline_selection = "search: InlayHintsConfig { «param_names_for_lifetime_elision_hints»: true, ..TEST_CONFIG },";
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                select_first_in_all_matches(next_navigated_outline_selection)
-            );
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        outline_panel.update(cx, |_outline_panel, cx| {
-            assert_eq!(
-                selected_row_text(&active_editor, cx),
-                clear_outline_metadata(next_navigated_outline_selection),
-                "Should again preserve the selection after another SelectNext call"
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.open_excerpts(&editor::actions::OpenExcerpts, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        let new_active_editor = outline_panel.read_with(cx, |outline_panel, _| {
-            outline_panel
-                .active_editor()
-                .expect("should have an active editor open")
-        });
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_ne!(
-                active_editor, new_active_editor,
-                "After opening an excerpt, new editor should be open"
-            );
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                "outline: pub(super) fn hints
-outline: fn hints_lifetimes_named  <==== selected"
-            );
-            assert_eq!(
-                selected_row_text(&new_active_editor, cx),
-                clear_outline_metadata(next_navigated_outline_selection),
-                "When opening the excerpt, should navigate to the place corresponding the outline entry"
-            );
-        });
-    }
-
-    #[gpui::test]
-    async fn test_multiple_worktrees(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.background_executor.clone());
-        fs.insert_tree(
-            path!("/root"),
-            json!({
-                "one": {
-                    "a.txt": "aaa aaa"
-                },
-                "two": {
-                    "b.txt": "a aaa"
-                }
-
-            }),
-        )
-        .await;
-        let project = Project::test(fs.clone(), [Path::new(path!("/root/one"))], cx).await;
-        let (window, workspace) = add_outline_panel(&project, cx).await;
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let outline_panel = outline_panel(&workspace, cx);
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.set_active(true, window, cx)
-        });
-
-        let items = workspace
-            .update_in(cx, |workspace, window, cx| {
-                workspace.open_paths(
-                    vec![PathBuf::from(path!("/root/two"))],
-                    OpenOptions {
-                        visible: Some(OpenVisible::OnlyDirectories),
-                        ..Default::default()
-                    },
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .await;
-        assert_eq!(items.len(), 1, "Were opening another worktree directory");
-        assert!(
-            items[0].is_none(),
-            "Directory should be opened successfully"
-        );
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            ProjectSearchView::deploy_search(
-                workspace,
-                &workspace::DeploySearch::default(),
-                window,
-                cx,
-            )
-        });
-        let search_view = workspace.update_in(cx, |workspace, _window, cx| {
-            workspace
-                .active_pane()
-                .read(cx)
-                .items()
-                .find_map(|item| item.downcast::<ProjectSearchView>())
-                .expect("Project search view expected to appear after new search event trigger")
-        });
-
-        let query = "aaa";
-        perform_project_search(&search_view, query, cx);
-        search_view.update(cx, |search_view, cx| {
-            search_view
-                .results_editor()
-                .update(cx, |results_editor, cx| {
-                    assert_eq!(
-                        results_editor.display_text(cx).match_indices(query).count(),
-                        3
-                    );
-                });
-        });
-
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"one/
-  a.txt
-    search: «aaa» aaa  <==== selected
-    search: aaa «aaa»
-two/
-  b.txt
-    search: a «aaa»"#
-                    .to_string(),
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.select_previous(&SelectPrevious, window, cx);
-            outline_panel.collapse_selected_entry(&CollapseSelectedEntry, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"one/
-  a.txt  <==== selected
-two/
-  b.txt
-    search: a «aaa»"#
-                    .to_string(),
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.select_next(&SelectNext, window, cx);
-            outline_panel.collapse_selected_entry(&CollapseSelectedEntry, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"one/
-  a.txt
-two/  <==== selected"#
-                    .to_string(),
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.expand_selected_entry(&ExpandSelectedEntry, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"one/
-  a.txt
-two/  <==== selected
-  b.txt
-    search: a «aaa»"#
-                    .to_string()
-            );
         });
     }
 
@@ -9467,296 +8669,6 @@ outline: struct OutlineEntryExcerpt
         });
     }
 
-    #[gpui::test(iterations = 10)]
-    async fn test_frontend_repo_structure(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let root = path!("/frontend-project");
-        let fs = FakeFs::new(cx.background_executor.clone());
-        fs.insert_tree(
-            root,
-            json!({
-                "public": {
-                    "lottie": {
-                        "syntax-tree.json": r#"{ "something": "static" }"#
-                    }
-                },
-                "src": {
-                    "app": {
-                        "(site)": {
-                            "(about)": {
-                                "jobs": {
-                                    "[slug]": {
-                                        "page.tsx": r#"static"#
-                                    }
-                                }
-                            },
-                            "(blog)": {
-                                "post": {
-                                    "[slug]": {
-                                        "page.tsx": r#"static"#
-                                    }
-                                }
-                            },
-                        }
-                    },
-                    "components": {
-                        "ErrorBoundary.tsx": r#"static"#,
-                    }
-                }
-
-            }),
-        )
-        .await;
-        let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
-        let (window, workspace) = add_outline_panel(&project, cx).await;
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let outline_panel = outline_panel(&workspace, cx);
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.set_active(true, window, cx)
-        });
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            ProjectSearchView::deploy_search(
-                workspace,
-                &workspace::DeploySearch::default(),
-                window,
-                cx,
-            )
-        });
-        let search_view = workspace.update_in(cx, |workspace, _window, cx| {
-            workspace
-                .active_pane()
-                .read(cx)
-                .items()
-                .find_map(|item| item.downcast::<ProjectSearchView>())
-                .expect("Project search view expected to appear after new search event trigger")
-        });
-
-        let query = "static";
-        perform_project_search(&search_view, query, cx);
-        search_view.update(cx, |search_view, cx| {
-            search_view
-                .results_editor()
-                .update(cx, |results_editor, cx| {
-                    assert_eq!(
-                        results_editor.display_text(cx).match_indices(query).count(),
-                        4
-                    );
-                });
-        });
-
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"frontend-project/
-  public/lottie/
-    syntax-tree.json
-      search: { "something": "«static»" }  <==== selected
-  src/
-    app/(site)/
-      (about)/jobs/[slug]/
-        page.tsx
-          search: «static»
-      (blog)/post/[slug]/
-        page.tsx
-          search: «static»
-    components/
-      ErrorBoundary.tsx
-        search: «static»"#
-                    .to_string()
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            // Move to 5th element in the list, 3 items down.
-            for _ in 0..2 {
-                outline_panel.select_next(&SelectNext, window, cx);
-            }
-            outline_panel.collapse_selected_entry(&CollapseSelectedEntry, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"frontend-project/
-  public/lottie/
-    syntax-tree.json
-      search: { "something": "«static»" }
-  src/
-    app/(site)/  <==== selected
-    components/
-      ErrorBoundary.tsx
-        search: «static»"#
-                    .to_string()
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            // Move to the next visible non-FS entry
-            for _ in 0..3 {
-                outline_panel.select_next(&SelectNext, window, cx);
-            }
-        });
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"frontend-project/
-  public/lottie/
-    syntax-tree.json
-      search: { "something": "«static»" }
-  src/
-    app/(site)/
-    components/
-      ErrorBoundary.tsx
-        search: «static»  <==== selected"#
-                    .to_string()
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel
-                .active_editor()
-                .expect("Should have an active editor")
-                .update(cx, |editor, cx| {
-                    editor.toggle_fold(&editor::actions::ToggleFold, window, cx)
-                });
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"frontend-project/
-  public/lottie/
-    syntax-tree.json
-      search: { "something": "«static»" }
-  src/
-    app/(site)/
-    components/
-      ErrorBoundary.tsx  <==== selected"#
-                    .to_string()
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel
-                .active_editor()
-                .expect("Should have an active editor")
-                .update(cx, |editor, cx| {
-                    editor.toggle_fold(&editor::actions::ToggleFold, window, cx)
-                });
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"frontend-project/
-  public/lottie/
-    syntax-tree.json
-      search: { "something": "«static»" }
-  src/
-    app/(site)/
-    components/
-      ErrorBoundary.tsx  <==== selected
-        search: «static»"#
-                    .to_string()
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.collapse_all_entries(&CollapseAllEntries, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"frontend-project/"#.to_string()
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.expand_all_entries(&ExpandAllEntries, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                r#"frontend-project/
-  public/lottie/
-    syntax-tree.json
-      search: { "something": "«static»" }
-  src/
-    app/(site)/
-      (about)/jobs/[slug]/
-        page.tsx
-          search: «static»
-      (blog)/post/[slug]/
-        page.tsx
-          search: «static»
-    components/
-      ErrorBoundary.tsx  <==== selected
-        search: «static»"#
-                    .to_string()
-            );
-        });
-    }
-
     async fn add_outline_panel(
         project: &Entity<Project>,
         cx: &mut TestAppContext,
@@ -10104,7 +9016,6 @@ outline: struct OutlineEntryExcerpt
             theme_settings::init(theme::LoadThemes::JustBase, cx);
 
             editor::init(cx);
-            project_search::init(cx);
             buffer_search::init(cx);
             super::init(cx);
 
@@ -10116,194 +9027,6 @@ outline: struct OutlineEntryExcerpt
         });
     }
 
-    // Based on https://github.com/rust-lang/rust-analyzer/
-    async fn populate_with_test_ra_project(fs: &FakeFs, root: &str) {
-        fs.insert_tree(
-            root,
-            json!({
-                    "crates": {
-                        "ide": {
-                            "src": {
-                                "inlay_hints": {
-                                    "fn_lifetime_fn.rs": r##"
-        pub(super) fn hints(
-            acc: &mut Vec<InlayHint>,
-            config: &InlayHintsConfig,
-            func: ast::Fn,
-        ) -> Option<()> {
-            // ... snip
-
-            let mut used_names: FxHashMap<SmolStr, usize> =
-                match config.param_names_for_lifetime_elision_hints {
-                    true => generic_param_list
-                        .iter()
-                        .flat_map(|gpl| gpl.lifetime_params())
-                        .filter_map(|param| param.lifetime())
-                        .filter_map(|lt| Some((SmolStr::from(lt.text().as_str().get(1..)?), 0)))
-                        .collect(),
-                    false => Default::default(),
-                };
-            {
-                let mut potential_lt_refs = potential_lt_refs.iter().filter(|&&(.., is_elided)| is_elided);
-                if self_param.is_some() && potential_lt_refs.next().is_some() {
-                    allocated_lifetimes.push(if config.param_names_for_lifetime_elision_hints {
-                        // self can't be used as a lifetime, so no need to check for collisions
-                        "'self".into()
-                    } else {
-                        gen_idx_name()
-                    });
-                }
-                potential_lt_refs.for_each(|(name, ..)| {
-                    let name = match name {
-                        Some(it) if config.param_names_for_lifetime_elision_hints => {
-                            if let Some(c) = used_names.get_mut(it.text().as_str()) {
-                                *c += 1;
-                                SmolStr::from(format!("'{text}{c}", text = it.text().as_str()))
-                            } else {
-                                used_names.insert(it.text().as_str().into(), 0);
-                                SmolStr::from_iter(["\'", it.text().as_str()])
-                            }
-                        }
-                        _ => gen_idx_name(),
-                    };
-                    allocated_lifetimes.push(name);
-                });
-            }
-
-            // ... snip
-        }
-
-        // ... snip
-
-            #[test]
-            fn hints_lifetimes_named() {
-                check_with_config(
-                    InlayHintsConfig { param_names_for_lifetime_elision_hints: true, ..TEST_CONFIG },
-                    r#"
-        fn nested_in<'named>(named: &        &X<      &()>) {}
-        //          ^'named1, 'named2, 'named3, $
-                                  //^'named1 ^'named2 ^'named3
-        "#,
-                );
-            }
-
-        // ... snip
-        "##,
-                                },
-                        "inlay_hints.rs": r#"
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct InlayHintsConfig {
-        // ... snip
-        pub param_names_for_lifetime_elision_hints: bool,
-        pub max_length: Option<usize>,
-        // ... snip
-    }
-
-    impl Config {
-        pub fn inlay_hints(&self) -> InlayHintsConfig {
-            InlayHintsConfig {
-                // ... snip
-                param_names_for_lifetime_elision_hints: self
-                    .inlayHints_lifetimeElisionHints_useParameterNames()
-                    .to_owned(),
-                max_length: self.inlayHints_maxLength().to_owned(),
-                // ... snip
-            }
-        }
-    }
-    "#,
-                        "static_index.rs": r#"
-// ... snip
-        fn add_file(&mut self, file_id: FileId) {
-            let current_crate = crates_for(self.db, file_id).pop().map(Into::into);
-            let folds = self.analysis.folding_ranges(file_id).unwrap();
-            let inlay_hints = self
-                .analysis
-                .inlay_hints(
-                    &InlayHintsConfig {
-                        // ... snip
-                        closure_style: hir::ClosureStyle::ImplFn,
-                        param_names_for_lifetime_elision_hints: false,
-                        binding_mode_hints: false,
-                        max_length: Some(25),
-                        closure_capture_hints: false,
-                        // ... snip
-                    },
-                    file_id,
-                    None,
-                )
-                .unwrap();
-            // ... snip
-    }
-// ... snip
-    "#
-                            }
-                        },
-                        "rust-analyzer": {
-                            "src": {
-                                "cli": {
-                                    "analysis_stats.rs": r#"
-        // ... snip
-                for &file_id in &file_ids {
-                    _ = analysis.inlay_hints(
-                        &InlayHintsConfig {
-                            // ... snip
-                            implicit_drop_hints: true,
-                            lifetime_elision_hints: ide::LifetimeElisionHints::Always,
-                            param_names_for_lifetime_elision_hints: true,
-                            hide_named_constructor_hints: false,
-                            hide_closure_initialization_hints: false,
-                            closure_style: hir::ClosureStyle::ImplFn,
-                            max_length: Some(25),
-                            closing_brace_hints_min_lines: Some(20),
-                            fields_to_resolve: InlayFieldsToResolve::empty(),
-                            range_exclusive_hints: true,
-                        },
-                        file_id.into(),
-                        None,
-                    );
-                }
-        // ... snip
-                                    "#,
-                                },
-                                "config.rs": r#"
-                config_data! {
-                    /// Configs that only make sense when they are set by a client. As such they can only be defined
-                    /// by setting them using client's settings (e.g `settings.json` on VS Code).
-                    client: struct ClientDefaultConfigData <- ClientConfigInput -> {
-                        // ... snip
-                        /// Maximum length for inlay hints. Set to null to have an unlimited length.
-                        inlayHints_maxLength: Option<usize>                        = Some(25),
-                        // ... snip
-                        /// Whether to prefer using parameter names as the name for elided lifetime hints if possible.
-                        inlayHints_lifetimeElisionHints_useParameterNames: bool    = false,
-                        // ... snip
-                    }
-                }
-
-                impl Config {
-                    // ... snip
-                    pub fn inlay_hints(&self) -> InlayHintsConfig {
-                        InlayHintsConfig {
-                            // ... snip
-                            param_names_for_lifetime_elision_hints: self
-                                .inlayHints_lifetimeElisionHints_useParameterNames()
-                                .to_owned(),
-                            max_length: self.inlayHints_maxLength().to_owned(),
-                            // ... snip
-                        }
-                    }
-                    // ... snip
-                }
-                "#
-                                }
-                        }
-                    }
-            }),
-        )
-        .await;
-    }
-
     fn snapshot(outline_panel: &OutlinePanel, cx: &App) -> MultiBufferSnapshot {
         outline_panel
             .active_editor()
@@ -10312,18 +9035,6 @@ outline: struct OutlineEntryExcerpt
             .buffer()
             .read(cx)
             .snapshot(cx)
-    }
-
-    fn selected_row_text(editor: &Entity<Editor>, cx: &mut App) -> String {
-        editor.update(cx, |editor, cx| {
-            let selections = editor.selections.all::<language::Point>(&editor.display_snapshot(cx));
-            assert_eq!(selections.len(), 1, "Active editor should have exactly one selection after any outline panel interactions");
-            let selection = selections.first().unwrap();
-            let multi_buffer_snapshot = editor.buffer().read(cx).snapshot(cx);
-            let line_start = language::Point::new(selection.start.row, 0);
-            let line_end = multi_buffer_snapshot.clip_point(language::Point::new(selection.end.row, u32::MAX), language::Bias::Right);
-            multi_buffer_snapshot.text_for_range(line_start..line_end).collect::<String>().trim().to_owned()
-        })
     }
 
     async fn active_outline_panel(
@@ -12411,180 +11122,6 @@ outline: fn main"
             assert_eq!(
                 panel.hide_symbols_override, None,
                 "toggling symbols in a singleton view should be a no-op and not arm the override"
-            );
-        });
-    }
-
-    #[gpui::test(iterations = 10)]
-    async fn test_hide_symbols_hides_search_matches(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.background_executor.clone());
-        let root = path!("/rust-analyzer");
-        populate_with_test_ra_project(&fs, root).await;
-        let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
-        project.read_with(cx, |project, _| project.languages().add(rust_lang()));
-        let (window, workspace) = add_outline_panel(&project, cx).await;
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let outline_panel = outline_panel(&workspace, cx);
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.set_active(true, window, cx)
-        });
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            ProjectSearchView::deploy_search(
-                workspace,
-                &workspace::DeploySearch::default(),
-                window,
-                cx,
-            )
-        });
-        let search_view = workspace.update_in(cx, |workspace, _window, cx| {
-            workspace
-                .active_pane()
-                .read(cx)
-                .items()
-                .find_map(|item| item.downcast::<ProjectSearchView>())
-                .expect("Project search view expected to appear after new search event trigger")
-        });
-
-        let query = "param_names_for_lifetime_elision_hints";
-        perform_project_search(&search_view, query, cx);
-        search_view.update(cx, |search_view, cx| {
-            search_view
-                .results_editor()
-                .update(cx, |results_editor, cx| {
-                    assert_eq!(
-                        results_editor.display_text(cx).match_indices(query).count(),
-                        9
-                    );
-                });
-        });
-
-        let all_matches = r#"rust-analyzer/
-  crates/
-    ide/src/
-      inlay_hints/
-        fn_lifetime_fn.rs
-          search: match config.«param_names_for_lifetime_elision_hints» {
-          search: allocated_lifetimes.push(if config.«param_names_for_lifetime_elision_hints» {
-          search: Some(it) if config.«param_names_for_lifetime_elision_hints» => {
-          search: InlayHintsConfig { «param_names_for_lifetime_elision_hints»: true, ..TEST_CONFIG },
-      inlay_hints.rs
-        search: pub «param_names_for_lifetime_elision_hints»: bool,
-        search: «param_names_for_lifetime_elision_hints»: self
-      static_index.rs
-        search: «param_names_for_lifetime_elision_hints»: false,
-    rust-analyzer/src/
-      cli/
-        analysis_stats.rs
-          search: «param_names_for_lifetime_elision_hints»: true,
-      config.rs
-        search: «param_names_for_lifetime_elision_hints»: self"#
-            .to_string();
-
-        let select_first_in_all_matches = |line_to_select: &str| {
-            assert!(
-                all_matches.contains(line_to_select),
-                "`{line_to_select}` was not found in all matches `{all_matches}`"
-            );
-            all_matches.replacen(
-                line_to_select,
-                &format!("{line_to_select}{SELECTED_MARKER}"),
-                1,
-            )
-        };
-
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                select_first_in_all_matches(
-                    "search: match config.«param_names_for_lifetime_elision_hints» {"
-                )
-            );
-        });
-
-        update_outline_panel_settings(cx, |settings| {
-            settings.multi_buffer_hide_symbols = Some(true);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert!(
-                outline_panel.cached_entries.iter().all(|entry| matches!(
-                    entry.entry,
-                    PanelEntry::Fs(_) | PanelEntry::FoldedDirs(_)
-                )),
-                "hide-symbols mode should hide search match rows, got {:#?}",
-                outline_panel.cached_entries
-            );
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                indoc!(
-                    "
-rust-analyzer/
-  crates/
-    ide/src/
-      inlay_hints/
-        fn_lifetime_fn.rs  <==== selected
-      inlay_hints.rs
-      static_index.rs
-    rust-analyzer/src/
-      cli/
-        analysis_stats.rs
-      config.rs"
-                ),
-                "directories and files should still render in hide-symbols mode, \
-                 with the previously selected search match remapped to its file"
-            );
-        });
-
-        outline_panel.update_in(cx, |outline_panel, window, cx| {
-            outline_panel.toggle_symbols(&ToggleSymbols, window, cx);
-        });
-        cx.executor()
-            .advance_clock(UPDATE_DEBOUNCE + Duration::from_millis(100));
-        cx.run_until_parked();
-
-        outline_panel.update(cx, |outline_panel, cx| {
-            assert!(
-                outline_panel
-                    .cached_entries
-                    .iter()
-                    .any(|entry| matches!(entry.entry, PanelEntry::Search(_))),
-                "toggling hide-symbols off should bring search match rows back"
-            );
-            assert_eq!(
-                display_entries(
-                    &project,
-                    &snapshot(outline_panel, cx),
-                    &outline_panel.cached_entries,
-                    outline_panel.selected_entry(),
-                    cx,
-                ),
-                all_matches.replacen(
-                    "fn_lifetime_fn.rs",
-                    &format!("fn_lifetime_fn.rs{SELECTED_MARKER}"),
-                    1,
-                ),
-                "re-showing search matches should keep the remapped file row selected"
             );
         });
     }

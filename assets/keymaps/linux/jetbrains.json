@@ -95,7 +95,7 @@
     },
   },
   {
-    "context": "BufferSearchBar || ProjectSearchBar",
+    "context": "BufferSearchBar",
     "bindings": {
       "alt-c": "search::ToggleCaseSensitive",
       "alt-e": "search::ToggleSelection",

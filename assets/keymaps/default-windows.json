@@ -435,48 +435,6 @@
     },
   },
   {
-    "context": "ProjectSearchBar",
-    "use_key_equivalents": true,
-    "bindings": {
-      "escape": "project_search::ToggleFocus",
-      "ctrl-shift-f": "search::FocusSearch",
-      "ctrl-shift-h": "search::ToggleReplace",
-      "alt-r": "search::ToggleRegex", // vscode
-      "ctrl-alt-f": "project_search::OpenTextFinder",
-    },
-  },
-  {
-    "context": "ProjectSearchBar > Editor",
-    "bindings": {
-      "up": "search::PreviousHistoryQuery",
-      "down": "search::NextHistoryQuery",
-    },
-  },
-  {
-    "context": "ProjectSearchBar && in_replace > Editor",
-    "use_key_equivalents": true,
-    "bindings": {
-      "enter": "search::ReplaceNext",
-      "ctrl-alt-enter": "search::ReplaceAll",
-    },
-  },
-  {
-    "context": "ProjectSearchBar && !in_replace > Editor",
-    "bindings": {
-      "ctrl-enter": "editor::Newline",
-    },
-  },
-  {
-    "context": "ProjectSearchView",
-    "use_key_equivalents": true,
-    "bindings": {
-      "escape": "project_search::ToggleFocus",
-      "ctrl-shift-h": "search::ToggleReplace",
-      "alt-r": "search::ToggleRegex", // vscode
-      "ctrl-alt-f": "project_search::OpenTextFinder",
-    },
-  },
-  {
     "context": "Pane",
     "use_key_equivalents": true,
     "bindings": {
@@ -511,14 +469,11 @@
       "alt-right": "pane::GoForward",
       "f3": "search::SelectNextMatch",
       "shift-f3": "search::SelectPreviousMatch",
-      "ctrl-shift-f": "project_search::ToggleFocus",
       "shift-alt-h": "search::ToggleReplace",
       "alt-l": "search::ToggleSelection",
       "alt-enter": "search::SelectAllMatches",
       "alt-c": "search::ToggleCaseSensitive",
       "alt-w": "search::ToggleWholeWord",
-      "alt-f": "project_search::ToggleFilters",
-      "ctrl-shift-enter": "project_search::ToggleAllSearchResults",
       "alt-r": "search::ToggleRegex",
       // "ctrl-shift-alt-x": "search::ToggleRegex",
       "ctrl-k shift-enter": "pane::TogglePinTab",
@@ -914,13 +869,6 @@
       "right": "menu::SelectNext",
       "h": "menu::SelectPrevious",
       "l": "menu::SelectNext",
-    },
-  },
-  {
-    "context": "ProjectSearchBar && !in_replace",
-    "use_key_equivalents": true,
-    "bindings": {
-      "ctrl-enter": "project_search::SearchInNew",
     },
   },
   {

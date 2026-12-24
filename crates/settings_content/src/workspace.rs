@@ -586,6 +586,11 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub spotify_button: Option<bool>,
+    /// Which buttons to show next to the song that Spotify is playing in the
+    /// status bar, on macOS.
+    ///
+    /// Default: play_pause
+    pub spotify_controls: Option<SpotifyControls>,
     /// Whether to show active line endings button in the status bar.
     ///
     /// Default: false
@@ -600,6 +605,29 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub pending_keystrokes_indicator: Option<bool>,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    JsonSchema,
+    MergeFrom,
+    Default,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotifyControls {
+    /// Only the play and pause button.
+    #[default]
+    PlayPause,
+    /// The buttons for the previous and the next song too.
+    All,
 }
 
 #[derive(

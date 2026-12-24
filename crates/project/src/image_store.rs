@@ -287,13 +287,15 @@ pub fn is_image_file(project: &Entity<Project>, path: &ProjectPath, cx: &App) ->
             .map(str::to_lowercase)
     });
 
-    match ext {
-        Some(ext) => {
-            (Img::extensions_for(cx).any(|known| known == ext) && !ext.contains("svg"))
-                || SYSTEM_DECODED_EXTENSIONS.contains(&ext.as_str())
-        }
-        None => false,
-    }
+    ext.is_some_and(|ext| is_image_extension(&ext, cx))
+}
+
+/// Whether files with this extension are photos, which have no text to show or compare. That
+/// leaves out SVG.
+pub fn is_image_extension(extension: &str, cx: &App) -> bool {
+    let extension = extension.to_lowercase();
+    (Img::extensions_for(cx).any(|known| known == extension) && !extension.contains("svg"))
+        || SYSTEM_DECODED_EXTENSIONS.contains(&extension.as_str())
 }
 
 impl ProjectItem for ImageItem {
@@ -1037,7 +1039,7 @@ fn convert_to_tiff(content: &[u8]) -> anyhow::Result<Vec<u8>> {
     }
 }
 
-fn create_gpui_image(content: Vec<u8>) -> anyhow::Result<Arc<gpui::Image>> {
+pub fn create_gpui_image(content: Vec<u8>) -> anyhow::Result<Arc<gpui::Image>> {
     let content = convert_system_decoded_image(content)?;
     let format = match image::guess_format(&content) {
         Ok(format) => format,

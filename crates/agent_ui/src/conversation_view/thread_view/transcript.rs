@@ -1,6 +1,6 @@
 use super::entry_groups::{
     EntryDescription, EntryGroup, Step, StepKind, StepStatus, group_containing, group_entries,
-    plain_step_label, summarize_steps,
+    message_preview, plain_step_label, summarize_steps,
 };
 use super::*;
 use gpui::EntityId;
@@ -43,7 +43,38 @@ pub(super) struct Transcript {
     pub(super) sized_edits: HashSet<acp_v2::ToolCallId>,
 }
 
+/// What a transcript can't work out again from the thread.
+#[derive(Clone)]
+pub(super) struct MovedTranscript {
+    times: Vec<(Option<Instant>, Option<Instant>)>,
+    opened_entries: BTreeSet<usize>,
+    sized_edits: HashSet<acp_v2::ToolCallId>,
+}
+
 impl Transcript {
+    pub(super) fn snapshot_for_move(&self) -> MovedTranscript {
+        MovedTranscript {
+            times: self
+                .entries
+                .iter()
+                .map(|entry| (entry.started_at, entry.ended_at))
+                .collect(),
+            opened_entries: self.opened_entries.clone(),
+            sized_edits: self.sized_edits.clone(),
+        }
+    }
+
+    /// The entries have to be described again afterwards, because a command only counts as
+    /// running in the background when its start is known.
+    pub(super) fn restore_moved(&mut self, moved: MovedTranscript) {
+        for (entry, (started_at, ended_at)) in self.entries.iter_mut().zip(moved.times) {
+            entry.started_at = started_at;
+            entry.ended_at = ended_at;
+        }
+        self.opened_entries = moved.opened_entries;
+        self.sized_edits = moved.sized_edits;
+    }
+
     pub(super) fn new(cx: &Context<ThreadView>) -> Self {
         Self {
             view_id: cx.entity_id(),
@@ -207,6 +238,16 @@ impl Transcript {
 }
 
 impl ThreadView {
+    #[cfg(test)]
+    pub(crate) fn has_background_steps(&self) -> bool {
+        self.transcript.entries.iter().any(|entry| {
+            matches!(
+                &entry.description,
+                EntryDescription::Step(step) if step.status == StepStatus::Background
+            )
+        })
+    }
+
     pub(super) fn rebuild_transcript(&mut self, cx: &mut Context<Self>) {
         let entries = 0..self.thread.read(cx).entries().len();
         self.sync_transcript_entries(entries, cx);
@@ -322,8 +363,55 @@ impl ThreadView {
         for revealed in previous.into_iter().chain([entry_ix]) {
             if let Some(group) = group_containing(&self.transcript.groups, revealed) {
                 self.list_state.remeasure_items(group.range.clone());
+            } else if revealed < self.transcript.entries.len() {
+                // It can be a message that folds on its own.
+                self.list_state.remeasure_items(revealed..revealed + 1);
             }
         }
+        cx.notify();
+    }
+
+    /// The first line of a message between agents that is long enough to fold. Such messages
+    /// are written for the other agent, which tells the user what matters.
+    pub(super) fn foldable_message_preview(
+        &self,
+        message: &acp_thread::SessionMessage,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        if self.transcript.shows_every_entry || self.transcript.view_id != cx.entity_id() {
+            return None;
+        }
+        let mut source = String::new();
+        for block in message.content.blocks() {
+            if !block.visible_content(cx) {
+                continue;
+            }
+            // Images and files stay visible.
+            source.push_str(block.markdown()?.read(cx).source());
+            source.push('\n');
+        }
+        message_preview(&source)
+    }
+
+    pub(super) fn is_message_open(&self, entry_ix: usize) -> bool {
+        self.transcript.opened_entries.contains(&entry_ix)
+            || self.transcript.search_result == Some(entry_ix)
+    }
+
+    pub(super) fn toggle_message(&mut self, entry_ix: usize, cx: &mut Context<Self>) {
+        if self.is_message_open(entry_ix) {
+            self.transcript.opened_entries.remove(&entry_ix);
+            if self.transcript.search_result == Some(entry_ix) {
+                self.transcript.search_result = None;
+            }
+        } else {
+            if self.list_state.is_following_tail() {
+                // The user wants to read the message from the top, not jump past it.
+                self.list_state.pause_following_tail();
+            }
+            self.transcript.opened_entries.insert(entry_ix);
+        }
+        self.list_state.remeasure_items(entry_ix..entry_ix + 1);
         cx.notify();
     }
 

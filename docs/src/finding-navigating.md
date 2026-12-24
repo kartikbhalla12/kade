@@ -25,7 +25,7 @@ Open any file in your project with {#kb file_finder::Toggle}. Type part of the f
 
 ## Text Finder
 
-Quickly find any string in your project and open the file with {#kb project_search::OpenTextFinder}. Changed your mind and want a more detailed search with extra filters? Move to the project search using the button in the Actions menu in the right bottom corner.
+Quickly find any string in your project and open the file with {#kb text_finder::Toggle}.
 
 ## Project Search
 
@@ -76,7 +76,7 @@ Quickly switch between open tabs with {#kb tab_switcher::Toggle}. Tabs are sorte
 | Command Palette    | {#kb command_palette::Toggle}        |
 | Open file          | {#kb file_finder::Toggle}            |
 | Project search     | {#kb pane::DeploySearch}             |
-| Text search picker | {#kb project_search::OpenTextFinder} |
+| Text search picker | {#kb text_finder::Toggle}            |
 | Go to definition   | {#kb editor::GoToDefinition}         |
 | Find references    | {#kb editor::FindAllReferences}      |
 | Symbol in file     | {#kb outline::Toggle}                |

@@ -20,6 +20,8 @@ Update this file when a step finishes or a decision changes.
 | PDFs, videos and phone photos open in a tab | Done, waiting for the user to try it |
 | Inline assist with Claude | After step 3, plan it first |
 | **4. Agent window rework** | Built from the approved mockup, waiting for the user to try it |
+| Chat in its own window | Built, waiting for the user to try it |
+| Spotify in the status bar | Built, waiting for the user to try it |
 | Claude Duet | Parked: no way to integrate it was found |
 
 Branches build on each other: `personal/baseline` → `strip` → `claude-completion` →
@@ -107,8 +109,10 @@ Build one slice at a time and let the user try it before starting the next.
 
 ## Later steps
 
-- **Global search:** the user finds project search a very bad experience. Ask what is wrong with it
-  first, then plan it.
+- **Global search:** built, waiting for the user to try it: a Search panel on the left (`crates/search/src/search_panel.rs`)
+  that lists files first and replaces in them. Zed's search tab is removed (`project_search.rs`), with
+  the outline panel's list of its results. When Zed changes that file, a merge says it was deleted
+  here: keep it deleted.
 - **Inline assist:** select code, type an instruction, get the edit in place. Upstream removed this
   feature before the fork, so it is a new feature on the Claude connection.
 - **Agent window, what is left:** delete the `agent` crate and its leftovers here (search for `shortcut:`
@@ -133,6 +137,26 @@ The model is the Claude desktop app. Kade is only a wrapper around Claude Code, 
   their work opens beside the chat from 900 pixels wide, otherwise in its place.
 - **Chats** (`sidebar/src/chat_list.rs`): includes chats that Kade did not start. They are listed from
   agents that are already connected, and get a record only once opened.
+
+## Chat window
+
+The chats can move to a window of their own, for a second monitor (`sidebar/src/chat_window.rs`,
+`agent::ToggleChatWindow`). The code window keeps the projects and files. It is the same
+`AgentPanel` in both cases, taken out of its dock.
+
+**Check this after merging Zed.** It changes how Zed keeps panels and windows together, so an update
+can break it without a conflict:
+
+- `workspace.rs`: `detach_panel` and `attach_panel`, and `window_to_use_instead_of`, which sends
+  files, modals and items to the code window when the chat window asks for them. New functions that
+  open something and take a `window` need the same check. `multi_workspace.rs` has it too.
+- `register_action` in `workspace.rs` passes actions that the chat window doesn't handle on to the
+  code window, so new actions work without a change here.
+- `agent_panel.rs`: `move_to_window` makes the views again, because editors and focus belong to the
+  window that they were made for. Public functions that make a view start with
+  `is_hosted_elsewhere`.
+- `conversation_view.rs`: `move_out` and `move_in` hand over the running thread. A view that was
+  moved must not close its session when it goes, or Claude stops in the middle of its work.
 
 ## Decisions
 

@@ -20,7 +20,7 @@ The `glob` crate is implemented entirely in rust and does not rely on the `glob`
 
 ## Introduction
 
-A glob "pattern" is used to match a file name or complete file path. For example, when using "Search all files" {#kb project_search::ToggleFocus} you can click the funnel shaped Toggle Filters" button or {#kb project_search::ToggleFilters} and it will show additional search fields for "Include" and "Exclude" which support specifying glob patterns for matching file paths and file names.
+A glob "pattern" is used to match a file name or complete file path. For example, when using "Search all files" {#kb pane::DeploySearch} you can click the "Filters" button and it will show additional search fields for "Only in" and "Not in" which support specifying glob patterns for matching file paths and file names.
 
 ### Multiple Patterns
 

@@ -8,7 +8,7 @@ use gpui::{
     http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Request},
 };
 use rand::Rng as _;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -228,16 +228,28 @@ impl WebApi {
         serde_json::from_slice(&body).context("Spotify's answer could not be read")
     }
 
-    pub async fn playlists(&self) -> Result<Vec<Row>> {
-        let playlists: Page<Playlist> = self.get("/me/playlists", &[("limit", "50")]).await?;
-        Ok(playlists.into_items().map(Playlist::into_row).collect())
-    }
-
-    pub async fn liked_songs(&self) -> Result<Vec<Row>> {
-        let songs: Page<SavedSong> = self.get("/me/tracks", &[("limit", "50")]).await?;
-        Ok(song_rows(
-            songs.into_items().filter_map(|saved| saved.track),
-        ))
+    pub async fn library_page(&self, library: Library, offset: usize) -> Result<LibraryPage> {
+        let offset = offset.to_string();
+        let limit = PAGE_SIZE.to_string();
+        let query = [("limit", limit.as_str()), ("offset", offset.as_str())];
+        Ok(match library {
+            Library::Playlists => {
+                let page: Page<Playlist> = self.get("/me/playlists", &query).await?;
+                LibraryPage {
+                    total: page.total,
+                    is_last: page.next.is_none(),
+                    rows: page.into_items().map(Playlist::into_row).collect(),
+                }
+            }
+            Library::LikedSongs => {
+                let page: Page<SavedSong> = self.get("/me/tracks", &query).await?;
+                LibraryPage {
+                    total: page.total,
+                    is_last: page.next.is_none(),
+                    rows: song_rows(page.into_items().filter_map(|saved| saved.track)),
+                }
+            }
+        })
     }
 
     pub async fn queue(&self) -> Result<Vec<Row>> {
@@ -284,11 +296,7 @@ impl WebApi {
                 ],
             )
             .await?;
-        // Each song on its own: the other results are not what should play next.
-        let songs = results
-            .tracks
-            .into_items()
-            .flat_map(|song| song_rows([song]));
+        let songs = song_rows(results.tracks.into_items());
         let artists = results.artists.into_items().take(3).map(|artist| Row {
             title: artist.name,
             detail: "Artist".into(),
@@ -296,7 +304,7 @@ impl WebApi {
             action: RowAction::PlayAll(artist.uri),
         });
         let playlists = results.playlists.into_items().map(Playlist::into_row);
-        Ok(songs.chain(artists).chain(playlists).collect())
+        Ok(songs.into_iter().chain(artists).chain(playlists).collect())
     }
 
     pub async fn is_liked(&self, uri: &str) -> Result<bool> {
@@ -315,9 +323,9 @@ impl WebApi {
         Ok(())
     }
 
-    pub async fn run(&self, action: &RowAction) -> Result<()> {
-        let body = match action {
-            RowAction::MoveTo(device_id) => {
+    pub async fn play(&self, play: &Play) -> Result<()> {
+        let body = match play {
+            Play::On(device_id) => {
                 self.request(
                     Method::PUT,
                     "/me/player",
@@ -327,11 +335,8 @@ impl WebApi {
                 .await?;
                 return Ok(());
             }
-            RowAction::PlayAll(uri) => json!({ "context_uri": uri }),
-            RowAction::PlaySongs { uris, first } => json!({
-                "uris": uris.as_ref(),
-                "offset": { "position": first },
-            }),
+            Play::All(uri) => json!({ "context_uri": uri }),
+            Play::Songs(uris) => json!({ "uris": uris }),
         };
         let played = self
             .request(Method::PUT, "/me/player/play", &[], Some(body.clone()))
@@ -487,18 +492,41 @@ fn api_error(answer: &Answer) -> anyhow::Error {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// The most that Spotify returns at once.
+pub(crate) const PAGE_SIZE: usize = 50;
+
+/// The lists that can be long, so they are loaded page by page and kept on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Library {
+    Playlists,
+    LikedSongs,
+}
+
+#[derive(Debug)]
+pub(crate) struct LibraryPage {
+    pub rows: Vec<Row>,
+    /// Counts items that are no longer available too, which have no row.
+    pub total: usize,
+    pub is_last: bool,
+}
+
+pub(crate) enum Play {
+    /// A playlist or an artist.
+    All(SharedString),
+    /// The songs one after the other.
+    Songs(Vec<SharedString>),
+    /// Goes on with the current song on another device.
+    On(SharedString),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum RowAction {
     PlayAll(SharedString),
-    /// Continues with the songs after `first`.
-    PlaySongs {
-        uris: Arc<[SharedString]>,
-        first: usize,
-    },
+    PlaySong(SharedString),
     MoveTo(SharedString),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Row {
     pub title: SharedString,
     pub detail: SharedString,
@@ -507,15 +535,9 @@ pub(crate) struct Row {
 }
 
 fn song_rows(songs: impl IntoIterator<Item = Song>) -> Vec<Row> {
-    let songs = songs.into_iter().collect::<Vec<_>>();
-    let uris = songs
-        .iter()
-        .map(|song| song.uri.clone())
-        .collect::<Arc<[_]>>();
     songs
         .into_iter()
-        .enumerate()
-        .map(|(first, song)| Row {
+        .map(|song| Row {
             cover_url: smallest_image(&song.album.images).or_else(|| smallest_image(&song.images)),
             detail: if song.artists.is_empty() {
                 song.show.name
@@ -528,10 +550,7 @@ fn song_rows(songs: impl IntoIterator<Item = Song>) -> Vec<Row> {
                     .into()
             },
             title: song.name,
-            action: RowAction::PlaySongs {
-                uris: uris.clone(),
-                first,
-            },
+            action: RowAction::PlaySong(song.uri),
         })
         .collect()
 }
@@ -549,6 +568,10 @@ fn smallest_image(images: &Option<Vec<Image>>) -> Option<SharedString> {
 #[derive(Deserialize)]
 struct Page<T> {
     items: Vec<Option<T>>,
+    #[serde(default)]
+    total: usize,
+    /// The address of the next page.
+    next: Option<String>,
 }
 
 impl<T> Page<T> {
@@ -744,11 +767,13 @@ mod tests {
     #[test]
     fn test_ended_login_is_recognized() {
         let (client, _) = fake_client(vec![(400, r#"{"error":"invalid_grant"}"#)]);
-        let error = block_on(api(client).0.playlists()).expect_err("the login has ended");
+        let error = block_on(api(client).0.library_page(Library::Playlists, 0))
+            .expect_err("the login has ended");
         assert!(error.is::<LoginEnded>());
 
         let (client, _) = fake_client(vec![(503, "")]);
-        let error = block_on(api(client).0.playlists()).expect_err("Spotify is down");
+        let error = block_on(api(client).0.library_page(Library::Playlists, 0))
+            .expect_err("Spotify is down");
         assert!(!error.is::<LoginEnded>(), "an outage must not log out");
     }
 
@@ -769,12 +794,7 @@ mod tests {
             ),
             (204, ""),
         ]);
-        block_on(
-            api(client)
-                .0
-                .run(&RowAction::PlayAll("spotify:playlist:1".into())),
-        )
-        .expect("should play");
+        block_on(api(client).0.play(&Play::All("spotify:playlist:1".into()))).expect("should play");
         let requests = requests.lock().expect("requests");
         assert!(requests[3].contains("/me/player/play?device_id=mac"));
         assert!(requests[3].contains(r#"{"context_uri":"spotify:playlist:1"}"#));
@@ -807,8 +827,9 @@ mod tests {
         let rows = song_rows(queue.queue.into_iter().flatten());
         assert_eq!(rows[0].detail, "A, B");
         assert_eq!(rows[1].detail, "Podcast");
-        assert!(
-            matches!(&rows[1].action, RowAction::PlaySongs { uris, first: 1 } if uris.len() == 2)
+        assert_eq!(
+            rows[1].action,
+            RowAction::PlaySong("spotify:episode:1".into())
         );
     }
 }

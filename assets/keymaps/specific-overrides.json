@@ -36,7 +36,6 @@
   {
     "context": "TextFinder || (TextFinder > Picker > Editor) || (TextFinder > Picker > menu)",
     "bindings": {
-      "ctrl-alt-f": "text_finder::ToProjectSearch",
       "tab": "picker::MultiSelectNext",
       "ctrl-j": "pane::SplitDown",
       "ctrl-k": "pane::SplitUp",

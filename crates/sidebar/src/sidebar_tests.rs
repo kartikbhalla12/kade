@@ -1503,14 +1503,7 @@ fn visible_entries_as_strings(
                         let worktree = format_linked_worktree_chips(&terminal.worktrees);
                         format!("  {title}{worktree}{selected}")
                     }
-                    ListEntry::ShowMore {
-                        hidden,
-                        can_show_less,
-                        ..
-                    } => {
-                        let less = if *can_show_less { " less" } else { "" };
-                        format!("  +{}{less}{selected}", hidden.len())
-                    }
+                    ListEntry::ShowMore { hidden, .. } => format!("  +{}{selected}", hidden.len()),
                 }
             })
             .collect()
@@ -1540,12 +1533,33 @@ async fn test_older_chats_are_hidden_until_asked_for(cx: &mut TestAppContext) {
     });
 
     focus_sidebar(&sidebar, cx);
-    for expected in [(15, "+5 less"), (20, "+0 less"), (5, "+15")] {
+    for expected in [(15, "+5"), (20, "Thread 1")] {
         cx.dispatch_action(SelectLast);
         cx.dispatch_action(Confirm);
         cx.run_until_parked();
         assert_eq!(summary(cx), (expected.0, expected.1.into()));
     }
+
+    let project_group_key = project.read_with(cx, |project, cx| project.project_group_key(cx));
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.show_less_chats(&project_group_key, cx);
+        assert_eq!(sidebar.selection, Some(0));
+    });
+    cx.run_until_parked();
+    assert_eq!(summary(cx), (5, "+15".into()));
+
+    // Closing the project starts over with the newest chats too.
+    cx.dispatch_action(SelectLast);
+    cx.dispatch_action(Confirm);
+    cx.run_until_parked();
+    assert_eq!(summary(cx), (15, "+5".into()));
+    for _ in 0..2 {
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.toggle_collapse(&project_group_key, window, cx);
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(summary(cx), (5, "+15".into()));
 
     let oldest = sidebar.read_with(cx, |sidebar, _| {
         match sidebar.contents.entries_with_hidden().last() {
@@ -1686,7 +1700,6 @@ async fn test_sidebar_action_hover_contrasts_with_row(cx: &mut TestAppContext) {
     let (sidebar, _panel) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
     save_n_test_threads(1, &project, cx).await;
     let project_group_key = project.read_with(cx, |project, cx| project.project_group_key(cx));
-    // The only project shows its header row only while it is collapsed.
     let set_expanded = |expanded, cx: &mut VisualTestContext| {
         sidebar.update(cx, |sidebar, cx| {
             sidebar.set_group_expanded(&project_group_key, expanded, cx);
@@ -2491,8 +2504,6 @@ async fn test_neighboring_activatable_entry_stays_within_project(cx: &mut TestAp
             highlight_positions: Vec::new(),
             worktrees: Vec::new(),
             diff_stats: DiffStats::default(),
-            running_subagent_count: 0,
-            message_count: 0,
             is_from_terminal: false,
         }))
     };
@@ -2584,8 +2595,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Active thread with Running status
@@ -2614,8 +2623,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Active thread with Error status
@@ -2644,8 +2651,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Thread with WaitingForConfirmation status, not active
@@ -2675,8 +2680,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Background thread that completed (should show notification)
@@ -2706,8 +2709,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Collapsed project header
@@ -2777,8 +2778,7 @@ async fn test_keyboard_select_next_and_previous(cx: &mut TestAppContext) {
     multi_workspace.update_in(cx, |_, _window, cx| cx.notify());
     cx.run_until_parked();
 
-    // Entries: [header, thread3, thread2, thread1]. The header of the only project is
-    // hidden, so the selection skips it.
+    // Entries: [header, thread3, thread2, thread1]
     // Focusing the sidebar does not set a selection; select_next/select_previous
     // handle None gracefully by starting from the first or last entry.
     focus_sidebar(&sidebar, cx);
@@ -2786,12 +2786,12 @@ async fn test_keyboard_select_next_and_previous(cx: &mut TestAppContext) {
         |cx: &mut VisualTestContext| sidebar.read_with(cx, |sidebar, _| sidebar.selection);
     assert_eq!(selection(cx), None);
 
-    for expected in [1, 2, 3, 1, 2, 3] {
+    for expected in [0, 1, 2, 3, 0, 1, 2, 3] {
         cx.dispatch_action(SelectNext);
         assert_eq!(selection(cx), Some(expected));
     }
 
-    for expected in [2, 1] {
+    for expected in [2, 1, 0] {
         cx.dispatch_action(SelectPrevious);
         assert_eq!(selection(cx), Some(expected));
     }
@@ -2818,9 +2818,9 @@ async fn test_keyboard_select_first_and_last(cx: &mut TestAppContext) {
     cx.dispatch_action(SelectLast);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(3));
 
-    // SelectFirst jumps to the first chat, past the hidden header of the only project
+    // SelectFirst jumps to the header of the project
     cx.dispatch_action(SelectFirst);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
+    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
 }
 
 #[gpui::test]
@@ -3311,6 +3311,7 @@ async fn test_keyboard_collapse_from_child_selects_parent(cx: &mut TestAppContex
     // Focus sidebar (selection starts at None), then navigate down to the thread (child)
     focus_sidebar(&sidebar, cx);
     cx.dispatch_action(SelectNext);
+    cx.dispatch_action(SelectNext);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
 
     assert_eq!(
@@ -3353,9 +3354,11 @@ async fn test_keyboard_navigation_on_empty_list(cx: &mut TestAppContext) {
     focus_sidebar(&sidebar, cx);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
 
-    // The header of the only project is hidden, so there is nothing to select.
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
+    // The header is the only entry, so SelectNext stays on it.
+    for _ in 0..2 {
+        cx.dispatch_action(SelectNext);
+        assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
+    }
     cx.dispatch_action(SelectPrevious);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
 }
@@ -3410,6 +3413,7 @@ async fn test_selection_clamps_after_entry_removal(cx: &mut TestAppContext) {
 
     // Focus sidebar (selection starts at None), navigate down to the thread (index 1)
     focus_sidebar(&sidebar, cx);
+    cx.dispatch_action(SelectNext);
     cx.dispatch_action(SelectNext);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
 
@@ -18895,4 +18899,147 @@ async fn test_projects_keep_their_place_when_selected(cx: &mut TestAppContext) {
             vec!["v [project-b]", "v [project-a]"]
         );
     }
+}
+
+gpui::actions!(
+    chat_window_tests,
+    [
+        /// Stands for any action that only the code window handles.
+        CodeWindowAction
+    ]
+);
+
+/// Runs after the update of the code window, as the action does.
+fn toggle_chat_window(multi_workspace: &Entity<MultiWorkspace>, cx: &mut gpui::VisualTestContext) {
+    let multi_workspace = multi_workspace.clone();
+    cx.update(|_, cx| cx.defer(move |cx| ChatWindow::toggle(multi_workspace, cx)));
+}
+
+#[gpui::test]
+async fn test_chat_window_shares_projects_with_the_code_window(cx: &mut TestAppContext) {
+    let (fs, project_a) = init_multi_project_test(&["/project-a", "/project-b"], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
+    let (_sidebar, panel_a) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
+    let workspace_a =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    let workspace_b = add_test_project("/project-b", &fs, &multi_workspace, cx).await;
+    let panel_b = add_agent_panel(&workspace_b, cx);
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.activate(workspace_a.clone(), None, window, cx);
+    });
+    cx.run_until_parked();
+    let code_window = cx.window_handle();
+    let handled_in = std::rc::Rc::new(std::cell::Cell::new(None));
+    workspace_b.update(cx, |workspace, _| {
+        let handled_in = handled_in.clone();
+        workspace.register_action(move |_, _: &CodeWindowAction, window, _| {
+            handled_in.set(Some(window.window_handle()));
+        });
+    });
+    let connection = StubAgentConnection::new().with_supports_close_session(true);
+    open_thread_with_connection(&panel_a, connection.clone(), cx);
+    send_message(&panel_a, cx);
+    let thread = panel_a.read_with(cx, |panel, cx| panel.active_agent_thread(cx));
+
+    toggle_chat_window(&multi_workspace, cx);
+    cx.run_until_parked();
+    let chat_window = multi_workspace
+        .read_with(cx, |multi_workspace, _| {
+            assert!(!multi_workspace.sidebar_open(), "the list moved as well");
+            multi_workspace.chat_window()
+        })
+        .expect("the chat window should be open");
+    let is_detached = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace.panel::<AgentPanel>(cx).is_some(),
+                "the panel is still found"
+            );
+            workspace.is_panel_detached::<AgentPanel>()
+        })
+    };
+    assert!(is_detached(&workspace_a, cx));
+    assert!(!is_detached(&workspace_b, cx));
+    assert_eq!(
+        panel_a.read_with(cx, |panel, cx| panel.active_agent_thread(cx)),
+        thread
+    );
+
+    cx.update_window(chat_window, |_, window, cx| {
+        multi_workspace.update(cx, |multi_workspace, cx| {
+            multi_workspace.activate(workspace_b.clone(), None, window, cx);
+        });
+    })
+    .expect("the chat window should be open");
+    cx.run_until_parked();
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(
+            multi_workspace.workspace(),
+            &workspace_b,
+            "the code window follows the chat"
+        );
+    });
+    assert!(is_detached(&workspace_b, cx));
+
+    let mut chat_cx = VisualTestContext::from_window(chat_window, cx);
+    let handle = chat_cx
+        .debug_bounds("chat-list-resize-handle")
+        .expect("the chat list should have a handle")
+        .center();
+    let target = point(handle.x + px(40.), handle.y);
+    chat_cx.simulate_mouse_down(handle, gpui::MouseButton::Left, Default::default());
+    chat_cx.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
+    chat_cx.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
+    chat_cx.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
+    chat_cx.run_until_parked();
+    let resized = chat_cx
+        .debug_bounds("chat-list-resize-handle")
+        .expect("the chat list should have a handle")
+        .center();
+    assert_eq!(
+        resized.x, target.x,
+        "the edge of the list follows the mouse"
+    );
+    chat_cx.dispatch_action(CodeWindowAction);
+    chat_cx.run_until_parked();
+    assert_eq!(
+        handled_in.get(),
+        Some(code_window),
+        "the code window does what the chat window can't"
+    );
+
+    let item = cx.new(TestItem::new);
+    cx.update_window(chat_window, |_, window, cx| {
+        workspace_b.update(cx, |workspace, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+    })
+    .expect("the chat window should be open");
+    cx.run_until_parked();
+    workspace_b.read_with(cx, |workspace, cx| {
+        assert!(workspace.active_item_as::<TestItem>(cx).is_some());
+    });
+
+    toggle_chat_window(&multi_workspace, cx);
+    cx.run_until_parked();
+    assert!(!is_detached(&workspace_a, cx));
+    assert!(!is_detached(&workspace_b, cx));
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert!(multi_workspace.chat_window().is_none());
+        assert!(multi_workspace.sidebar_open());
+    });
+    assert!(cx.update_window(chat_window, |_, _, _| ()).is_err());
+    workspace_b.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.panel::<AgentPanel>(cx).as_ref(), Some(&panel_b));
+        assert!(AgentPanel::is_visible(&workspace_b, cx));
+    });
+    assert_eq!(
+        panel_a.read_with(cx, |panel, cx| panel.active_agent_thread(cx)),
+        thread
+    );
+    assert!(
+        connection.take_close_session_calls().is_empty(),
+        "the chat goes on in both windows"
+    );
 }

@@ -21,6 +21,7 @@ gpui.workspace = true
 log.workspace = true
 menu.workspace = true
 oauth_callback_server.workspace = true
+paths.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true

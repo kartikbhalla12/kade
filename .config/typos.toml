@@ -83,8 +83,6 @@ extend-ignore-re = [
     "caf…",
     '\[elete\]',
     "GHIzJ",
-    # Intentionally non-matching query in project search tests
-    "NOTHINGmATCHEStHIS",
     # Ordinal suffix for spelled-out dates in script/github-pr-cleanup.py
     '2: "nd"',
 ]
