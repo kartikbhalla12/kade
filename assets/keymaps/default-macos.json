@@ -639,6 +639,12 @@
     "use_key_equivalents": true,
     "bindings": {
       "cmd-alt-shift-c": "agent::ToggleChatWindow",
+      "ctrl-alt-j": "jira_panel::ToggleFocus",
+      "ctrl-alt-p": "pull_requests_panel::ToggleFocus",
+      "ctrl-alt-s": "spotify::TogglePlayer",
+      "ctrl-alt-m": "spotify::PlayPause",
+      "ctrl-alt-.": "spotify::NextSong",
+      "ctrl-alt-,": "spotify::PreviousSong",
       "cmd-o": "workspace::Open",
       "alt-/": "which_key::ShowPendingBindings",
       // Move focus between the major regions of the window (editor, open

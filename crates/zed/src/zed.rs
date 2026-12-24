@@ -603,7 +603,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
         let github_account_button =
             cx.new(|cx| git_ui::GitHubAccountButton::new(workspace, window, cx));
-        let spotify_button = cx.new(spotify::SpotifyButton::new);
+        let spotify_button = cx.new(|cx| spotify::SpotifyButton::new(workspace, cx));
         let chat_window_button = cx.new(|cx| sidebar::ChatWindowButton::new(workspace, cx));
         sidebar::ChatWindow::register(workspace);
         workspace.status_bar().update(cx, |status_bar, cx| {
@@ -6147,6 +6147,7 @@ mod tests {
                 "settings_profile_selector",
                 "skill_creator",
                 "snippets",
+                "spotify",
                 "stash_picker",
                 "svg",
                 "syntax_tree_view",
