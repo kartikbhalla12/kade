@@ -2033,7 +2033,7 @@
       "prediction_debounce": 75,
     },
     "codestral": {
-      "api_url": "https://codestral.mistral.ai",
+      "api_url": null,
       "model": "codestral-latest",
       "max_tokens": 150,
       "prediction_debounce": 150,
@@ -2053,9 +2053,6 @@
       "prediction_debounce": 0,
     },
     "zed": {
-      "prediction_debounce": 0,
-    },
-    "mercury": {
       "prediction_debounce": 0,
     },
     // Completions through a Claude login. With more than one account in

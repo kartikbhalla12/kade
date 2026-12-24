@@ -98,8 +98,11 @@ pub enum EditPredictionProvider {
     Codestral,
     Ollama,
     OpenAiCompatibleApi,
-    Mercury,
     Claude,
+    // Keep saved Mercury profiles disconnected until their owner chooses another provider.
+    #[schemars(skip)]
+    #[serde(rename = "mercury")]
+    RetiredMercury,
 }
 
 impl EditPredictionProvider {
@@ -107,8 +110,8 @@ impl EditPredictionProvider {
         match self {
             EditPredictionProvider::Zed => Some("Zed AI"),
             EditPredictionProvider::Copilot => Some("GitHub Copilot"),
-            EditPredictionProvider::Codestral => Some("Codestral"),
-            EditPredictionProvider::Mercury => Some("Mercury"),
+            EditPredictionProvider::Codestral => Some("Codestral (custom endpoint)"),
+            EditPredictionProvider::RetiredMercury => Some("Mercury (retired)"),
             EditPredictionProvider::Claude => Some("Claude"),
             EditPredictionProvider::None => None,
             EditPredictionProvider::Ollama => Some("Ollama"),
@@ -163,8 +166,6 @@ pub struct EditPredictionSettingsContent {
     pub open_ai_compatible_api: Option<CustomEditPredictionProviderSettingsContent>,
     /// Settings specific to Zed's Edit Predictions provider.
     pub zed: Option<ZedEditPredictionSettingsContent>,
-    /// Settings specific to the Mercury Edit Predictions provider.
-    pub mercury: Option<MercuryEditPredictionSettingsContent>,
     /// Settings specific to completions through a Claude login.
     pub claude: Option<ClaudeEditPredictionSettingsContent>,
     /// Controls whether Zed may collect training data when using Zed's Edit Predictions.
@@ -276,9 +277,9 @@ pub struct CodestralSettingsContent {
     ///
     /// Default: 150
     pub max_tokens: Option<u32>,
-    /// Api URL to use for completions.
+    /// Base URL of a server implementing the Codestral fill-in-the-middle API.
     ///
-    /// Default: "https://codestral.mistral.ai"
+    /// Default: none
     pub api_url: Option<String>,
     /// The debounce delay in milliseconds before automatically requesting a prediction
     /// after typing stops. Set to 0 to request predictions immediately.
@@ -291,17 +292,6 @@ pub struct CodestralSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
 pub struct ZedEditPredictionSettingsContent {
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 0
-    pub prediction_debounce: Option<DelayMs>,
-}
-
-/// Settings specific to the Mercury Edit Predictions provider.
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct MercuryEditPredictionSettingsContent {
     /// The debounce delay in milliseconds before automatically requesting a prediction
     /// after typing stops. Set to 0 to request predictions immediately.
     ///
