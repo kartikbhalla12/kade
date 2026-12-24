@@ -2489,6 +2489,7 @@ Like `extend_list_on_newline`, this can be set per language under `languages`.
     "cursor_position_button": true,
     "github_account_button": true,
     "spotify_button": true,
+    "spotify_controls": "play_pause",
     "line_endings_button": false,
     "active_encoding_button": "non_utf8",
     "pending_keystrokes_indicator": true
@@ -2503,6 +2504,7 @@ Like `extend_list_on_newline`, this can be set per language under `languages`.
 - `cursor_position_button`: Whether to show the cursor position button (clicking it opens the go-to-line/column input)
 - `github_account_button`: Whether to show the GitHub account that the project pushes with (clicking it switches the account for the project)
 - `spotify_button`: Whether to show what Spotify is playing in the status bar, on macOS (hidden while Spotify is closed)
+- `spotify_controls`: Which buttons to show next to the song that Spotify is playing: `"play_pause"`, or `"all"` for the previous and next buttons too
 - `line_endings_button`: Whether to show the active line endings button (clicking it opens the line-ending selector)
 - `active_encoding_button`: When to show the active encoding button: `"enabled"`, `"disabled"`, or `"non_utf8"` (only for encodings other than UTF-8 without BOM)
 - `pending_keystrokes_indicator`: Whether to show an indicator while multi-stroke input is pending. If the input has a timeout, a countdown is shown and hovering the indicator pauses it. Its binding preview popover is disabled when the which-key popup is enabled (see [key bindings](../key-bindings.md#precedence))

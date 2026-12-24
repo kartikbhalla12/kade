@@ -841,6 +841,7 @@ impl VsCodeSettings {
             cursor_position_button: None,
             github_account_button: None,
             spotify_button: None,
+            spotify_controls: None,
             line_endings_button: None,
             active_encoding_button: None,
             pending_keystrokes_indicator: None,

@@ -2100,6 +2100,13 @@
     // Whether to show what Spotify is playing, on macOS. The button is hidden
     // while Spotify is closed.
     "spotify_button": true,
+    // Which buttons to show next to the song that Spotify is playing.
+    //
+    // 1. Only the play and pause button:
+    //    "play_pause"
+    // 2. The buttons for the previous and the next song too:
+    //    "all"
+    "spotify_controls": "play_pause",
     // Whether to show active line endings button in the status bar.
     "line_endings_button": false,
     // Control when to show the active encoding in the status bar.

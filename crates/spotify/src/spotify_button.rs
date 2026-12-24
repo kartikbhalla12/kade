@@ -6,8 +6,9 @@ use gpui::{
     Anchor, AnyElement, App, Context, Entity, ObjectFit, Render, SharedString, Subscription,
     Window, img,
 };
+use settings::{Settings as _, SpotifyControls};
 use ui::{PopoverMenu, Tooltip, prelude::*};
-use workspace::{HideStatusItem, ItemHandle, StatusItemView};
+use workspace::{HideStatusItem, ItemHandle, StatusBarSettings, StatusItemView};
 
 /// Below this width, only the cover and the play button are shown.
 const NARROW_WINDOW_WIDTH: Pixels = px(1000.);
@@ -108,6 +109,8 @@ impl Render for SpotifyButton {
             ),
             PlayerState::Active { track, .. } => {
                 let is_narrow = window.viewport_size().width < NARROW_WINDOW_WIDTH;
+                let shows_all_controls = !is_narrow
+                    && StatusBarSettings::get_global(cx).spotify_controls == SpotifyControls::All;
                 let description: SharedString = if track.artist.is_empty() {
                     track.name.clone()
                 } else {
@@ -134,7 +137,7 @@ impl Render for SpotifyButton {
                                 Tooltip::text(description),
                             )
                         })
-                        .when(!is_narrow, |this| {
+                        .when(shows_all_controls, |this| {
                             this.child(command_button(
                                 "spotify-previous",
                                 IconName::SkipPrevious,
@@ -144,7 +147,7 @@ impl Render for SpotifyButton {
                             ))
                         })
                         .child(play_button("spotify-play", track, &player))
-                        .when(!is_narrow, |this| {
+                        .when(shows_all_controls, |this| {
                             this.child(command_button(
                                 "spotify-next",
                                 IconName::SkipNext,

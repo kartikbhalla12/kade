@@ -9,7 +9,7 @@ pub use settings::{
     PaneSplitDirectionHorizontal, PaneSplitDirectionVertical, RegisterSetting,
     RestoreOnStartupBehavior, Settings,
 };
-use settings::{CommandAliasTarget, SettingsStore};
+use settings::{CommandAliasTarget, SettingsStore, SpotifyControls};
 
 #[derive(RegisterSetting)]
 pub struct WorkspaceSettings {
@@ -223,6 +223,7 @@ pub struct StatusBarSettings {
     pub cursor_position_button: bool,
     pub github_account_button: bool,
     pub spotify_button: bool,
+    pub spotify_controls: SpotifyControls,
     pub line_endings_button: bool,
     pub active_encoding_button: EncodingDisplayOptions,
     pub pending_keystrokes_indicator: bool,
@@ -238,6 +239,7 @@ impl Settings for StatusBarSettings {
             cursor_position_button: status_bar.cursor_position_button.unwrap(),
             github_account_button: status_bar.github_account_button.unwrap(),
             spotify_button: status_bar.spotify_button.unwrap(),
+            spotify_controls: status_bar.spotify_controls.unwrap(),
             line_endings_button: status_bar.line_endings_button.unwrap(),
             active_encoding_button: status_bar.active_encoding_button.unwrap(),
             pending_keystrokes_indicator: status_bar.pending_keystrokes_indicator.unwrap(),

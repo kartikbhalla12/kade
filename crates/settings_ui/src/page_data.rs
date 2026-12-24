@@ -3787,7 +3787,7 @@ fn search_and_files_page() -> SettingsPage {
 }
 
 fn window_and_layout_page() -> SettingsPage {
-    fn status_bar_section() -> [SettingsPageItem; 14] {
+    fn status_bar_section() -> [SettingsPageItem; 15] {
         [
             SettingsPageItem::SectionHeader("Status Bar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -3919,6 +3919,29 @@ fn window_and_layout_page() -> SettingsPage {
                             .status_bar
                             .get_or_insert_default()
                             .spotify_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Spotify Controls",
+                description: "Which buttons to show next to the song in the status bar: play and pause, or previous and next too.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("status_bar.spotify_controls"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .spotify_controls
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .spotify_controls = value;
                     },
                 }),
                 metadata: None,
