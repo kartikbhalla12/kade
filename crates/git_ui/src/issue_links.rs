@@ -4,11 +4,7 @@ use gpui::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, pre
 use project::project_settings::ProjectSettings;
 use settings::Settings as _;
 use ui::{Tooltip, prelude::*};
-
-fn issue_url(issue: &str, cx: &App) -> Option<String> {
-    let base = ProjectSettings::get_global(cx).git.jira_url.as_deref()?;
-    Some(browse_url(base, issue))
-}
+use zed_actions::jira::OpenIssue;
 
 fn browse_url(base: &str, issue: &str) -> String {
     format!("{}/browse/{issue}", base.trim_end_matches('/'))
@@ -70,6 +66,32 @@ fn issue_keys(text: &str) -> Vec<Range<usize>> {
         index = end;
     }
     keys
+}
+
+/// The key of the issue that a link to the Jira site opens, unless the link is for
+/// a part of the issue, such as a comment.
+fn linked_issue<'a>(url: &'a str, base: &str) -> Option<&'a str> {
+    let site = base.trim_start_matches("https://").trim_end_matches('/');
+    let key = url
+        .trim_start_matches("https://")
+        .strip_prefix(site)?
+        .strip_prefix("/browse/")?;
+    let is_key = issue_keys(key).first() == Some(&(0..key.len()));
+    is_key.then_some(key)
+}
+
+/// Opens a link in a commit message. Issues open in a tab, and the rest in the browser.
+pub(crate) fn open_link(url: SharedString, window: &mut Window, cx: &mut App) {
+    let issue = ProjectSettings::get_global(cx)
+        .git
+        .jira_url
+        .as_deref()
+        .and_then(|base| linked_issue(&url, base))
+        .map(SharedString::new);
+    match issue {
+        Some(key) => window.dispatch_action(Box::new(OpenIssue { key }), cx),
+        None => cx.open_url(&url),
+    }
 }
 
 /// Turns the issue keys in a commit message into Markdown links.
@@ -134,17 +156,19 @@ pub(crate) fn linked_subject(
             .size(size)
             .when(is_bold, |label| label.weight(FontWeight::BOLD))
     };
-    let link = issue_keys(&subject).into_iter().next().and_then(|key| {
-        let issue = subject.get(key.clone())?.to_string();
-        let url = issue_url(&issue, cx)?;
-        Some((
-            subject.get(..key.start)?.to_string(),
-            issue,
-            subject.get(key.end..)?.to_string(),
-            url,
-        ))
-    });
-    let Some((before, issue, after, url)) = link else {
+    let has_jira = ProjectSettings::get_global(cx).git.jira_url.is_some();
+    let link = issue_keys(&subject)
+        .into_iter()
+        .next()
+        .filter(|_| has_jira)
+        .and_then(|key| {
+            Some((
+                subject.get(..key.start)?.to_string(),
+                subject.get(key.clone())?.to_string(),
+                subject.get(key.end..)?.to_string(),
+            ))
+        });
+    let Some((before, issue, after)) = link else {
         return label(subject.to_string()).truncate().into_any_element();
     };
 
@@ -160,11 +184,12 @@ pub(crate) fn linked_subject(
                 .flex_none()
                 .cursor_pointer()
                 .child(label(issue.clone()).color(Color::Accent).underline())
-                .tooltip(Tooltip::text(format!("Open {issue} in Jira")))
-                .on_click(move |_: &ClickEvent, _, cx| {
+                .tooltip(Tooltip::text(format!("Open {issue}")))
+                .on_click(move |_: &ClickEvent, window, cx| {
                     // The row behind the link opens the commit.
                     cx.stop_propagation();
-                    cx.open_url(&url);
+                    let key = SharedString::from(&issue);
+                    window.dispatch_action(Box::new(OpenIssue { key }), cx);
                 }),
         )
         .child(div().min_w_0().child(label(after).truncate()))
@@ -202,6 +227,27 @@ mod tests {
             "ABC-1.2",
         ] {
             assert!(keys(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn test_linked_issue() {
+        for base in ["https://jira.test", "https://jira.test/", "jira.test"] {
+            assert_eq!(
+                linked_issue("https://jira.test/browse/ABC-1", base),
+                Some("ABC-1"),
+                "{base}"
+            );
+        }
+        for url in [
+            "https://jira.test/browse/ABC",
+            "https://jira.test/browse/ABC-1?focusedCommentId=2",
+            "https://jira.test/browse/ABC-1/ABC-2",
+            "https://jira.test/projects/ABC",
+            "https://jira.test.evil.test/browse/ABC-1",
+            "https://example.com/browse/ABC-1",
+        ] {
+            assert_eq!(linked_issue(url, "https://jira.test"), None, "{url}");
         }
     }
 

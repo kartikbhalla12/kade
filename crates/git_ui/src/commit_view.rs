@@ -104,15 +104,15 @@ pub struct CommitView {
     _load_diff_task: Task<Result<()>>,
 }
 
-pub(crate) struct GitBlob {
-    pub(crate) path: RepoPath,
-    pub(crate) worktree_id: WorktreeId,
-    pub(crate) is_deleted: bool,
-    pub(crate) is_binary: bool,
-    pub(crate) display_name: String,
+pub struct GitBlob {
+    pub path: RepoPath,
+    pub worktree_id: WorktreeId,
+    pub is_deleted: bool,
+    pub is_binary: bool,
+    pub display_name: String,
 }
 
-pub(crate) fn worktree_id_for_repo_path(
+pub fn worktree_id_for_repo_path(
     repository: &Repository,
     project: &Project,
     path: &RepoPath,
@@ -1280,7 +1280,10 @@ impl CommitView {
                                         .overflow_y_scroll()
                                         .track_scroll(&self.message_scroll_handle)
                                 })
-                                .child(MarkdownElement::new(self.message.clone(), markdown_style)),
+                                .child(
+                                    MarkdownElement::new(self.message.clone(), markdown_style)
+                                        .on_url_click(crate::issue_links::open_link),
+                                ),
                         )
                         .vertical_scrollbar_for(&self.message_scroll_handle, window, cx),
                 ),
@@ -1491,7 +1494,7 @@ impl language::File for GitBlob {
     }
 }
 
-pub(crate) async fn build_buffer(
+pub async fn build_buffer(
     mut text: String,
     blob: Arc<dyn File>,
     language_registry: &Arc<language::LanguageRegistry>,
@@ -1526,7 +1529,7 @@ pub(crate) async fn build_buffer(
     Ok(buffer)
 }
 
-async fn build_buffer_diff(
+pub async fn build_buffer_diff(
     mut old_text: Option<String>,
     buffer: &Entity<Buffer>,
     language_registry: &Arc<LanguageRegistry>,

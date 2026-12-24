@@ -597,6 +597,14 @@ pub mod agent {
         pub base_ref: SharedString,
     }
 
+    /// Opens a new agent thread with the prompt in its message box, without sending it.
+    #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+    #[action(namespace = agent)]
+    #[serde(deny_unknown_fields)]
+    pub struct StartThreadWithPrompt {
+        pub prompt: SharedString,
+    }
+
     /// A single merge conflict region extracted from a file.
     #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
     pub struct ConflictContent {
@@ -839,6 +847,18 @@ pub mod agents_sidebar {
     );
 }
 
+pub mod pull_requests_panel {
+    use gpui::actions;
+
+    actions!(
+        pull_requests_panel,
+        [
+            /// Toggles focus on the pull requests panel.
+            ToggleFocus,
+        ]
+    );
+}
+
 pub mod git_panel {
     use gpui::actions;
 
@@ -849,4 +869,27 @@ pub mod git_panel {
             ToggleFocus,
         ]
     );
+}
+
+pub mod jira {
+    use gpui::{Action, SharedString, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    actions!(
+        jira_panel,
+        [
+            /// Toggles focus on the Jira panel.
+            ToggleFocus,
+        ]
+    );
+
+    /// Opens a Jira issue in a tab, such as "ABC-123".
+    #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+    #[action(namespace = jira)]
+    #[serde(deny_unknown_fields)]
+    pub struct OpenIssue {
+        /// The key of the issue.
+        pub key: SharedString,
+    }
 }

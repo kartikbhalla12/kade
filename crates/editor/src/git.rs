@@ -9,7 +9,8 @@ use buffer_diff::{
     BufferDiff, DiffHunkStatus, DiffHunkStatusKind, SelectedDiffLines, affected_rows,
     apply_selected_lines, line_edits,
 };
-use project::git_store::Repository;
+use feature_flags::{DiffReviewFeatureFlag, FeatureFlagAppExt as _};
+use project::{DisableAiSettings, git_store::Repository};
 
 #[derive(Clone)]
 struct ResolvedDiffHunk {
@@ -57,6 +58,10 @@ pub trait DiffHunkRenderer {
         !status.has_secondary_hunk()
     }
 }
+
+/// Called with the first and last display rows that were chosen in the gutter.
+pub type DiffReviewHandler =
+    Rc<dyn Fn(&mut Editor, Range<DisplayRow>, &mut Window, &mut Context<Editor>)>;
 
 pub struct DefaultDiffHunkRenderer;
 
@@ -1271,8 +1276,14 @@ impl Editor {
         self.toggle_diff_hunks_in_ranges(ranges, cx);
     }
 
-    pub(super) fn show_diff_review_button(&self) -> bool {
-        self.show_diff_review_button
+    pub(super) fn show_diff_review_button(&self, cx: &App) -> bool {
+        self.diff_review_handler.is_some()
+            || self.show_diff_review_button
+                && cx.has_flag::<DiffReviewFeatureFlag>()
+                && !DisableAiSettings::is_ai_disabled_for_buffer(
+                    self.buffer.read(cx).as_singleton().as_ref(),
+                    cx,
+                )
     }
 
     pub(super) fn render_diff_review_button(
@@ -1350,7 +1361,12 @@ impl Editor {
         if let Some(drag_state) = self.diff_review_drag_state.take() {
             let snapshot = self.snapshot(window, cx);
             let range = drag_state.row_range(&snapshot.display_snapshot);
-            self.show_diff_review_overlay(*range.start()..*range.end(), window, cx);
+            let range = *range.start()..*range.end();
+            if let Some(handler) = self.diff_review_handler.clone() {
+                handler(self, range, window, cx);
+            } else {
+                self.show_diff_review_overlay(range, window, cx);
+            }
         }
         cx.notify();
     }

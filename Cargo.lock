@@ -8062,6 +8062,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "jira"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "collections",
+ "db",
+ "editor",
+ "fs",
+ "futures",
+ "gpui",
+ "image",
+ "log",
+ "markdown",
+ "media_viewer",
+ "menu",
+ "percent-encoding",
+ "pretty_assertions",
+ "project",
+ "pull_requests",
+ "pulldown-cmark 0.13.6",
+ "serde",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "time",
+ "ui",
+ "ui_input",
+ "url",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13473,6 +13510,39 @@ checksum = "3852766467df634d74f0b2d7819bf8dc483a0eb2e3b0f50f756f9cfe8b0d18d8"
 dependencies = [
  "ar_archive_writer",
  "cc",
+]
+
+[[package]]
+name = "pull_requests"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "buffer_diff",
+ "collections",
+ "editor",
+ "futures",
+ "git",
+ "git_ui",
+ "gpui",
+ "language",
+ "log",
+ "markdown",
+ "menu",
+ "multi_buffer",
+ "notifications",
+ "pretty_assertions",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "text",
+ "time",
+ "time_format",
+ "ui",
+ "url",
+ "util",
+ "workspace",
+ "zed_actions",
 ]
 
 [[package]]
@@ -20779,6 +20849,7 @@ dependencies = [
  "inspector_ui",
  "install_cli",
  "itertools 0.14.0",
+ "jira",
  "journal",
  "json_schema_store",
  "keymap_editor",
@@ -20818,6 +20889,7 @@ dependencies = [
  "project_panel",
  "project_symbols",
  "proto",
+ "pull_requests",
  "rayon",
  "recent_projects",
  "release_channel",

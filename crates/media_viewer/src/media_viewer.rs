@@ -7,7 +7,70 @@ mod pdf;
 #[cfg(target_os = "macos")]
 mod video;
 
+#[cfg(not(target_os = "macos"))]
+mod video {
+    use gpui::{AnyElement, App, Context, EventEmitter, IntoElement, Render, Task, Window};
+    use std::path::Path;
+
+    pub enum VideoEvent {
+        Failed,
+    }
+
+    /// There is no player for this system, so every video fails.
+    pub struct VideoView {
+        _failure: Task<()>,
+    }
+
+    impl VideoView {
+        pub fn from_path(
+            _: &Path,
+            _: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+            cx: &mut Context<Self>,
+        ) -> Self {
+            Self {
+                _failure: cx.spawn(async move |this, cx| {
+                    this.update(cx, |_, cx| cx.emit(VideoEvent::Failed)).ok();
+                }),
+            }
+        }
+
+        pub fn from_url(
+            _: &str,
+            render_actions: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+            cx: &mut Context<Self>,
+        ) -> Self {
+            Self::from_path(Path::new(""), render_actions, cx)
+        }
+
+        pub fn play(&mut self, _: &mut Context<Self>) {}
+
+        pub fn pause(&mut self, _: &mut Context<Self>) {}
+    }
+
+    impl EventEmitter<VideoEvent> for VideoView {}
+
+    impl Render for VideoView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::Empty
+        }
+    }
+}
+
+pub use video::{VideoEvent, VideoView};
+
 use gpui::App;
+use std::path::Path;
+
+/// Whether the system has a player for files with this name.
+pub fn can_play_video(name: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return media_view::MediaKind::for_path(name) == Some(media_view::MediaKind::Video);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = name;
+        false
+    }
+}
 
 #[cfg(target_os = "macos")]
 pub fn init(cx: &mut App) {

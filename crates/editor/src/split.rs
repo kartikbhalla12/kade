@@ -35,8 +35,8 @@ use workspace::{
 };
 
 use crate::{
-    Autoscroll, DefaultDiffHunkRenderer, DiffHunkRenderer, Editor, EditorEvent, EditorSettings,
-    ToggleSoftWrap,
+    Autoscroll, DefaultDiffHunkRenderer, DiffHunkRenderer, DiffReviewHandler, Editor, EditorEvent,
+    EditorSettings, ToggleSoftWrap,
     actions::{DisableBreakpoint, EditLogBreakpoint, EnableBreakpoint, ToggleBreakpoint},
     display_map::Companion,
 };
@@ -537,6 +537,7 @@ pub struct SplittableEditor {
     /// False when there is nothing to show on the left side, such as for a
     /// file that is not in the base revision.
     split_allowed: bool,
+    diff_review_handler: Option<DiffReviewHandler>,
     last_width: Option<Pixels>,
     _subscriptions: Vec<Subscription>,
 }
@@ -609,6 +610,19 @@ impl SplittableEditor {
     ) {
         self.rhs_editor.update(cx, |editor, cx| {
             editor.set_diff_hunk_renderer(renderer, cx);
+        });
+    }
+
+    /// See [`Editor::set_diff_review_handler`]. Applies to both sides, also when
+    /// the split is opened later.
+    pub fn set_diff_review_handler(
+        &mut self,
+        handler: Option<DiffReviewHandler>,
+        cx: &mut Context<Self>,
+    ) {
+        self.diff_review_handler = handler.clone();
+        self.update_editors(cx, |editor, cx| {
+            editor.set_diff_review_handler(handler.clone(), cx);
         });
     }
 
@@ -723,6 +737,7 @@ impl SplittableEditor {
             searched_side: None,
             too_narrow_for_split: false,
             split_allowed: true,
+            diff_review_handler: None,
             last_width: None,
             _subscriptions: subscriptions,
         }
@@ -767,6 +782,7 @@ impl SplittableEditor {
                 cx,
             );
             editor.set_diff_hunk_action_target(Some(rhs_editor));
+            editor.set_diff_review_handler(self.diff_review_handler.clone(), cx);
             editor.set_delegate_open_excerpts(true);
             editor.set_show_vertical_scrollbar(false, cx);
             editor.disable_lsp_data();
