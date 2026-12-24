@@ -14,8 +14,8 @@ use anyhow::{Context as _, Result, ensure};
 use buffer_diff::{BufferDiff, changed_row_ranges};
 use collections::{BTreeSet, HashMap, HashSet};
 use editor::{
-    Addon, DiffStyleControls, Editor, EditorSettings, HiddenDiffHunkRenderer, SelectionEffects,
-    SplittableEditor,
+    Addon, DiffStyleControls, Editor, EditorSettings, HiddenUnstagedDiffHunkRenderer,
+    SelectionEffects, SplittableEditor,
     display_map::{
         BlockPlacement, BlockProperties, BlockStyle, CustomBlockId, DisplayRow, RenderBlock,
     },
@@ -393,7 +393,7 @@ impl PullRequestFiles {
                 window,
                 cx,
             );
-            editor.set_diff_hunk_renderer(Some(Arc::new(HiddenDiffHunkRenderer)), cx);
+            editor.set_diff_hunk_renderer(Some(Arc::new(HiddenUnstagedDiffHunkRenderer)), cx);
             editor.rhs_editor().update(cx, |editor, cx| {
                 editor.set_show_bookmarks(false, cx);
                 editor.set_show_breakpoints(false, cx);

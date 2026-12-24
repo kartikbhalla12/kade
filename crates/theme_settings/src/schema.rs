@@ -19,6 +19,7 @@ const LIGHT_DIFF_HUNK_HOLLOW_BORDER_OPACITY: f32 = 0.48;
 const DARK_DIFF_HUNK_FILLED_OPACITY: f32 = 0.12;
 const DARK_DIFF_HUNK_HOLLOW_BACKGROUND_OPACITY: f32 = 0.06;
 const DARK_DIFF_HUNK_HOLLOW_BORDER_OPACITY: f32 = 0.36;
+const DIFF_WORD_OPACITY: f32 = 0.22;
 
 /// The content of a serialized theme family.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -786,11 +787,13 @@ pub fn theme_colors_refinement(
         version_control_word_added: this
             .version_control_word_added
             .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
+            .and_then(|color| try_parse_color(color).ok())
+            .or_else(|| version_control_added.map(|c| c.opacity(DIFF_WORD_OPACITY))),
         version_control_word_deleted: this
             .version_control_word_deleted
             .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
+            .and_then(|color| try_parse_color(color).ok())
+            .or_else(|| version_control_deleted.map(|c| c.opacity(DIFF_WORD_OPACITY))),
         #[allow(deprecated)]
         version_control_conflict_marker_ours: this
             .version_control_conflict_marker_ours
