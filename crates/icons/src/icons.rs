@@ -115,6 +115,7 @@ pub enum IconName {
     Envelope,
     Eraser,
     Escape,
+    Exclamation,
     Exit,
     ExpandDown,
     ExpandUp,

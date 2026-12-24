@@ -31,9 +31,9 @@ use feature_flags::{
 };
 use gpui::{
     Action as _, AnyElement, App, ClickEvent, Context, Decorations, DismissEvent, Entity, EntityId,
-    FocusHandle, Focusable, KeyContext, ListState, Modifiers, Pixels, Render, SharedString, Task,
-    TaskExt, WeakEntity, Window, WindowBackgroundAppearance, WindowHandle, linear_color_stop,
-    linear_gradient, list, prelude::*, px,
+    FocusHandle, Focusable, FontWeight, Hsla, KeyContext, ListState, Modifiers, Pixels, Render,
+    SharedString, Task, TaskExt, WeakEntity, Window, WindowBackgroundAppearance, WindowHandle,
+    linear_color_stop, linear_gradient, list, prelude::*, px,
 };
 use itertools::Itertools;
 use language_model::LanguageModelRegistry;
@@ -58,7 +58,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_ROUNDING};
 use ui::{
-    AgentThreadStatus, CommonAnimationExt, ContextMenu, ContextMenuEntry, GradientFade,
+    AgentThreadStatus, ChatStatusBadge, ContextMenu, ContextMenuEntry, GradientFade,
     HighlightedLabel, KeyBinding, PopoverMenu, PopoverMenuHandle, ProjectEmptyState, ScrollAxes,
     Scrollbars, Tab, ThreadItem, ThreadItemWorktreeInfo, TintColor, Tooltip, WithScrollbar,
     WorktreeKind, prelude::*, render_modifiers, right_click_menu,
@@ -84,8 +84,8 @@ use zed_actions::{CreateWorktree, NewWorktreeBranchTarget, OpenRecent};
 use zed_actions::agents_sidebar::{FocusSidebarFilter, ToggleThreadSwitcher};
 
 use crate::chat_list::{
-    DateGroup, KnownSessions, ListingKey, TerminalChat, TerminalChats, chat_detail, chat_timestamp,
-    date_headings, list_sessions,
+    ChatCounts, DateGroup, KnownSessions, ListingKey, TerminalChat, TerminalChats, chat_detail,
+    chat_timestamp, date_headings, list_sessions,
 };
 use crate::thread_switcher::{
     ThreadSwitcher, ThreadSwitcherEntry, ThreadSwitcherEvent, ThreadSwitcherSelection,
@@ -431,9 +431,7 @@ enum ListEntry {
         key: ProjectGroupKey,
         label: SharedString,
         highlight_positions: Vec<usize>,
-        has_running_threads: bool,
-        waiting_thread_count: usize,
-        has_notifications: bool,
+        chat_counts: ChatCounts,
         is_active: bool,
         has_threads: bool,
     },
@@ -1981,8 +1979,7 @@ impl Sidebar {
                 .flat_map(|ws| all_thread_infos_for_workspace(ws, cx));
 
             let mut threads: Vec<Arc<ThreadEntry>> = Vec::new();
-            let mut has_running_threads = false;
-            let mut waiting_thread_count: usize = 0;
+            let mut chat_counts = ChatCounts::default();
             let group_host = group_key.host();
 
             if should_load_threads {
@@ -2152,12 +2149,7 @@ impl Sidebar {
                 let mut live_info_by_session: HashMap<acp::SessionId, ActiveThreadInfo> =
                     HashMap::new();
                 for info in live_infos {
-                    if info.status == AgentThreadStatus::Running {
-                        has_running_threads = true;
-                    }
-                    if info.status == AgentThreadStatus::WaitingForConfirmation {
-                        waiting_thread_count += 1;
-                    }
+                    chat_counts.add(info.status);
                     live_info_by_session.insert(info.session_id.clone(), info);
                 }
 
@@ -2203,12 +2195,7 @@ impl Sidebar {
                 });
             } else {
                 for info in live_infos {
-                    if info.status == AgentThreadStatus::Running {
-                        has_running_threads = true;
-                    }
-                    if info.status == AgentThreadStatus::WaitingForConfirmation {
-                        waiting_thread_count += 1;
-                    }
+                    chat_counts.add(info.status);
                     // Resolve the thread_id for this session so we can
                     // track its status and detect transitions even while
                     // the group is collapsed.
@@ -2320,21 +2307,21 @@ impl Sidebar {
                 }
 
                 // Check for notifications: threads that completed while not active.
-                let has_thread_notifications = matched_threads
+                chat_counts.finished = matched_threads
                     .iter()
-                    .any(|t| notified_threads.contains(&t.metadata.thread_id));
-                let has_terminal_notifications = matched_terminals
-                    .iter()
-                    .any(|t| notified_terminals.contains(&t.metadata.terminal_id));
+                    .filter(|t| notified_threads.contains(&t.metadata.thread_id))
+                    .count()
+                    + matched_terminals
+                        .iter()
+                        .filter(|t| notified_terminals.contains(&t.metadata.terminal_id))
+                        .count();
 
                 project_header_indices.push(entries.len());
                 entries.push(ListEntry::ProjectHeader {
                     key: group_key.clone(),
                     label,
                     highlight_positions: workspace_highlight_positions,
-                    has_running_threads,
-                    waiting_thread_count,
-                    has_notifications: has_thread_notifications || has_terminal_notifications,
+                    chat_counts,
                     is_active,
                     has_threads,
                 });
@@ -2347,15 +2334,15 @@ impl Sidebar {
                     &mut current_thread_ids,
                 );
             } else {
-                let has_terminal_notifications = terminals
+                let finished_terminals = terminals
                     .iter()
-                    .any(|t| notified_terminals.contains(&t.metadata.terminal_id));
+                    .filter(|t| notified_terminals.contains(&t.metadata.terminal_id))
+                    .count();
 
                 // When collapsed, threads aren't loaded into `threads`, so we
                 // query the store for thread IDs to check notifications and
                 // to prevent the retain below from purging them.
-                let has_thread_notifications = if threads.is_empty() && !notified_threads.is_empty()
-                {
+                let finished_threads = if threads.is_empty() && !notified_threads.is_empty() {
                     let thread_store = ThreadMetadataStore::global(cx);
                     let store = thread_store.read(cx);
                     let group_thread_ids = store
@@ -2366,21 +2353,22 @@ impl Sidebar {
                     current_thread_ids.extend(group_thread_ids.iter());
                     group_thread_ids
                         .iter()
-                        .any(|id| notified_threads.contains(id))
+                        .filter(|id| notified_threads.contains(id))
+                        .count()
                 } else {
                     threads
                         .iter()
-                        .any(|t| notified_threads.contains(&t.metadata.thread_id))
+                        .filter(|t| notified_threads.contains(&t.metadata.thread_id))
+                        .count()
                 };
+                chat_counts.finished = finished_threads + finished_terminals;
 
                 project_header_indices.push(entries.len());
                 entries.push(ListEntry::ProjectHeader {
                     key: group_key.clone(),
                     label,
                     highlight_positions: Vec::new(),
-                    has_running_threads,
-                    waiting_thread_count,
-                    has_notifications: has_thread_notifications || has_terminal_notifications,
+                    chat_counts,
                     is_active,
                     has_threads,
                 });
@@ -2799,6 +2787,32 @@ impl Sidebar {
 
     /// The title of the list already names the only project. A collapsed project keeps its
     /// header, which is the only way to expand it.
+    /// The colour of the line that connects a chat with the project above it, or
+    /// `None` for projects, and for chats whose project isn't shown.
+    fn guide_color(&self, ix: usize, cx: &App) -> Option<Hsla> {
+        let header_ix = self
+            .contents
+            .project_header_indices
+            .iter()
+            .rev()
+            .copied()
+            .find(|header_ix| *header_ix <= ix)?;
+        let Some(ListEntry::ProjectHeader { key, is_active, .. }) =
+            self.contents.entries.get(header_ix)
+        else {
+            return None;
+        };
+        if header_ix == ix || self.hides_project_header(self.is_group_collapsed(key, cx)) {
+            return None;
+        }
+        let colors = cx.theme().colors();
+        Some(if *is_active {
+            colors.text_accent.opacity(0.4)
+        } else {
+            colors.border_variant.blend(colors.text.opacity(0.1))
+        })
+    }
+
     fn hides_project_header(&self, is_collapsed: bool) -> bool {
         self.contents.project_count == 1
             && !is_collapsed
@@ -2930,6 +2944,7 @@ impl Sidebar {
         let is_group_header_after_first =
             ix > 0 && matches!(entry, ListEntry::ProjectHeader { .. });
         let date_heading = self.contents.date_heading(ix);
+        let guide_color = self.guide_color(ix, cx);
 
         let is_active = self
             .active_entry
@@ -2941,9 +2956,7 @@ impl Sidebar {
                 key,
                 label,
                 highlight_positions,
-                has_running_threads,
-                waiting_thread_count,
-                has_notifications,
+                chat_counts,
                 is_active: is_active_group,
                 has_threads,
             } => {
@@ -2967,9 +2980,7 @@ impl Sidebar {
                     key,
                     label,
                     highlight_positions,
-                    *has_running_threads,
-                    *waiting_thread_count,
-                    *has_notifications,
+                    *chat_counts,
                     *is_active_group,
                     is_selected,
                     *has_threads,
@@ -2992,16 +3003,31 @@ impl Sidebar {
             .w_full()
             .px_1()
             .when(is_group_header_after_first, |this| this.pt_2())
-            .when_some(date_heading, |this, date_heading| {
-                this.child(
-                    div().px_1p5().pt_2().pb_1().child(
-                        Label::new(date_heading.label())
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
-                )
-            })
-            .child(rendered)
+            .when(guide_color.is_some(), |this| this.pl(px(18.)))
+            .child(
+                v_flex()
+                    .w_full()
+                    .when_some(guide_color, |this, guide_color| {
+                        this.pl_2().border_l_1().border_color(guide_color)
+                    })
+                    .when_some(date_heading, |this, date_heading| {
+                        // The same edge as the titles of the chats.
+                        this.child(
+                            div()
+                                .px_1p5()
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .pt_2()
+                                .pb_0p5()
+                                .child(
+                                    Label::new(date_heading.label())
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                        )
+                    })
+                    .child(rendered),
+            )
             .into_any_element()
     }
 
@@ -3036,9 +3062,7 @@ impl Sidebar {
         key: &ProjectGroupKey,
         label: &SharedString,
         highlight_positions: &[usize],
-        has_running_threads: bool,
-        waiting_thread_count: usize,
-        has_notifications: bool,
+        chat_counts: ChatCounts,
         is_active: bool,
         is_focused: bool,
         has_threads: bool,
@@ -3053,7 +3077,7 @@ impl Sidebar {
         let group_name = SharedString::from(format!("{id_prefix}header-group-{ix}"));
 
         let is_collapsed = self.is_group_collapsed(key, cx);
-        let disclosure_icon = if is_collapsed {
+        let disclosure_icon = if is_collapsed || !has_threads {
             IconName::ChevronRight
         } else {
             IconName::ChevronDown
@@ -3077,11 +3101,13 @@ impl Sidebar {
 
         let label = if highlight_positions.is_empty() {
             Label::new(label.clone())
+                .weight(FontWeight::SEMIBOLD)
                 .when(!is_active, |this| this.color(Color::Muted))
                 .when(!opaque_window, |this| this.truncate())
                 .into_any_element()
         } else {
             HighlightedLabel::new(label.clone(), highlight_positions.to_vec())
+                .weight(FontWeight::SEMIBOLD)
                 .when(!is_active, |this| this.color(Color::Muted))
                 .when(!opaque_window, |this| this.truncate())
                 .into_any_element()
@@ -3103,150 +3129,129 @@ impl Sidebar {
                 })
         };
 
-        let header = h_flex()
-            .id(id)
-            .group(&group_name)
-            .when(!has_filter, |this| this.cursor_pointer())
-            .relative()
-            .h(Tab::content_height(cx))
-            .w_full()
-            .pl_2()
-            .pr_1p5()
-            .justify_between()
-            .border_1()
-            .rounded_md()
-            .map(|this| {
-                if is_focused {
-                    this.border_color(color.panel_focused_border)
-                } else {
-                    this.border_color(gpui::transparent_black())
-                }
-            })
-            .when(!has_filter, |this| {
-                this.hover(|s| s.bg(color.ghost_element_hover))
-                    .group_active(&group_name, |s| s.bg(color.ghost_element_active))
-            })
-            .child(
-                h_flex()
-                    .relative()
-                    .min_w_0()
-                    .w_full()
-                    .gap_1()
-                    .child(label)
-                    .when_some(self.render_remote_project_icon(ix, host), |this, icon| {
-                        this.child(icon)
-                    })
-                    .when(is_collapsed, |this| {
-                        this.when(has_running_threads, |this| {
-                            this.child(
-                                Icon::new(IconName::LoadCircle)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted)
-                                    .with_rotate_animation(2),
-                            )
-                        })
-                        .when(waiting_thread_count > 0, |this| {
-                            let tooltip_text = if waiting_thread_count == 1 {
-                                "1 thread is waiting for confirmation".to_string()
-                            } else {
-                                format!(
-                                    "{waiting_thread_count} threads are waiting for confirmation",
-                                )
-                            };
-                            this.child(
-                                div()
-                                    .id(format!("{id_prefix}waiting-indicator-{ix}"))
-                                    .child(
-                                        Icon::new(IconName::Warning)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Warning),
-                                    )
-                                    .tooltip(Tooltip::text(tooltip_text)),
-                            )
-                        })
-                        .when(
-                            has_notifications && !has_running_threads && waiting_thread_count == 0,
-                            |this| {
-                                this.child(
-                                    Icon::new(IconName::Circle)
-                                        .size(IconSize::Small)
-                                        .color(Color::Accent),
-                                )
-                            },
-                        )
-                    })
-                    .when(!has_filter, |this| {
-                        this.child(
-                            div()
-                                .when(!is_focused, |this| this.visible_on_hover(&group_name))
-                                .child(
-                                    Icon::new(disclosure_icon)
-                                        .size(IconSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                        )
-                    }),
+        let summary = if !has_threads {
+            Some(
+                Label::new("No chats")
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder)
+                    .into_any_element(),
             )
-            .children(opaque_window.then(|| gradient_overlay()))
-            .child(
-                h_flex()
-                    .children(opaque_window.then(|| gradient_overlay()))
-                    .child(
-                        h_flex()
-                            .gap_px()
-                            .pr_1p5()
-                            .child(self.render_new_thread_button(
-                                ix,
-                                id_prefix,
-                                key,
-                                &group_name,
-                                cx,
-                            ))
-                            .child(self.render_project_header_ellipsis_menu(
-                                ix,
-                                id_prefix,
-                                key,
-                                is_active,
-                                has_threads,
-                                &group_name,
-                                cx,
-                            ))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            }),
-                    ),
-            )
-            .on_mouse_down(gpui::MouseButton::Right, {
-                let menu_handle = self
-                    .project_header_menu_handles
-                    .get(&ix)
-                    .cloned()
-                    .unwrap_or_default();
-                move |_, window, cx| {
-                    cx.stop_propagation();
-                    menu_handle.toggle(window, cx);
-                }
-            })
-            .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    if event.modifiers().secondary(cx) {
-                        this.activate_or_open_workspace_for_group(&key_for_focus, window, cx);
-                    } else if !this.has_filter_query(cx) {
-                        this.toggle_collapse(&key_for_toggle, window, cx);
-                    }
-                }),
-            )
-            .block_mouse_except_scroll();
-
-        if !is_collapsed && !has_threads {
-            v_flex()
-                .w_full()
-                .child(header)
-                .child(Self::render_no_chats_in_project(cx))
-                .into_any_element()
+        } else if is_collapsed {
+            chat_counts
+                .most_urgent()
+                .map(|(status, count)| ChatStatusBadge::new(status).count(count).into_any_element())
         } else {
-            header.into_any_element()
-        }
+            None
+        };
+
+        let header =
+            h_flex()
+                .id(id)
+                .group(&group_name)
+                .when(!has_filter, |this| this.cursor_pointer())
+                .relative()
+                .h(Tab::content_height(cx))
+                .w_full()
+                .pl_2()
+                .pr_1p5()
+                .justify_between()
+                .border_1()
+                .rounded_md()
+                .map(|this| {
+                    if is_focused {
+                        this.border_color(color.panel_focused_border)
+                    } else {
+                        this.border_color(gpui::transparent_black())
+                    }
+                })
+                .when(!has_filter, |this| {
+                    this.hover(|s| s.bg(color.ghost_element_hover))
+                        .group_active(&group_name, |s| s.bg(color.ghost_element_active))
+                })
+                .child(
+                    h_flex()
+                        .relative()
+                        .min_w_0()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            Icon::new(disclosure_icon)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .child(Icon::new(IconName::Folder).size(IconSize::Small).color(
+                            if is_active {
+                                Color::Accent
+                            } else {
+                                Color::Muted
+                            },
+                        ))
+                        .child(label)
+                        .when_some(self.render_remote_project_icon(ix, host), |this, icon| {
+                            this.child(icon)
+                        }),
+                )
+                .children(opaque_window.then(|| gradient_overlay()))
+                .child(
+                    h_flex()
+                        .children(opaque_window.then(|| gradient_overlay()))
+                        .child(
+                            h_flex()
+                                .gap_px()
+                                .pr_1p5()
+                                .child(self.render_new_thread_button(
+                                    ix,
+                                    id_prefix,
+                                    key,
+                                    &group_name,
+                                    cx,
+                                ))
+                                .child(self.render_project_header_ellipsis_menu(
+                                    ix,
+                                    id_prefix,
+                                    key,
+                                    is_active,
+                                    has_threads,
+                                    &group_name,
+                                    cx,
+                                ))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                }),
+                        ),
+                )
+                .children(summary.map(|summary| {
+                    h_flex()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_1p5()
+                        .group_hover(&group_name, |this| this.invisible())
+                        .child(summary)
+                }))
+                .on_mouse_down(gpui::MouseButton::Right, {
+                    let menu_handle = self
+                        .project_header_menu_handles
+                        .get(&ix)
+                        .cloned()
+                        .unwrap_or_default();
+                    move |_, window, cx| {
+                        cx.stop_propagation();
+                        menu_handle.toggle(window, cx);
+                    }
+                })
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        if event.modifiers().secondary(cx) {
+                            this.activate_or_open_workspace_for_group(&key_for_focus, window, cx);
+                        } else if !this.has_filter_query(cx) {
+                            this.toggle_collapse(&key_for_toggle, window, cx);
+                        }
+                    }),
+                )
+                .block_mouse_except_scroll();
+
+        header.into_any_element()
     }
 
     /// Hides the older chats of a project, except for those that the user has to see.
@@ -4170,9 +4175,7 @@ impl Sidebar {
             key,
             label,
             highlight_positions,
-            has_running_threads,
-            waiting_thread_count,
-            has_notifications,
+            chat_counts,
             is_active,
             has_threads,
         } = self.contents.entries.get(header_idx)?
@@ -4192,9 +4195,7 @@ impl Sidebar {
             key,
             &label,
             &highlight_positions,
-            *has_running_threads,
-            *waiting_thread_count,
-            *has_notifications,
+            *chat_counts,
             *is_active,
             is_selected,
             *has_threads,

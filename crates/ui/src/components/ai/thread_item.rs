@@ -1,4 +1,7 @@
-use crate::{CommonAnimationExt, DiffStat, GradientFade, HighlightedLabel, Tooltip, prelude::*};
+use crate::{
+    ChatStatus, ChatStatusBadge, CommonAnimationExt, DiffStat, GradientFade, HighlightedLabel,
+    Tooltip, prelude::*,
+};
 
 use gpui::{
     Animation, AnimationExt, ClickEvent, Hsla, MouseButton, SharedString,
@@ -371,9 +374,9 @@ impl RenderOnce for ThreadItem {
             )
         } else if self.notified {
             Some(
-                Icon::new(IconName::Circle)
+                Icon::new(IconName::Check)
                     .size(IconSize::Small)
-                    .color(Color::Accent),
+                    .color(Color::Success),
             )
         } else {
             None
@@ -450,7 +453,9 @@ impl RenderOnce for ThreadItem {
         } else {
             (None, has_timestamp)
         };
-        let shows_unread_dot = self.notified && !has_icon;
+        let status_badge = ChatStatus::new(self.status, self.notified)
+            .filter(|_| !has_icon)
+            .map(ChatStatusBadge::new);
         let has_detail = self.detail.is_some();
         let has_tag = self.tag.is_some();
 
@@ -512,22 +517,16 @@ impl RenderOnce for ThreadItem {
                         this.child(gradient_overlay)
                     })
                     .when(!self.hovered, |this| {
-                        this.when(shows_unread_dot, |this| {
-                            this.child(
-                                Icon::new(IconName::Circle)
-                                    .size(IconSize::Small)
-                                    .color(Color::Accent),
-                            )
-                        })
-                        .when_some(title_timestamp, |this, timestamp| {
-                            this.child(
-                                div().flex_none().child(
-                                    Label::new(timestamp)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                            )
-                        })
+                        this.children(status_badge)
+                            .when_some(title_timestamp, |this, timestamp| {
+                                this.child(
+                                    div().flex_none().child(
+                                        Label::new(timestamp)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    ),
+                                )
+                            })
                     })
                     .when(self.hovered, |this| {
                         this.when_some(self.action_slot, |this, slot| {
