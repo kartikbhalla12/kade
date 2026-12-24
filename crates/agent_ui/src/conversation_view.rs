@@ -23233,6 +23233,66 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_long_messages_between_agents_fold(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.remove_global::<super::thread_view::transcript::ShowEveryEntry>();
+        });
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let thread_view = active_thread(&conversation_view, cx);
+        let thread = thread_view.read_with(cx, |view, _| view.thread.clone());
+        let session_id = thread.read_with(cx, |thread, _| thread.session_id().clone());
+        for (message_id, text) in [
+            ("short", "Found it"),
+            ("long", "# Report\n\nFirst\n\nSecond\n\nThe papaya is ripe"),
+        ] {
+            thread
+                .update(cx, |thread, cx| {
+                    thread.upsert_session_message(
+                        acp_v2::SessionMessage::new(message_id)
+                            .sender_session_id(acp_v2::SessionId::new("unknown"))
+                            .recipient_session_id(session_id.clone())
+                            .content(vec![text.into()]),
+                        cx,
+                    )
+                })
+                .expect("incoming message");
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("message-content-0-0-0").is_some());
+        assert!(cx.debug_bounds("message-content-1-0-0").is_none());
+
+        for is_open in [true, false] {
+            let header = cx
+                .debug_bounds("session-message-header-1")
+                .expect("message header");
+            cx.simulate_click(header.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("message-content-1-0-0").is_some(), is_open);
+        }
+
+        thread_view.update_in(cx, |view, window, cx| {
+            view.toggle_search(&crate::ToggleSearch, window, cx);
+        });
+        let search_bar = thread_view
+            .read_with(cx, |view, _| view.thread_search_bar.clone())
+            .expect("search should be open");
+        search_bar.update_in(cx, |bar, window, cx| {
+            bar.query_editor.update(cx, |editor, cx| {
+                editor.set_text("papaya", window, cx);
+            });
+            bar.update_matches(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("message-content-1-0-0").is_some(),
+            "a search match opens the message it is in"
+        );
+    }
+
+    #[gpui::test]
     async fn test_tool_call_session_reference_opens_its_session(cx: &mut TestAppContext) {
         init_test(cx);
         let connection = StubAgentConnection::new();

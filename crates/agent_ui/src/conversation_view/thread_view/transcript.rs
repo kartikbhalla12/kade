@@ -1,6 +1,6 @@
 use super::entry_groups::{
     EntryDescription, EntryGroup, Step, StepKind, StepStatus, group_containing, group_entries,
-    plain_step_label, summarize_steps,
+    message_preview, plain_step_label, summarize_steps,
 };
 use super::*;
 use gpui::EntityId;
@@ -322,8 +322,55 @@ impl ThreadView {
         for revealed in previous.into_iter().chain([entry_ix]) {
             if let Some(group) = group_containing(&self.transcript.groups, revealed) {
                 self.list_state.remeasure_items(group.range.clone());
+            } else if revealed < self.transcript.entries.len() {
+                // It can be a message that folds on its own.
+                self.list_state.remeasure_items(revealed..revealed + 1);
             }
         }
+        cx.notify();
+    }
+
+    /// The first line of a message between agents that is long enough to fold. Such messages
+    /// are written for the other agent, which tells the user what matters.
+    pub(super) fn foldable_message_preview(
+        &self,
+        message: &acp_thread::SessionMessage,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        if self.transcript.shows_every_entry || self.transcript.view_id != cx.entity_id() {
+            return None;
+        }
+        let mut source = String::new();
+        for block in message.content.blocks() {
+            if !block.visible_content(cx) {
+                continue;
+            }
+            // Images and files stay visible.
+            source.push_str(block.markdown()?.read(cx).source());
+            source.push('\n');
+        }
+        message_preview(&source)
+    }
+
+    pub(super) fn is_message_open(&self, entry_ix: usize) -> bool {
+        self.transcript.opened_entries.contains(&entry_ix)
+            || self.transcript.search_result == Some(entry_ix)
+    }
+
+    pub(super) fn toggle_message(&mut self, entry_ix: usize, cx: &mut Context<Self>) {
+        if self.is_message_open(entry_ix) {
+            self.transcript.opened_entries.remove(&entry_ix);
+            if self.transcript.search_result == Some(entry_ix) {
+                self.transcript.search_result = None;
+            }
+        } else {
+            if self.list_state.is_following_tail() {
+                // The user wants to read the message from the top, not jump past it.
+                self.list_state.pause_following_tail();
+            }
+            self.transcript.opened_entries.insert(entry_ix);
+        }
+        self.list_state.remeasure_items(entry_ix..entry_ix + 1);
         cx.notify();
     }
 

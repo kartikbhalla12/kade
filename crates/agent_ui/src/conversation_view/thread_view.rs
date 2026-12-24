@@ -9239,6 +9239,9 @@ impl ThreadView {
             }
         });
 
+        let preview = self.foldable_message_preview(message, cx);
+        let is_open = preview.is_none() || self.is_message_open(entry_ix);
+
         v_flex()
             .px_5()
             .py_1p5()
@@ -9247,22 +9250,59 @@ impl ThreadView {
             .text_ui(cx)
             .child(
                 h_flex()
+                    .id(("session-message-header", entry_ix))
+                    .debug_selector(move || format!("session-message-header-{entry_ix}"))
                     .gap_1p5()
+                    .when(preview.is_some(), |this| {
+                        this.rounded_md()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_message(entry_ix, cx);
+                            }))
+                            .child(
+                                Icon::new(if is_open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                            )
+                    })
                     .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
                     .child(
                         Label::new(direction)
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
-                    .children(participant),
+                    .children(participant)
+                    .when_some(preview.filter(|_| !is_open), |this, preview| {
+                        this.child(
+                            div().min_w_0().flex_1().child(
+                                Label::new(preview)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .pl_3()
-                    .border_l_2()
-                    .border_color(cx.theme().colors().border)
-                    .child(self.render_message_content(entry_ix, 0, &message.content, window, cx)),
-            )
+            .when(is_open, |this| {
+                this.child(
+                    div()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(cx.theme().colors().border)
+                        .child(self.render_message_content(
+                            entry_ix,
+                            0,
+                            &message.content,
+                            window,
+                            cx,
+                        )),
+                )
+            })
     }
 
     fn render_acp_subagent_card(
