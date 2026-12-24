@@ -399,6 +399,7 @@ impl BlameRenderer for GitBlameRenderer {
             .as_ref()
             .map(|_| {
                 MarkdownElement::new(markdown.clone(), markdown_style)
+                    .on_url_click(crate::issue_links::open_link)
                     .scroll_handle(scroll_handle.clone())
                     .into_any()
             })

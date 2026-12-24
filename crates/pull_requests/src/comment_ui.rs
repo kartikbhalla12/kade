@@ -5,9 +5,10 @@ use editor::{
     actions::{Newline, NewlineBelow},
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageSource, SharedString, Window,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, ImageSource,
+    SharedString, TextStyleRefinement, Window,
 };
-use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
+use markdown::{HeadingLevelStyles, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use time::OffsetDateTime;
 use time_format::TimestampFormat;
 use ui::{Avatar, prelude::*};
@@ -25,7 +26,30 @@ pub fn relative_time(time: OffsetDateTime) -> SharedString {
 
 fn comment_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = MarkdownStyle::themed(MarkdownFont::Editor, window, cx);
-    style.base_text_style.font_size = rems(0.875).into();
+    let font_size = rems(0.875);
+    let line_height = relative(1.6);
+    style.base_text_style.font_size = font_size.into();
+    style.base_text_style.line_height = line_height;
+    // The text is laid out with the size of its container.
+    style.container_style.text.font_size = Some(font_size.into());
+    style.container_style.text.line_height = Some(line_height);
+    style.paragraph_line_height = line_height;
+    let heading = |size: f32| {
+        Some(TextStyleRefinement {
+            font_size: Some(rems(size).into()),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            line_height: Some(relative(1.4)),
+            ..TextStyleRefinement::default()
+        })
+    };
+    style.heading_level_styles = Some(HeadingLevelStyles {
+        h1: heading(1.25),
+        h2: heading(1.125),
+        h3: heading(1.),
+        h4: heading(0.9375),
+        h5: heading(0.875),
+        h6: heading(0.875),
+    });
     // GitHub keeps the line breaks of comments.
     style.soft_break_as_hard_break = true;
     style

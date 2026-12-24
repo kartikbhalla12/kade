@@ -33,6 +33,7 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{Item, Workspace, item::ItemEvent};
+use zed_actions::jira::OpenIssue;
 
 const MAX_AGE: Duration = Duration::from_secs(60);
 const MERGE_STATUS_POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -1759,16 +1760,15 @@ impl PullRequestView {
         pull_request: &PullRequest,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let jira = ProjectSettings::get_global(cx)
+        let jira_key = ProjectSettings::get_global(cx)
             .git
             .jira_url
-            .as_deref()
-            .and_then(|base| {
-                let key = jira_key(&pull_request.summary.title)
-                    .or_else(|| jira_key(&pull_request.summary.head_ref))?;
-                let url = format!("{}/browse/{key}", base.trim_end_matches('/'));
-                Some((SharedString::from(key), url))
-            });
+            .as_ref()
+            .and_then(|_| {
+                jira_key(&pull_request.summary.title)
+                    .or_else(|| jira_key(&pull_request.summary.head_ref))
+            })
+            .map(SharedString::from);
         v_flex()
             .id("pull-request-sidebar")
             .w(rems(16.))
@@ -1824,15 +1824,17 @@ impl PullRequestView {
                     ),
                 )
             })
-            .when_some(jira, |this, (key, url)| {
+            .when_some(jira_key, |this, key| {
                 this.child(
                     sidebar_section("Jira Issue").items_start().child(
-                        Button::new("jira-issue", key)
+                        Button::new("jira-issue", key.clone())
                             .label_size(LabelSize::Small)
                             .color(Color::Accent)
                             .start_icon(small_icon(IconName::ListTodo))
-                            .tooltip(Tooltip::text("Open in Jira"))
-                            .on_click(move |_, _, cx| open_web_url(&url, cx)),
+                            .tooltip(Tooltip::text("Open Issue"))
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(Box::new(OpenIssue { key: key.clone() }), cx)
+                            }),
                     ),
                 )
             })

@@ -1280,7 +1280,10 @@ impl CommitView {
                                         .overflow_y_scroll()
                                         .track_scroll(&self.message_scroll_handle)
                                 })
-                                .child(MarkdownElement::new(self.message.clone(), markdown_style)),
+                                .child(
+                                    MarkdownElement::new(self.message.clone(), markdown_style)
+                                        .on_url_click(crate::issue_links::open_link),
+                                ),
                         )
                         .vertical_scrollbar_for(&self.message_scroll_handle, window, cx),
                 ),

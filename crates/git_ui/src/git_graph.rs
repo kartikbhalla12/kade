@@ -8,7 +8,7 @@ use crate::{
     commit_view::{CommitView, CommitViewOptions},
     git_status_icon,
     git_timestamp::format_git_timestamp,
-    issue_links::link_issues_in_markdown,
+    issue_links::{link_issues_in_markdown, open_link},
 };
 use buffer_diff::base_rows_for_rows;
 use collections::{BTreeMap, HashMap, IndexSet};
@@ -4702,7 +4702,10 @@ impl GitGraph {
                                 .max_h(line_height * 12.)
                                 .overflow_y_scroll()
                                 .track_scroll(scroll_handle)
-                                .child(MarkdownElement::new(message.clone(), message_style)),
+                                .child(
+                                    MarkdownElement::new(message.clone(), message_style)
+                                        .on_url_click(open_link),
+                                ),
                         )
                         .vertical_scrollbar_for(scroll_handle, window, cx),
                 )

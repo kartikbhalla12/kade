@@ -1,4 +1,4 @@
-mod comment_ui;
+pub mod comment_ui;
 mod github;
 mod pull_request_files;
 mod pull_request_view;

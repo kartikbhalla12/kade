@@ -8062,6 +8062,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "jira"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "collections",
+ "db",
+ "editor",
+ "fs",
+ "futures",
+ "gpui",
+ "image",
+ "log",
+ "markdown",
+ "media_viewer",
+ "menu",
+ "percent-encoding",
+ "pretty_assertions",
+ "project",
+ "pull_requests",
+ "pulldown-cmark 0.13.6",
+ "serde",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "time",
+ "ui",
+ "ui_input",
+ "url",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -20812,6 +20849,7 @@ dependencies = [
  "inspector_ui",
  "install_cli",
  "itertools 0.14.0",
+ "jira",
  "journal",
  "json_schema_store",
  "keymap_editor",

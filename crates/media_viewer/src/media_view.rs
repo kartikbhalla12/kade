@@ -23,7 +23,7 @@ pub(crate) enum MediaKind {
 }
 
 impl MediaKind {
-    fn for_path(path: &Path) -> Option<Self> {
+    pub(crate) fn for_path(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()?.to_lowercase().as_str() {
             "pdf" => Some(Self::Pdf),
             "mp4" | "m4v" | "mov" => Some(Self::Video),

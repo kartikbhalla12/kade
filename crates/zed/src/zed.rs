@@ -43,6 +43,7 @@ use gpui::{
     actions, image_cache, img, point, px, retain_all,
 };
 use image_viewer::ImageInfo;
+use jira::JiraPanel;
 use language::Capability;
 use language_onboarding::BasedPyrightBanner;
 use language_tools::lsp_button::{self, LspButton};
@@ -752,6 +753,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
         let pull_requests_panel = PullRequestsPanel::load(workspace_handle.clone(), cx.clone());
+        let jira_panel = JiraPanel::load(workspace_handle.clone(), cx.clone());
 
         async fn add_panel_when_ready(
             panel_task: impl Future<Output = anyhow::Result<Entity<impl workspace::Panel>>> + 'static,
@@ -774,6 +776,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(pull_requests_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(jira_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
         );
 
@@ -6057,6 +6060,8 @@ mod tests {
                 "highlights_tree_view",
                 "icon_theme_selector",
                 "image_viewer",
+                "jira",
+                "jira_panel",
                 "journal",
                 "keymap_editor",
                 "keystroke_input",
@@ -6291,6 +6296,7 @@ mod tests {
             editor::init(cx);
             git_ui::init(cx);
             pull_requests::init(cx);
+            jira::init(cx);
             project_panel::init(cx);
             outline_panel::init(cx);
             terminal_view::init(cx);

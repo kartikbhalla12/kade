@@ -870,3 +870,26 @@ pub mod git_panel {
         ]
     );
 }
+
+pub mod jira {
+    use gpui::{Action, SharedString, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    actions!(
+        jira_panel,
+        [
+            /// Toggles focus on the Jira panel.
+            ToggleFocus,
+        ]
+    );
+
+    /// Opens a Jira issue in a tab, such as "ABC-123".
+    #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+    #[action(namespace = jira)]
+    #[serde(deny_unknown_fields)]
+    pub struct OpenIssue {
+        /// The key of the issue.
+        pub key: SharedString,
+    }
+}

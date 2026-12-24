@@ -320,6 +320,7 @@ impl Render for CommitTooltip {
             .as_ref()
             .map(|_| {
                 MarkdownElement::new(self.markdown.clone(), markdown_style)
+                    .on_url_click(crate::issue_links::open_link)
                     .scroll_handle(self.scroll_handle.clone())
                     .into_any()
             })
