@@ -87,6 +87,8 @@ pub struct CommitView {
     commit: CommitDetails,
     editor: Entity<SplittableEditor>,
     message: Entity<Markdown>,
+    /// The first line of the message, shown while the rest is folded.
+    title: Entity<Markdown>,
     message_expanded: bool,
     message_scroll_handle: ScrollHandle,
     stash: Option<usize>,
@@ -434,6 +436,7 @@ impl CommitView {
                 cx,
             )
         });
+        let title = title_markdown(&commit.message, cx);
 
         let editor = cx.new(|cx| {
             let editor = SplittableEditor::new(
@@ -557,6 +560,7 @@ impl CommitView {
             commit,
             editor,
             message,
+            title,
             message_expanded: commit_view_settings.expand_description,
             message_scroll_handle: ScrollHandle::new(),
             multibuffer,
@@ -1262,10 +1266,11 @@ impl CommitView {
                 h_flex()
                     .pr_2p5()
                     .w_full()
-                    .flex_wrap()
-                    .justify_between()
+                    .gap_2()
                     .child(
                         h_flex()
+                            .flex_1()
+                            .min_w_0()
                             .child(
                                 h_flex()
                                     .flex_none()
@@ -1280,31 +1285,39 @@ impl CommitView {
                             )
                             .child(
                                 v_flex()
-                                    .child(h_flex().gap_1().child(Label::new(author_name)).when(
-                                        has_more,
-                                        |this| {
-                                            this.child(
-                                                Disclosure::new(
-                                                    "commit-message-disclosure",
-                                                    is_expanded,
-                                                )
-                                                .closed_icon(IconName::ExpandVertical)
-                                                .opened_icon(IconName::FoldVertical)
-                                                .tooltip(Tooltip::text(expand_tooltip))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.message_expanded = !this.message_expanded;
-                                                    cx.notify();
-                                                })),
-                                            )
-                                        },
-                                    ))
+                                    .flex_1()
+                                    .min_w_0()
                                     .child(
                                         h_flex()
+                                            .gap_1()
+                                            .child(Label::new(author_name).truncate())
+                                            .when(has_more, |this| {
+                                                this.child(
+                                                    Disclosure::new(
+                                                        "commit-message-disclosure",
+                                                        is_expanded,
+                                                    )
+                                                    .closed_icon(IconName::ExpandVertical)
+                                                    .opened_icon(IconName::FoldVertical)
+                                                    .tooltip(Tooltip::text(expand_tooltip))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.message_expanded =
+                                                            !this.message_expanded;
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
                                             .gap_1p5()
                                             .child(
                                                 Label::new(date_string)
                                                     .color(Color::Muted)
-                                                    .size(LabelSize::Small),
+                                                    .size(LabelSize::Small)
+                                                    .single_line()
+                                                    .flex_none(),
                                             )
                                             .child(
                                                 Label::new("•")
@@ -1315,7 +1328,8 @@ impl CommitView {
                                             .child(
                                                 Label::new(author_email)
                                                     .color(Color::Muted)
-                                                    .size(LabelSize::Small),
+                                                    .size(LabelSize::Small)
+                                                    .truncate(),
                                             ),
                                     ),
                             ),
@@ -1371,7 +1385,6 @@ impl CommitView {
 
         let has_more = message.contains('\n');
         let collapsed = has_more && !is_expanded;
-        let collapsed_height = window.line_height();
         let max_expanded_height = window.line_height() * 12.;
 
         Some(
@@ -1389,15 +1402,21 @@ impl CommitView {
                                 .id("commit-message")
                                 .size_full()
                                 .text_sm()
-                                .when(collapsed, |this| this.h(collapsed_height).overflow_hidden())
                                 .when(!collapsed, |this| {
                                     this.max_h(max_expanded_height)
                                         .overflow_y_scroll()
                                         .track_scroll(&self.message_scroll_handle)
                                 })
                                 .child(
-                                    MarkdownElement::new(self.message.clone(), markdown_style)
-                                        .on_url_click(crate::issue_links::open_link),
+                                    MarkdownElement::new(
+                                        if collapsed {
+                                            self.title.clone()
+                                        } else {
+                                            self.message.clone()
+                                        },
+                                        markdown_style,
+                                    )
+                                    .on_url_click(crate::issue_links::open_link),
                                 ),
                         )
                         .vertical_scrollbar_for(&self.message_scroll_handle, window, cx),
@@ -1872,6 +1891,7 @@ impl Item for CommitView {
             Self {
                 editor,
                 message,
+                title,
                 message_expanded: self.message_expanded,
                 message_scroll_handle: ScrollHandle::new(),
                 multibuffer: self.multibuffer.clone(),
@@ -1893,6 +1913,19 @@ impl Item for CommitView {
             }
         })))
     }
+}
+
+fn title_markdown(message: &str, cx: &mut Context<CommitView>) -> Entity<Markdown> {
+    let title = message.trim().lines().next().unwrap_or_default();
+    let title = SharedString::from(title.to_string());
+    cx.new(|cx| {
+        Markdown::new(
+            crate::issue_links::link_issues_in_markdown(title, cx),
+            None,
+            None,
+            cx,
+        )
+    })
 }
 
 impl Render for CommitView {

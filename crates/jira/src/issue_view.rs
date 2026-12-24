@@ -68,6 +68,8 @@ enum Row {
     Subtasks,
     Links,
     Attachments,
+    /// Only in a narrow tab. Otherwise, the details are in the sidebar.
+    Details,
     ActivityTabs,
     Comment(usize),
     NewComment,
@@ -187,7 +189,6 @@ pub struct IssueView {
     has_room_for_sidebar: bool,
     pub(crate) content_width: Pixels,
     /// Whether the sidebar covers the issue in a tab that has no room for both.
-    is_sidebar_open: bool,
     pub(crate) focus_handle: FocusHandle,
     load_task: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -296,7 +297,6 @@ impl IssueView {
             downloads: HashMap::default(),
             has_room_for_sidebar: true,
             content_width: px(600.),
-            is_sidebar_open: false,
             focus_handle: cx.focus_handle(),
             load_task: Task::ready(()),
             _subscriptions: subscriptions,
@@ -444,26 +444,7 @@ impl IssueView {
 
     /// Only touches the rows that differ, which keeps the scroll position.
     fn update_rows(&mut self, issue: &Issue) {
-        let mut rows = vec![Row::Description];
-        if !issue.subtasks.is_empty() {
-            rows.push(Row::Subtasks);
-        }
-        if !issue.links.is_empty() {
-            rows.push(Row::Links);
-        }
-        if !issue.attachments.is_empty() {
-            rows.push(Row::Attachments);
-        }
-        rows.push(Row::ActivityTabs);
-        match self.activity_tab {
-            ActivityTab::Comments => {
-                rows.extend((0..issue.comments.len()).map(Row::Comment));
-                rows.push(Row::NewComment);
-            }
-            ActivityTab::History if issue.history.is_empty() => rows.push(Row::NoHistory),
-            ActivityTab::History => rows.extend((0..issue.history.len()).map(Row::Change)),
-        }
-
+        let rows = issue_rows(issue, self.activity_tab, self.has_room_for_sidebar);
         let unchanged_start = self
             .rows
             .iter()
@@ -1033,18 +1014,6 @@ impl IssueView {
                         h_flex()
                             .flex_none()
                             .gap_1()
-                            .when(!self.has_room_for_sidebar, |this| {
-                                this.child(
-                                    Button::new("toggle-details", "Details")
-                                        .style(ButtonStyle::Outlined)
-                                        .label_size(LabelSize::Small)
-                                        .toggle_state(self.is_sidebar_open)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.is_sidebar_open = !this.is_sidebar_open;
-                                            cx.notify();
-                                        })),
-                                )
-                            })
                             .child(
                                 IconButton::new("reload", IconName::RotateCw)
                                     .icon_size(IconSize::Small)
@@ -1114,6 +1083,7 @@ impl IssueView {
             Row::Subtasks => self.render_subtasks(&issue, cx),
             Row::Links => self.render_links(&issue, cx),
             Row::Attachments => self.render_attachments(&issue, cx),
+            Row::Details => self.render_details(&issue, cx),
             Row::ActivityTabs => self.render_activity_tabs(&issue, cx),
             Row::Comment(index) => match issue.comments.get(index) {
                 Some(comment) => self.render_comment(index, comment, window, cx),
@@ -1593,20 +1563,6 @@ impl IssueView {
             .when(self.has_room_for_sidebar, |this| {
                 this.child(self.render_sidebar(issue, cx))
             })
-            .when(!self.has_room_for_sidebar && self.is_sidebar_open, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .h_full()
-                        .max_w_full()
-                        .occlude()
-                        .bg(cx.theme().colors().editor_background)
-                        .shadow_md()
-                        .child(self.render_sidebar(issue, cx)),
-                )
-            })
             .into_any_element()
     }
 
@@ -1628,7 +1584,10 @@ impl IssueView {
                         view.update(cx, |view, cx| {
                             view.has_room_for_sidebar = has_room;
                             view.content_width = content_width;
-                            view.list_state.remeasure();
+                            match view.issue.clone() {
+                                Some(issue) => view.update_rows(&issue),
+                                None => view.list_state.remeasure(),
+                            }
                             cx.notify();
                         })
                         .ok();
@@ -1733,6 +1692,32 @@ impl Render for IssueView {
             .children(self.render_shown_image(cx))
             .children(self.render_full_screen(window, cx))
     }
+}
+
+fn issue_rows(issue: &Issue, activity_tab: ActivityTab, has_sidebar: bool) -> Vec<Row> {
+    let mut rows = vec![Row::Description];
+    if !issue.subtasks.is_empty() {
+        rows.push(Row::Subtasks);
+    }
+    if !issue.links.is_empty() {
+        rows.push(Row::Links);
+    }
+    if !issue.attachments.is_empty() {
+        rows.push(Row::Attachments);
+    }
+    if !has_sidebar {
+        rows.push(Row::Details);
+    }
+    rows.push(Row::ActivityTabs);
+    match activity_tab {
+        ActivityTab::Comments => {
+            rows.extend((0..issue.comments.len()).map(Row::Comment));
+            rows.push(Row::NewComment);
+        }
+        ActivityTab::History if issue.history.is_empty() => rows.push(Row::NoHistory),
+        ActivityTab::History => rows.extend((0..issue.history.len()).map(Row::Change)),
+    }
+    rows
 }
 
 fn content_width(view_width: Pixels) -> Pixels {
@@ -2091,6 +2076,22 @@ mod tests {
             prompt.contains("> Maria\n> R wrote on 1970-01-01:\n> One\n> Two\n> Three\n"),
             "{prompt}"
         );
+    }
+
+    #[test]
+    fn test_details_follow_the_description_in_a_narrow_tab() {
+        let rows = |has_sidebar| issue_rows(&issue(), ActivityTab::Comments, has_sidebar);
+        assert_eq!(
+            rows(false),
+            [
+                Row::Description,
+                Row::Details,
+                Row::ActivityTabs,
+                Row::Comment(0),
+                Row::NewComment
+            ]
+        );
+        assert!(!rows(true).contains(&Row::Details));
     }
 
     #[test]

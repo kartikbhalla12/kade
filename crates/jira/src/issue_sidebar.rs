@@ -19,6 +19,7 @@ use ui::{ButtonLike, Chip, PopoverMenu, TintColor, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
+const DETAILS_COLUMN_WIDTH: Rems = rems(15.);
 const MENU_ROW_HEIGHT: Pixels = px(28.);
 const MAX_VISIBLE_MENU_ROWS: usize = 10;
 
@@ -46,6 +47,33 @@ impl IssueView {
                     .color(Color::Muted),
             )
             .children(fields)
+            .into_any_element()
+    }
+
+    /// The fields below the description, next to each other as far as they fit.
+    pub(crate) fn render_details(&self, issue: &Issue, cx: &mut Context<Self>) -> AnyElement {
+        let fields = issue
+            .fields
+            .iter()
+            .map(|field| {
+                div()
+                    .flex_1()
+                    .min_w(DETAILS_COLUMN_WIDTH)
+                    .child(self.render_field(issue, field, cx))
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(Label::new("Details").weight(gpui::FontWeight::SEMIBOLD))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_x_4()
+                    .gap_y_2()
+                    .children(fields),
+            )
             .into_any_element()
     }
 
