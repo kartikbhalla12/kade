@@ -26,6 +26,7 @@ use project::{
         Repository, RepositoryId,
         diff_buffer_list::{DiffBase, LoadedDiffBuffer},
     },
+    image_store::is_image_file,
 };
 use settings::{Settings, SettingsStore, StatusStyle};
 use std::{
@@ -80,6 +81,50 @@ pub enum SoloDiffOpenMode {
 }
 
 impl SoloDiffView {
+    /// Opens the diff of a file, or the file itself if it is an image, a video or a PDF, which
+    /// have no text to compare.
+    pub fn open_diff_or_media(
+        entry: GitStatusEntry,
+        repository: Entity<Repository>,
+        diff_base: DiffBase,
+        mode: SoloDiffOpenMode,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<()>> {
+        let media_path = workspace.upgrade().and_then(|workspace| {
+            let project_path = repository
+                .read(cx)
+                .repo_path_to_project_path(&entry.repo_path, cx)?;
+            let project = workspace.read(cx).project();
+            (is_image_file(project, &project_path, cx)
+                || media_viewer::can_open(project_path.path.as_std_path()))
+            .then_some(project_path)
+        });
+        let Some(project_path) = media_path else {
+            let open_diff = Self::open(entry, repository, diff_base, mode, workspace, window, cx);
+            return cx.spawn(async move |_| open_diff.await.map(|_| ()));
+        };
+        if entry.status.is_deleted() {
+            return Task::ready(Err(anyhow::anyhow!(
+                "This file was deleted, so there is nothing to show"
+            )));
+        }
+        let is_permanent = mode == SoloDiffOpenMode::Permanent;
+        let open_file = workspace.update(cx, |workspace, cx| {
+            workspace.open_path_preview(
+                project_path,
+                None,
+                is_permanent,
+                !is_permanent,
+                true,
+                window,
+                cx,
+            )
+        });
+        cx.spawn(async move |_| open_file?.await.map(|_| ()))
+    }
+
     pub fn open_or_focus(
         entry: GitStatusEntry,
         repository: Entity<Repository>,
@@ -1253,6 +1298,82 @@ mod tests {
         );
         cx.run_until_parked();
         assert!(is_split(cx), "staging the file gives it a left side");
+    }
+
+    #[gpui::test]
+    async fn test_images_open_as_files(cx: &mut TestAppContext) {
+        use fs::FakeFs;
+        use git::repository::repo_path;
+        use std::path::Path;
+        use util::path;
+        use workspace::MultiWorkspace;
+
+        init_test(cx);
+        cx.update(image_viewer::init);
+        let png = {
+            let mut bytes = Vec::new();
+            image::DynamicImage::new_rgba8(1, 1)
+                .write_to(
+                    &mut std::io::Cursor::new(&mut bytes),
+                    image::ImageFormat::Png,
+                )
+                .expect("the image should encode");
+            bytes
+        };
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new(path!("/project")),
+            serde_json::json!({ ".git": {} }),
+        )
+        .await;
+        fs.insert_file(Path::new(path!("/project/photo.png")), png)
+            .await;
+
+        let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("repository should be active")
+        });
+        let open = |status, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                SoloDiffView::open_diff_or_media(
+                    GitStatusEntry {
+                        repo_path: repo_path("photo.png"),
+                        status,
+                        staging: StageStatus::Unstaged,
+                        diff_stat: None,
+                    },
+                    repository.clone(),
+                    DiffBase::Index,
+                    SoloDiffOpenMode::Permanent,
+                    workspace.downgrade(),
+                    window,
+                    cx,
+                )
+            })
+        };
+
+        open(git::status::FileStatus::Untracked, cx)
+            .await
+            .expect("the image should open");
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace
+                    .active_item_as::<image_viewer::ImageView>(cx)
+                    .is_some()
+            );
+        });
+
+        let deleted = git::status::FileStatus::Tracked(git::status::TrackedStatus {
+            index_status: git::status::StatusCode::Unmodified,
+            worktree_status: git::status::StatusCode::Deleted,
+        });
+        assert!(open(deleted, cx).await.is_err());
     }
 
     #[gpui::test]

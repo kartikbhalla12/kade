@@ -87,6 +87,17 @@ pub use video::{Playback, VideoEvent, VideoView};
 use gpui::App;
 use std::path::Path;
 
+/// Whether files with this name open in the media viewer instead of the editor.
+pub fn can_open(name: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return media_view::MediaKind::for_path(name).is_some();
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 /// Whether the system has a player for files with this name.
 pub fn can_play_video(name: &Path) -> bool {
     #[cfg(target_os = "macos")]

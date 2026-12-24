@@ -3187,10 +3187,11 @@ impl GitPanel {
         };
 
         for (entry, section) in self.effective_file_rows() {
-            SoloDiffView::open_or_focus(
+            SoloDiffView::open_diff_or_media(
                 entry,
                 repository.clone(),
                 Self::diff_base_for_section(section),
+                SoloDiffOpenMode::Permanent,
                 self.workspace.clone(),
                 window,
                 cx,
@@ -3388,7 +3389,7 @@ impl GitPanel {
         } else {
             SoloDiffOpenMode::Preview
         };
-        let open_diff = SoloDiffView::open(
+        let open_diff = SoloDiffView::open_diff_or_media(
             entry,
             repository,
             Self::diff_base_for_section(self.section_for_entry_index(selected_index)),
