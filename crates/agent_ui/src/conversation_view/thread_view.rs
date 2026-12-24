@@ -1,7 +1,7 @@
 use crate::{
     AttachFiles, CycleResponseSpeed, DEFAULT_THREAD_TITLE, SelectPermissionGranularity,
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},
-    entry_view_state::TERMINAL_CONTENT_TOP_PADDING,
+    entry_view_state::{ExpandedParts, TERMINAL_CONTENT_TOP_PADDING},
     open_abs_path_at_point, project_path_for_file_link,
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
@@ -92,6 +92,15 @@ pub(super) struct ThreadRecovery {
     pub submissions: Vec<SavedSubmission>,
     pub draft: Vec<acp_v2::ContentBlock>,
     queued: Vec<QueuedMessageRecovery>,
+    /// Only when the chat moves to another window. After an interruption, the user decides.
+    keeps_sending_queue: bool,
+    moved_view: Option<MovedView>,
+}
+
+/// How a chat looked in the view that another one takes over from.
+struct MovedView {
+    expanded_parts: ExpandedParts,
+    transcript: transcript::MovedTranscript,
 }
 
 struct QueuedMessageRecovery {
@@ -993,6 +1002,20 @@ impl ThreadView {
         Some(self.snapshot_input(cx))
     }
 
+    /// The input of a chat that another view takes over. Messages that were sent stay with the
+    /// thread, which goes on.
+    pub(super) fn snapshot_for_move(&self, cx: &App) -> ThreadRecovery {
+        ThreadRecovery {
+            submissions: Vec::new(),
+            keeps_sending_queue: !self.message_queue.is_paused(),
+            moved_view: Some(MovedView {
+                expanded_parts: self.entry_view_state.read(cx).expanded_parts(),
+                transcript: self.transcript.snapshot_for_move(),
+            }),
+            ..self.snapshot_input(cx)
+        }
+    }
+
     pub(super) fn snapshot_input(&self, cx: &App) -> ThreadRecovery {
         let thread = self.thread.read(cx);
         let editor = self.message_editor.read(cx);
@@ -1031,6 +1054,8 @@ impl ThreadView {
                     }
                 })
                 .collect(),
+            keeps_sending_queue: false,
+            moved_view: None,
         }
     }
 
@@ -1048,7 +1073,19 @@ impl ThreadView {
                 cx,
             );
         }
-        self.message_queue.pause();
+        if !recovery.keeps_sending_queue {
+            self.message_queue.pause();
+        }
+        if let Some(moved_view) = &recovery.moved_view {
+            self.entry_view_state.update(cx, |state, _| {
+                state.set_expanded_parts(moved_view.expanded_parts.clone());
+            });
+            self.transcript.restore_moved(moved_view.transcript.clone());
+            self.rebuild_transcript(cx);
+            let entry_count = self.thread.read(cx).entries().len();
+            self.list_state.remeasure_items(0..entry_count);
+            cx.notify();
+        }
     }
 
     pub(crate) fn new(

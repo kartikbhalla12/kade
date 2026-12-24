@@ -53,6 +53,17 @@ enum ToolCallSync {
     Materialize,
 }
 
+/// Which parts of a chat the user opened or closed.
+#[derive(Clone, Default)]
+pub(crate) struct ExpandedParts {
+    thinking_blocks: HashSet<(usize, usize)>,
+    auto_expanded_thinking_block: Option<(usize, usize)>,
+    user_toggled_thinking_blocks: HashSet<(usize, usize)>,
+    compactions: HashSet<usize>,
+    tool_calls: HashSet<acp_v2::ToolCallId>,
+    session_message_cards: HashSet<acp_v2::MessageId>,
+}
+
 pub struct EntryViewState {
     workspace: WeakEntity<Workspace>,
     project: WeakEntity<Project>,
@@ -91,6 +102,26 @@ impl EntryViewState {
             expanded_tool_calls: HashSet::default(),
             expanded_session_message_cards: HashSet::default(),
         }
+    }
+
+    pub(crate) fn expanded_parts(&self) -> ExpandedParts {
+        ExpandedParts {
+            thinking_blocks: self.expanded_thinking_blocks.clone(),
+            auto_expanded_thinking_block: self.auto_expanded_thinking_block,
+            user_toggled_thinking_blocks: self.user_toggled_thinking_blocks.clone(),
+            compactions: self.expanded_compactions.clone(),
+            tool_calls: self.expanded_tool_calls.clone(),
+            session_message_cards: self.expanded_session_message_cards.clone(),
+        }
+    }
+
+    pub(crate) fn set_expanded_parts(&mut self, parts: ExpandedParts) {
+        self.expanded_thinking_blocks = parts.thinking_blocks;
+        self.auto_expanded_thinking_block = parts.auto_expanded_thinking_block;
+        self.user_toggled_thinking_blocks = parts.user_toggled_thinking_blocks;
+        self.expanded_compactions = parts.compactions;
+        self.expanded_tool_calls = parts.tool_calls;
+        self.expanded_session_message_cards = parts.session_message_cards;
     }
 
     pub(crate) fn is_tool_call_expanded(&self, tool_call_id: &acp_v2::ToolCallId) -> bool {

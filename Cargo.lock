@@ -15503,6 +15503,7 @@ dependencies = [
  "client",
  "clock",
  "db",
+ "edit_prediction_ui",
  "editor",
  "extension",
  "feature_flags",

@@ -1,5 +1,8 @@
 mod chat_list;
+mod chat_window;
 mod thread_switcher;
+
+pub use chat_window::{ChatWindow, ChatWindowButton};
 
 use acp_thread::{AgentThreadEntry, ThreadStatus};
 use action_log::DiffStats;
@@ -1091,6 +1094,7 @@ pub struct Sidebar {
     /// Display names of other release channels that have threads available to
     /// import.
     cross_channel_import_channels: Vec<SharedString>,
+    is_in_chat_window: bool,
 }
 
 impl Sidebar {
@@ -1270,6 +1274,20 @@ impl Sidebar {
             update_task: None,
             import_banners_use_verbose_labels: None,
             cross_channel_import_channels: Vec::new(),
+            is_in_chat_window: false,
+        }
+    }
+
+    /// The list for the window that shows only the chats, whose projects are open in the window
+    /// of `multi_workspace`.
+    pub(crate) fn new_in_chat_window(
+        multi_workspace: Entity<MultiWorkspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            is_in_chat_window: true,
+            ..Self::new(multi_workspace, window, cx)
         }
     }
 
@@ -6892,6 +6910,15 @@ impl Sidebar {
                 mw.set_sidebar_overlay(None, cx);
             });
         }
+        cx.notify();
+    }
+
+    /// The switcher, which the chat window has to draw itself.
+    pub(crate) fn chat_window_overlay(&self) -> Option<gpui::AnyView> {
+        self.thread_switcher
+            .clone()
+            .filter(|_| self.is_in_chat_window)
+            .map(Into::into)
     }
 
     fn on_toggle_thread_switcher(
@@ -7139,7 +7166,9 @@ impl Sidebar {
 
         self.thread_switcher = Some(thread_switcher);
         self._thread_switcher_subscriptions = subscriptions;
-        if let Some(mw) = self.multi_workspace.upgrade() {
+        if self.is_in_chat_window {
+            cx.notify();
+        } else if let Some(mw) = self.multi_workspace.upgrade() {
             mw.update(cx, |mw, cx| {
                 mw.set_sidebar_overlay(Some(overlay_view), cx);
             });
@@ -8301,8 +8330,18 @@ impl Sidebar {
             traffic_lights,
             left: left_window_controls,
             right: right_window_controls,
-        } = SidebarWindowControls::new(self.side(cx), window, cx);
-        let title_bar_visible = TitleBarSettings::is_title_bar_visible(window, cx);
+        } = if self.is_in_chat_window {
+            // That window has a title bar above the chat list.
+            SidebarWindowControls {
+                traffic_lights: false,
+                left: false,
+                right: false,
+            }
+        } else {
+            SidebarWindowControls::new(self.side(cx), window, cx)
+        };
+        let title_bar_visible =
+            !self.is_in_chat_window && TitleBarSettings::is_title_bar_visible(window, cx);
         let header_height = if title_bar_visible {
             platform_title_bar_height(window)
         } else {
@@ -8539,7 +8578,9 @@ impl Sidebar {
             .p_1()
             .gap_1()
             .when(on_right, |this| this.flex_row_reverse())
-            .child(self.render_sidebar_toggle_button(cx))
+            .when(!self.is_in_chat_window, |this| {
+                this.child(self.render_sidebar_toggle_button(cx))
+            })
             .child(
                 IconButton::new("history", IconName::Clock)
                     .icon_size(IconSize::Small)
@@ -8557,7 +8598,10 @@ impl Sidebar {
                     })),
             )
             .child(div().flex_1())
-            .child(self.render_recent_projects_button(cx))
+            // Projects open in the code window.
+            .when(!self.is_in_chat_window, |this| {
+                this.child(self.render_recent_projects_button(cx))
+            })
     }
 
     fn active_workspace(&self, cx: &App) -> Option<Entity<Workspace>> {

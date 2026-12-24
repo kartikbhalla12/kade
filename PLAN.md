@@ -20,6 +20,8 @@ Update this file when a step finishes or a decision changes.
 | PDFs, videos and phone photos open in a tab | Done, waiting for the user to try it |
 | Inline assist with Claude | After step 3, plan it first |
 | **4. Agent window rework** | Built from the approved mockup, waiting for the user to try it |
+| Chat in its own window | Built, waiting for the user to try it |
+| Spotify in the status bar | Built, waiting for the user to try it |
 | Claude Duet | Parked: no way to integrate it was found |
 
 Branches build on each other: `personal/baseline` → `strip` → `claude-completion` →
@@ -133,6 +135,26 @@ The model is the Claude desktop app. Kade is only a wrapper around Claude Code, 
   their work opens beside the chat from 900 pixels wide, otherwise in its place.
 - **Chats** (`sidebar/src/chat_list.rs`): includes chats that Kade did not start. They are listed from
   agents that are already connected, and get a record only once opened.
+
+## Chat window
+
+The chats can move to a window of their own, for a second monitor (`sidebar/src/chat_window.rs`,
+`agent::ToggleChatWindow`). The code window keeps the projects and files. It is the same
+`AgentPanel` in both cases, taken out of its dock.
+
+**Check this after merging Zed.** It changes how Zed keeps panels and windows together, so an update
+can break it without a conflict:
+
+- `workspace.rs`: `detach_panel` and `attach_panel`, and `window_to_use_instead_of`, which sends
+  files, modals and items to the code window when the chat window asks for them. New functions that
+  open something and take a `window` need the same check. `multi_workspace.rs` has it too.
+- `register_action` in `workspace.rs` passes actions that the chat window doesn't handle on to the
+  code window, so new actions work without a change here.
+- `agent_panel.rs`: `move_to_window` makes the views again, because editors and focus belong to the
+  window that they were made for. Public functions that make a view start with
+  `is_hosted_elsewhere`.
+- `conversation_view.rs`: `move_out` and `move_in` hand over the running thread. A view that was
+  moved must not close its session when it goes, or Claude stops in the middle of its work.
 
 ## Decisions
 

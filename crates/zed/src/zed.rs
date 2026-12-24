@@ -514,6 +514,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
                     multi_workspace_handle.update(cx, |multi_workspace, cx| {
                         multi_workspace.register_sidebar(sidebar, cx);
                     });
+                    sidebar::ChatWindow::restore(multi_workspace_handle.clone(), cx);
                 })
                 .ok();
         });
@@ -604,6 +605,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let github_account_button =
             cx.new(|cx| git_ui::GitHubAccountButton::new(workspace, window, cx));
         let spotify_button = cx.new(spotify::SpotifyButton::new);
+        let chat_window_button = cx.new(|cx| sidebar::ChatWindowButton::new(workspace, cx));
+        sidebar::ChatWindow::register(workspace);
         workspace.status_bar().update(cx, |status_bar, cx| {
             status_bar.add_left_item(search_button, window, cx);
             status_bar.add_left_item(lsp_button, window, cx);
@@ -613,6 +616,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_left_item(git_blame_status, window, cx);
             status_bar.add_left_item(merge_conflict_indicator, window, cx);
             status_bar.add_left_item(activity_indicator, window, cx);
+            status_bar.add_right_item(chat_window_button, window, cx);
             status_bar.add_right_item(edit_prediction_ui, window, cx);
             status_bar.add_right_item(active_buffer_encoding, window, cx);
             status_bar.add_right_item(active_buffer_language, window, cx);

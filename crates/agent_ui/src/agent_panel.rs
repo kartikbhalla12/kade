@@ -43,8 +43,8 @@ use crate::{
 use crate::{
     AgentDiffPane, ConversationView, CopyThreadToClipboard, Follow, LoadThreadFromClipboard,
     NewTerminalThread, NewThread, OpenActiveThreadAsMarkdown, OpenAgentDiff, RenameSelectedThread,
-    ResetFastModeWarnings, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleNewThreadMenu,
-    ToggleOptionsMenu,
+    ResetFastModeWarnings, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleChatWindow,
+    ToggleNewThreadMenu, ToggleOptionsMenu,
     conversation_view::{
         AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
     },
@@ -62,9 +62,9 @@ use feature_flags::{AcpBetaFeatureFlag, CreateThreadToolFeatureFlag, FeatureFlag
 use fs::Fs;
 use futures::FutureExt as _;
 use gpui::{
-    Action, Anchor, Animation, AnimationExt, AnyElement, App, AsyncWindowContext, ClipboardItem,
-    Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyContext, Pixels, Subscription,
-    Task, TaskExt, WeakEntity, prelude::*, pulsating_between,
+    Action, Anchor, Animation, AnimationExt, AnyElement, AnyWindowHandle, App, AsyncWindowContext,
+    ClipboardItem, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyContext, Pixels,
+    Subscription, Task, TaskExt, WeakEntity, prelude::*, pulsating_between,
 };
 use language::LanguageRegistry;
 use language_model::LanguageModelRegistry;
@@ -1261,6 +1261,8 @@ pub struct AgentPanel {
     last_context_source: Option<AgentContextSource>,
 
     is_active: bool,
+    /// The window that shows the panel: the workspace's own window or the chat window.
+    host_window: AnyWindowHandle,
 }
 
 impl AgentPanel {
@@ -1685,6 +1687,7 @@ impl AgentPanel {
             retained_thread_subscriptions: HashMap::default(),
             last_context_source: None,
             is_active: false,
+            host_window: window.window_handle(),
         };
 
         panel.ensure_native_agent_connection(cx);
@@ -1862,13 +1865,172 @@ impl AgentPanel {
             .map(|panel| {
                 let panel_id = Entity::entity_id(&panel);
 
-                workspace_read.all_docks().iter().any(|dock| {
-                    dock.read(cx)
-                        .visible_panel()
-                        .is_some_and(|visible_panel| visible_panel.panel_id() == panel_id)
-                })
+                workspace_read.is_panel_detached::<AgentPanel>()
+                    || workspace_read.all_docks().iter().any(|dock| {
+                        dock.read(cx)
+                            .visible_panel()
+                            .is_some_and(|visible_panel| visible_panel.panel_id() == panel_id)
+                    })
             })
             .unwrap_or(false)
+    }
+
+    fn is_hosted_elsewhere(&self, window: &Window) -> bool {
+        window.window_handle() != self.host_window
+    }
+
+    /// Views that are made for another window than the one that shows them never get focus, so
+    /// everything that makes one has to run in the panel's window.
+    fn defer_to_host_window(
+        &self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let host_window = self.host_window;
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            host_window
+                .update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| run(this, window, cx))
+                })
+                .flatten()
+                .log_err();
+        });
+    }
+
+    /// Makes `window` the one that shows the panel. The chats go on: only their views are made
+    /// again, and take over what was typed.
+    pub fn move_to_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_hosted_elsewhere(window) {
+            return;
+        }
+        self.host_window = window.window_handle();
+        self.zoomed = false;
+        let selected_agent = self.selected_agent.clone();
+
+        let terminal_ids = self.terminals.keys().copied().collect::<Vec<_>>();
+        for terminal_id in terminal_ids {
+            self.rebuild_terminal_view(terminal_id, window, cx);
+        }
+
+        let old_draft = self.draft_thread.take();
+        self._draft_editor_observation = None;
+        let mut draft_is_active = false;
+        if let BaseView::AgentThread { conversation_view } = &self.base_view {
+            let old_view = conversation_view.clone();
+            draft_is_active = old_draft.as_ref() == Some(&old_view);
+            let conversation_view = self.rebuild_conversation_view(&old_view, window, cx);
+            if draft_is_active {
+                self.draft_thread = Some(conversation_view.clone());
+            }
+            self.base_view = BaseView::AgentThread { conversation_view };
+        }
+        if let Some(old_draft) = old_draft.filter(|_| !draft_is_active) {
+            self.draft_thread = Some(self.rebuild_conversation_view(&old_draft, window, cx));
+        }
+        if let Some(draft) = self.draft_thread.clone() {
+            self.observe_draft_editor(&draft, cx);
+        }
+
+        self.retained_thread_subscriptions.clear();
+        for (thread_id, old_view) in std::mem::take(&mut self.retained_threads) {
+            let conversation_view = self.rebuild_conversation_view(&old_view, window, cx);
+            self.insert_retained_thread(thread_id, conversation_view, cx);
+        }
+
+        // Making the views selected the agent of each one.
+        self.set_selected_agent_and_persist(selected_agent, cx);
+        self.refresh_base_view_subscriptions(window, cx);
+        cx.emit(AgentPanelEvent::ActiveViewChanged);
+        cx.notify();
+    }
+
+    fn rebuild_conversation_view(
+        &mut self,
+        old_view: &Entity<ConversationView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ConversationView> {
+        let moved = old_view.update(cx, |view, cx| view.move_out(cx));
+        let AgentThread { conversation_view } = match &moved.thread {
+            Some(thread) => self.create_agent_thread_inner(
+                moved.agent_key.clone(),
+                Some(moved.agent.clone()),
+                Some(moved.thread_id),
+                Some(ExistingSession::Active(thread.clone())),
+                moved.work_dirs.clone(),
+                moved.title.clone(),
+                None,
+                None,
+                AgentThreadSource::AgentPanel,
+                window,
+                cx,
+            ),
+            None => {
+                let initial_content =
+                    crate::draft_prompt_store::read(moved.thread_id, cx).map(|blocks| {
+                        AgentInitialContent::ContentBlock {
+                            blocks,
+                            auto_submit: false,
+                        }
+                    });
+                self.create_agent_thread_with_server(
+                    moved.agent_key.clone(),
+                    Some(moved.agent.clone()),
+                    Some(moved.thread_id),
+                    None,
+                    None,
+                    initial_content,
+                    None,
+                    AgentThreadSource::AgentPanel,
+                    window,
+                    cx,
+                )
+            }
+        };
+        conversation_view.update(cx, |view, _| view.move_in(moved));
+        conversation_view
+    }
+
+    fn rebuild_terminal_view(
+        &mut self,
+        terminal_id: TerminalId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(old) = self.terminals.remove(&terminal_id) else {
+            return;
+        };
+        let old_view = old.view.read(cx);
+        let terminal = old_view.terminal().clone();
+        let custom_title = old_view
+            .custom_title()
+            .map(|title| SharedString::from(title.to_string()));
+        let workspace = self.workspace.clone();
+        let workspace_id = self.workspace_id;
+        let project = self.project.downgrade();
+        let terminal_view = cx.new(|cx| {
+            let mut view =
+                TerminalView::new(terminal, workspace, workspace_id, project, window, cx);
+            view.set_show_workspace_actions(false, cx);
+            view
+        });
+        self.insert_terminal(
+            terminal_id,
+            terminal_view,
+            old.working_directory,
+            custom_title,
+            Some(old.last_known_title.into()),
+            Some(old.created_at),
+            false,
+            false,
+            AgentThreadSource::AgentPanel,
+            window,
+            cx,
+        );
+        if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
+            terminal.has_notification = old.has_notification;
+        }
     }
 
     /// Clear the active view, retaining any running thread in the background.
@@ -1909,6 +2071,12 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_hosted_elsewhere(window) {
+            return self.defer_to_host_window(cx, move |this, window, cx| {
+                this.activate_new_thread(focus, source, window, cx);
+            });
+        }
+
         if !self.has_open_project(cx) {
             return;
         }
@@ -2132,6 +2300,12 @@ impl AgentPanel {
     /// right away, if the panel is already showing the empty new-thread
     /// draft).
     pub fn select_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_hosted_elsewhere(window) {
+            return self.defer_to_host_window(cx, move |this, window, cx| {
+                this.select_agent(agent, window, cx);
+            });
+        }
+
         if self.project.read(cx).is_via_collab() && !agent.is_native() {
             return;
         }
@@ -2156,6 +2330,12 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_hosted_elsewhere(window) {
+            return self.defer_to_host_window(cx, move |this, window, cx| {
+                this.new_terminal(None, source, window, cx);
+            });
+        }
+
         if !self.supports_terminal(cx) {
             return;
         }
@@ -2464,6 +2644,12 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_hosted_elsewhere(window) {
+            return self.defer_to_host_window(cx, move |this, window, cx| {
+                this.activate_terminal(terminal_id, focus, window, cx);
+            });
+        }
+
         let Some(terminal) = self.terminals.get_mut(&terminal_id) else {
             return;
         };
@@ -2623,6 +2809,12 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_hosted_elsewhere(window) {
+            return self.defer_to_host_window(cx, move |this, window, cx| {
+                this.restore_terminal(metadata, focus, source, None, window, cx);
+            });
+        }
+
         if self.has_terminal(metadata.terminal_id) {
             self.activate_terminal(metadata.terminal_id, focus, window, cx);
             return;
@@ -2885,7 +3077,9 @@ impl AgentPanel {
         ));
         let workspace = self.workspace.clone();
         let panel = cx.weak_entity();
-        let handle = window.window_handle().downcast::<MultiWorkspace>();
+        let handle = workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).own_window().downcast::<MultiWorkspace>());
         let project_name = workspace.upgrade().and_then(|workspace| {
             workspace
                 .read(cx)
@@ -3116,6 +3310,12 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_hosted_elsewhere(window) {
+            return self.defer_to_host_window(cx, move |this, window, cx| {
+                this.activate_draft(focus, source, window, cx);
+            });
+        }
+
         if !self.has_open_project(cx) {
             return;
         }
@@ -3420,6 +3620,12 @@ impl AgentPanel {
     /// the panel and deletes its metadata row. Used by the sidebar when
     /// the user dismisses a parked draft.
     pub fn remove_thread(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_hosted_elsewhere(window) {
+            return self.defer_to_host_window(cx, move |this, window, cx| {
+                this.remove_thread(id, window, cx);
+            });
+        }
+
         self.remove_thread_internal(id, true, window, cx);
     }
 
@@ -3662,6 +3868,22 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_hosted_elsewhere(window) {
+            return self.defer_to_host_window(cx, move |this, window, cx| {
+                this.external_thread(
+                    agent_choice,
+                    resume_thread_id,
+                    work_dirs,
+                    title,
+                    initial_content,
+                    focus,
+                    source,
+                    window,
+                    cx,
+                );
+            });
+        }
+
         if resume_thread_id.is_none() && !self.has_open_project(cx) {
             return;
         }
@@ -3876,6 +4098,20 @@ impl AgentPanel {
             && let Some(conversation_view) = self.active_conversation_view()
             && let Some(active_thread) = conversation_view.read(cx).active_thread().cloned()
         {
+            // The document opens beside the code, also when the chat has its own window.
+            let own_window = workspace.read(cx).own_window();
+            if window.window_handle() != own_window {
+                own_window
+                    .update(cx, |_, window, cx| {
+                        active_thread.update(cx, |thread, cx| {
+                            thread
+                                .open_thread_as_markdown(workspace, window, cx)
+                                .detach_and_log_err(cx);
+                        });
+                    })
+                    .log_err();
+                return;
+            }
             active_thread.update(cx, |thread, cx| {
                 thread
                     .open_thread_as_markdown(workspace, window, cx)
@@ -4614,6 +4850,14 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_hosted_elsewhere(window) {
+            return self.defer_to_host_window(cx, move |this, window, cx| {
+                this.load_agent_thread(
+                    agent, thread_id, work_dirs, title, focus, source, window, cx,
+                );
+            });
+        }
+
         if let Some(store) = ThreadMetadataStore::try_global(cx) {
             store.update(cx, |store, cx| {
                 store.unarchive(thread_id, cx);
@@ -6325,6 +6569,10 @@ impl AgentPanel {
             }));
 
         let max_content_width = AgentSettings::get_global(cx).max_content_width;
+        let is_in_chat_window = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).own_window() != self.host_window);
 
         let base_container = h_flex()
             .size_full()
@@ -6398,7 +6646,24 @@ impl AgentPanel {
                         .children(prompts_menu)
                         .children(sandbox_status)
                         .when(can_create_entries, |this| this.child(new_thread_menu))
-                        .child(full_screen_button)
+                        .when(!is_in_chat_window, |this| {
+                            this.child(
+                                IconButton::new("open-chat-window", IconName::ArrowUpRight)
+                                    .icon_size(IconSize::Small)
+                                    .aria_label("Open Chat in New Window")
+                                    .tooltip(|_, cx| {
+                                        Tooltip::for_action(
+                                            "Open Chat in New Window",
+                                            &ToggleChatWindow,
+                                            cx,
+                                        )
+                                    })
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(ToggleChatWindow), cx);
+                                    }),
+                            )
+                            .child(full_screen_button)
+                        })
                         .child(self.render_panel_options_menu(window, cx)),
                 )
                 .into_any_element()
@@ -9931,6 +10196,87 @@ mod tests {
         });
 
         (panel, cx)
+    }
+
+    #[gpui::test]
+    async fn test_running_chat_moves_between_windows(cx: &mut TestAppContext) {
+        let (panel, mut cx) = setup_panel(cx).await;
+        let connection = StubAgentConnection::new().with_supports_close_session(true);
+        open_thread_with_connection(&panel, connection.clone(), &mut cx);
+        send_message(&panel, &mut cx);
+        crate::test_support::type_draft_prompt(&panel, "And then this", &mut cx);
+
+        let thread = panel.read_with(&cx, |panel, cx| {
+            panel.active_agent_thread(cx).expect("an open chat")
+        });
+        let build = acp_v2::ToolCallId::new("build");
+        let update: acp_v2::ToolCallUpdate = serde_json::from_value(json!({
+            "toolCallId": "build", "title": "cargo build", "kind": "execute",
+            "status": "completed",
+            "content": [{"type": "terminal", "terminalId": "build-terminal"}]
+        }))
+        .expect("tool call should deserialize");
+        thread
+            .update(&mut cx, |thread, cx| {
+                thread.upsert_wire_tool_call(update, cx)
+            })
+            .expect("tool call should apply");
+        panel.update(&mut cx, |panel, cx| {
+            let thread_view = panel.active_thread_view(cx).expect("a view of the chat");
+            let state = thread_view.read(cx).entry_view_state.clone();
+            state.update(cx, |state, _| state.expand_tool_call(build.clone()));
+        });
+        cx.run_until_parked();
+        let thread_id = active_thread_id(&panel, &cx);
+        let session_id = active_session_id(&panel, &cx);
+        let code_window = cx.window_handle();
+        let chat_window = cx
+            .update(|_, cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)))
+            .await
+            .expect("the chat window should open");
+
+        for window in [chat_window.into(), code_window] {
+            cx.update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.move_to_window(window, cx));
+            })
+            .expect("the window should be open");
+            cx.run_until_parked();
+
+            panel.read_with(&cx, |panel, cx| {
+                assert_eq!(panel.active_thread_id(cx), Some(thread_id));
+                assert_eq!(panel.active_agent_thread(cx).as_ref(), Some(&thread));
+                assert_eq!(thread.read(cx).status(), ThreadStatus::Generating);
+                let thread_view = panel.active_thread_view(cx).expect("a view of the chat");
+                let thread_view = thread_view.read(cx);
+                assert_eq!(
+                    thread_view.message_editor.read(cx).text(cx),
+                    "And then this",
+                    "the text that was typed moves too"
+                );
+                assert!(!thread_view.history_unavailable);
+                assert!(
+                    thread_view
+                        .entry_view_state
+                        .read(cx)
+                        .is_tool_call_expanded(&build),
+                    "what the user opened stays open"
+                );
+                assert!(
+                    thread_view.has_background_steps(),
+                    "a command that still runs stays visible"
+                );
+            });
+            assert!(
+                connection.take_close_session_calls().is_empty(),
+                "closing the session would stop the agent"
+            );
+        }
+
+        connection.end_turn(session_id, acp::StopReason::EndTurn);
+        cx.run_until_parked();
+        thread.read_with(&cx, |thread, _| {
+            assert_eq!(thread.status(), ThreadStatus::Idle);
+        });
     }
 
     async fn setup_visible_panel(

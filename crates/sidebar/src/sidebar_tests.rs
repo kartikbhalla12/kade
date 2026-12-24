@@ -18896,3 +18896,146 @@ async fn test_projects_keep_their_place_when_selected(cx: &mut TestAppContext) {
         );
     }
 }
+
+gpui::actions!(
+    chat_window_tests,
+    [
+        /// Stands for any action that only the code window handles.
+        CodeWindowAction
+    ]
+);
+
+/// Runs after the update of the code window, as the action does.
+fn toggle_chat_window(multi_workspace: &Entity<MultiWorkspace>, cx: &mut gpui::VisualTestContext) {
+    let multi_workspace = multi_workspace.clone();
+    cx.update(|_, cx| cx.defer(move |cx| ChatWindow::toggle(multi_workspace, cx)));
+}
+
+#[gpui::test]
+async fn test_chat_window_shares_projects_with_the_code_window(cx: &mut TestAppContext) {
+    let (fs, project_a) = init_multi_project_test(&["/project-a", "/project-b"], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
+    let (_sidebar, panel_a) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
+    let workspace_a =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    let workspace_b = add_test_project("/project-b", &fs, &multi_workspace, cx).await;
+    let panel_b = add_agent_panel(&workspace_b, cx);
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.activate(workspace_a.clone(), None, window, cx);
+    });
+    cx.run_until_parked();
+    let code_window = cx.window_handle();
+    let handled_in = std::rc::Rc::new(std::cell::Cell::new(None));
+    workspace_b.update(cx, |workspace, _| {
+        let handled_in = handled_in.clone();
+        workspace.register_action(move |_, _: &CodeWindowAction, window, _| {
+            handled_in.set(Some(window.window_handle()));
+        });
+    });
+    let connection = StubAgentConnection::new().with_supports_close_session(true);
+    open_thread_with_connection(&panel_a, connection.clone(), cx);
+    send_message(&panel_a, cx);
+    let thread = panel_a.read_with(cx, |panel, cx| panel.active_agent_thread(cx));
+
+    toggle_chat_window(&multi_workspace, cx);
+    cx.run_until_parked();
+    let chat_window = multi_workspace
+        .read_with(cx, |multi_workspace, _| {
+            assert!(!multi_workspace.sidebar_open(), "the list moved as well");
+            multi_workspace.chat_window()
+        })
+        .expect("the chat window should be open");
+    let is_detached = |workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace.panel::<AgentPanel>(cx).is_some(),
+                "the panel is still found"
+            );
+            workspace.is_panel_detached::<AgentPanel>()
+        })
+    };
+    assert!(is_detached(&workspace_a, cx));
+    assert!(!is_detached(&workspace_b, cx));
+    assert_eq!(
+        panel_a.read_with(cx, |panel, cx| panel.active_agent_thread(cx)),
+        thread
+    );
+
+    cx.update_window(chat_window, |_, window, cx| {
+        multi_workspace.update(cx, |multi_workspace, cx| {
+            multi_workspace.activate(workspace_b.clone(), None, window, cx);
+        });
+    })
+    .expect("the chat window should be open");
+    cx.run_until_parked();
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(
+            multi_workspace.workspace(),
+            &workspace_b,
+            "the code window follows the chat"
+        );
+    });
+    assert!(is_detached(&workspace_b, cx));
+
+    let mut chat_cx = VisualTestContext::from_window(chat_window, cx);
+    let handle = chat_cx
+        .debug_bounds("chat-list-resize-handle")
+        .expect("the chat list should have a handle")
+        .center();
+    let target = point(handle.x + px(40.), handle.y);
+    chat_cx.simulate_mouse_down(handle, gpui::MouseButton::Left, Default::default());
+    chat_cx.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
+    chat_cx.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
+    chat_cx.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
+    chat_cx.run_until_parked();
+    let resized = chat_cx
+        .debug_bounds("chat-list-resize-handle")
+        .expect("the chat list should have a handle")
+        .center();
+    assert_eq!(
+        resized.x, target.x,
+        "the edge of the list follows the mouse"
+    );
+    chat_cx.dispatch_action(CodeWindowAction);
+    chat_cx.run_until_parked();
+    assert_eq!(
+        handled_in.get(),
+        Some(code_window),
+        "the code window does what the chat window can't"
+    );
+
+    let item = cx.new(TestItem::new);
+    cx.update_window(chat_window, |_, window, cx| {
+        workspace_b.update(cx, |workspace, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+    })
+    .expect("the chat window should be open");
+    cx.run_until_parked();
+    workspace_b.read_with(cx, |workspace, cx| {
+        assert!(workspace.active_item_as::<TestItem>(cx).is_some());
+    });
+
+    toggle_chat_window(&multi_workspace, cx);
+    cx.run_until_parked();
+    assert!(!is_detached(&workspace_a, cx));
+    assert!(!is_detached(&workspace_b, cx));
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert!(multi_workspace.chat_window().is_none());
+        assert!(multi_workspace.sidebar_open());
+    });
+    assert!(cx.update_window(chat_window, |_, _, _| ()).is_err());
+    workspace_b.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.panel::<AgentPanel>(cx).as_ref(), Some(&panel_b));
+        assert!(AgentPanel::is_visible(&workspace_b, cx));
+    });
+    assert_eq!(
+        panel_a.read_with(cx, |panel, cx| panel.active_agent_thread(cx)),
+        thread
+    );
+    assert!(
+        connection.take_close_session_calls().is_empty(),
+        "the chat goes on in both windows"
+    );
+}

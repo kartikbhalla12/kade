@@ -202,6 +202,10 @@ impl MessageQueue {
         self.processing_state = ProcessingState::Paused;
     }
 
+    pub fn is_paused(&self) -> bool {
+        matches!(self.processing_state, ProcessingState::Paused)
+    }
+
     /// Called when the user sends a new message, re-enabling auto-processing.
     /// This is what un-freezes the queue after a manual stop.
     pub fn resume(&mut self) {

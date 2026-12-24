@@ -59,13 +59,13 @@ use futures::{
     future::{Shared, try_join_all},
 };
 use gpui::{
-    Action, AnyEntity, AnyView, AnyWeakView, App, AppContext, AsyncApp, AsyncWindowContext, Axis,
-    Bounds, ClipboardItem, Context, Corners, CursorStyle, Decorations, DragMoveEvent, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior, Hsla, KeyContext,
-    Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel, Render, ResizeEdge,
-    Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt, Tiling, WeakEntity,
-    WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas, point, relative, size,
-    transparent_black,
+    Action, AnyEntity, AnyView, AnyWeakView, AnyWindowHandle, App, AppContext, AsyncApp,
+    AsyncWindowContext, Axis, Bounds, ClipboardItem, Context, Corners, CursorStyle, Decorations,
+    DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior,
+    Hsla, KeyContext, Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel,
+    Render, ResizeEdge, Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt,
+    Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas,
+    point, relative, size, transparent_black,
 };
 pub use history_manager::*;
 use invalid_item_view::InvalidItemView;
@@ -1630,6 +1630,33 @@ pub enum Event {
     WorktreeCreationChanged,
 }
 
+/// A panel that is shown in a window of its own.
+struct DetachedPanel {
+    panel: Arc<dyn PanelHandle>,
+    host: AnyWindowHandle,
+}
+
+impl DetachedPanel {
+    /// Brings the panel's window to the front, unless `window` is that window.
+    fn show(&self, focus: bool, window: &mut Window, cx: &mut App) {
+        let focus_panel = |window: &mut Window, cx: &mut App| {
+            if focus {
+                self.panel.activation_focus_handle(cx).focus(window, cx);
+            }
+        };
+        if window.window_handle() == self.host {
+            focus_panel(window, cx);
+        } else {
+            self.host
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    focus_panel(window, cx);
+                })
+                .log_err();
+        }
+    }
+}
+
 /// Controls which types of items should be made visible in the project panel
 /// when opened.
 #[derive(Debug, Clone)]
@@ -1699,6 +1726,9 @@ struct DispatchingKeystrokes {
 /// that can be used to register a global action to be triggered from any place in the window.
 pub struct Workspace {
     weak_self: WeakEntity<Self>,
+    /// The window that shows this workspace's files. Its chat can be in another window.
+    own_window: AnyWindowHandle,
+    detached_panels: Vec<DetachedPanel>,
     workspace_actions: Vec<Box<dyn Fn(Div, &Workspace, &mut Window, &mut Context<Self>) -> Div>>,
     zoomed: Option<AnyWeakView>,
     previous_dock_drag_coordinates: Option<Point<Pixels>>,
@@ -2219,6 +2249,8 @@ impl Workspace {
 
         Workspace {
             weak_self: weak_handle.clone(),
+            own_window: any_window_handle,
+            detached_panels: Vec::new(),
             zoomed: None,
             zoomed_position: None,
             maximized_pane: None,
@@ -5007,6 +5039,11 @@ impl Workspace {
         cx: &mut Context<Self>,
         should_focus: &mut dyn FnMut(&dyn PanelHandle, &mut Window, &mut Context<Dock>) -> bool,
     ) -> Option<Arc<dyn PanelHandle>> {
+        if let Some(detached) = self.detached_panel::<T>() {
+            detached.show(true, window, cx);
+            return Some(detached.panel.clone());
+        }
+
         let mut result_panel = None;
         let mut serialize = false;
         for dock in self.all_docks() {
@@ -5048,6 +5085,10 @@ impl Workspace {
 
     /// Open the panel of the given type
     pub fn open_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(detached) = self.detached_panel::<T>() {
+            detached.show(false, window, cx);
+            return;
+        }
         for dock in self.all_docks() {
             if let Some(panel_index) = dock.read(cx).panel_index_for_type::<T>() {
                 dock.update(cx, |dock, cx| {
@@ -5083,6 +5124,65 @@ impl Workspace {
         self.all_docks()
             .iter()
             .find_map(|dock| dock.read(cx).panel::<T>())
+            .or_else(|| self.detached_panel::<T>()?.panel.to_any().downcast().ok())
+    }
+
+    pub fn own_window(&self) -> AnyWindowHandle {
+        self.own_window
+    }
+
+    /// Returns this workspace's window if `window` is another one, such as the window of a
+    /// detached panel. Items that are built for the wrong window never get focus there.
+    fn window_to_use_instead_of(&self, window: &Window) -> Option<AnyWindowHandle> {
+        (window.window_handle() != self.own_window).then_some(self.own_window)
+    }
+
+    fn detached_panel<T: Panel>(&self) -> Option<&DetachedPanel> {
+        self.detached_panels
+            .iter()
+            .find(|detached| detached.panel.to_any().downcast::<T>().is_ok())
+    }
+
+    pub fn is_panel_detached<T: Panel>(&self) -> bool {
+        self.detached_panel::<T>().is_some()
+    }
+
+    /// Takes a panel out of its dock, so that `host` can show it. It is still found by
+    /// [`Self::panel`], and focusing it goes to `host`.
+    pub fn detach_panel<T: Panel>(
+        &mut self,
+        host: AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_panel_detached::<T>() {
+            return;
+        }
+        let Some(panel) = self.panel::<T>(cx) else {
+            return;
+        };
+        self.remove_panel(&panel, window, cx);
+        self.detached_panels.push(DetachedPanel {
+            panel: Arc::new(panel),
+            host,
+        });
+        cx.notify();
+    }
+
+    /// Puts a panel back that [`Self::detach_panel`] took out of its dock.
+    pub fn attach_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .detached_panels
+            .iter()
+            .position(|detached| detached.panel.to_any().downcast::<T>().is_ok())
+        else {
+            return;
+        };
+        let detached = self.detached_panels.remove(index);
+        if let Ok(panel) = detached.panel.to_any().downcast::<T>() {
+            self.add_panel(panel, window, cx);
+        }
+        cx.notify();
     }
 
     // If a dock panel is zoomed, focus it instead of the center pane.
@@ -5221,6 +5321,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            own_window
+                .update(cx, |_, window, cx| {
+                    self.add_item(
+                        pane,
+                        item,
+                        destination_index,
+                        activate_pane,
+                        focus_item,
+                        window,
+                        cx,
+                    )
+                })
+                .log_err();
+            return;
+        }
+
         pane.update(cx, |pane, cx| {
             pane.add_item(
                 item,
@@ -5251,6 +5368,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            return cx.spawn(async move |workspace, cx| {
+                own_window
+                    .update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_abs_path(abs_path, options, window, cx)
+                        })
+                    })??
+                    .await
+            });
+        }
+
         cx.spawn_in(window, async move |workspace, cx| {
             let open_paths_task_result = workspace
                 .update_in(cx, |workspace, window, cx| {
@@ -5315,6 +5444,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            let path = path.into();
+            return own_window
+                .update(cx, |_, window, cx| {
+                    self.open_path_preview(
+                        path,
+                        pane,
+                        focus_item,
+                        allow_preview,
+                        activate,
+                        window,
+                        cx,
+                    )
+                })
+                .unwrap_or_else(|error| Task::ready(Err(error)));
+        }
+
         let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
         let requested_pane = pane.unwrap_or_else(|| {
             self.last_active_center_pane.clone().unwrap_or_else(|| {
@@ -5575,6 +5721,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            let path = path.into();
+            return cx.spawn(async move |workspace, cx| {
+                own_window
+                    .update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.split_path_preview(
+                                path,
+                                allow_preview,
+                                split_direction,
+                                window,
+                                cx,
+                            )
+                        })
+                    })??
+                    .await
+            });
+        }
+
         let pane = self.last_active_center_pane.clone().unwrap_or_else(|| {
             self.panes
                 .first()
@@ -5942,6 +6107,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            return own_window
+                .update(cx, |_, window, cx| {
+                    self.activate_item(item, activate_pane, focus_item, window, cx)
+                })
+                .log_err()
+                .unwrap_or(false);
+        }
+
         let result = self.panes.iter().find_map(|pane| {
             pane.read(cx)
                 .index_for_item(item)
@@ -7291,6 +7465,15 @@ impl Workspace {
         let s = item.on_release(cx, on_release_callback);
         self.dirty_items.insert(item_id, s);
         self.update_window_edited(window, cx);
+    }
+
+    /// Notifications and toasts, for a window that shows this workspace's chat.
+    pub fn render_messages(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .children(self.render_notifications(window, cx))
+            .child(self.toast_layer.clone())
     }
 
     fn render_notifications(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Div> {
@@ -8994,7 +9177,20 @@ impl Workspace {
 
         self.workspace_actions.push(Box::new(move |div, _, _, cx| {
             let callback = callback.clone();
-            div.on_action(cx.listener(move |workspace, event, window, cx| {
+            div.on_action(cx.listener(move |workspace, event: &A, window, cx| {
+                // The chat window passes on what it doesn't handle, for the code window to do.
+                // Escape is not a request to the code window.
+                if TypeId::of::<A>() != TypeId::of::<menu::Cancel>()
+                    && let Some(own_window) = workspace.window_to_use_instead_of(window)
+                {
+                    let action = event.boxed_clone();
+                    cx.defer(move |cx| {
+                        own_window
+                            .update(cx, |_, window, cx| window.dispatch_action(action, cx))
+                            .log_err();
+                    });
+                    return;
+                }
                 (callback)(workspace, event, window, cx)
             }))
         }));
@@ -9008,7 +9204,7 @@ impl Workspace {
         self
     }
 
-    fn add_workspace_actions_listeners(
+    pub fn add_workspace_actions_listeners(
         &self,
         mut div: Div,
         window: &mut Window,
@@ -9039,6 +9235,17 @@ impl Workspace {
     where
         B: FnOnce(&mut Window, &mut Context<V>) -> V,
     {
+        if let Some(own_window) = self.window_to_use_instead_of(window) {
+            own_window
+                .update(cx, |_, window, cx| {
+                    // The modal asks something, so it can't stay behind another window.
+                    window.activate_window();
+                    self.toggle_modal(window, cx, build)
+                })
+                .log_err();
+            return;
+        }
+
         self.modal_layer.update(cx, |modal_layer, cx| {
             modal_layer.toggle_modal(window, cx, build)
         })
