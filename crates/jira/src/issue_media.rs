@@ -466,6 +466,7 @@ impl IssueView {
                 let attachment = attachment.clone();
                 async move { client.streaming_url(&attachment).await }
             });
+            let name = attachment.name.clone();
             PlayerState::Loading {
                 percent: None,
                 _task: cx.spawn(async move |this, cx| {
@@ -473,7 +474,14 @@ impl IssueView {
                     this.update(cx, |this, cx| match result {
                         Ok(url) => {
                             let actions = Self::video_actions(cx);
-                            let video = cx.new(|cx| VideoView::from_url(url.expose(), actions, cx));
+                            let video = cx.new(|cx| {
+                                VideoView::from_url(
+                                    url.expose(),
+                                    Path::new(name.as_ref()),
+                                    actions,
+                                    cx,
+                                )
+                            });
                             this.show_video(video, None, cx);
                         }
                         Err(error) => {

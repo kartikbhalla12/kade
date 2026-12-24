@@ -12,7 +12,7 @@ use anyhow::Result;
 use chrono::{DateTime, Datelike as _, NaiveDate, TimeZone, Utc};
 use gpui::{AsyncApp, Instant, SharedString, Task};
 use project::AgentId;
-use ui::AgentThreadStatus;
+use ui::{AgentThreadStatus, ChatStatus};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 /// Agents choose the page size, so both the pages and the sessions need a limit.
@@ -116,6 +116,37 @@ pub(crate) fn chat_detail(
         return Some(state.into());
     }
     Some(format!("{state} · {}", count(running_subagent_count, "sub-agent")).into())
+}
+
+/// How many chats of a project are in each state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChatCounts {
+    pub(crate) waiting: usize,
+    pub(crate) failed: usize,
+    pub(crate) finished: usize,
+    pub(crate) running: usize,
+}
+
+impl ChatCounts {
+    pub(crate) fn add(&mut self, status: AgentThreadStatus) {
+        match status {
+            AgentThreadStatus::WaitingForConfirmation => self.waiting += 1,
+            AgentThreadStatus::Error => self.failed += 1,
+            AgentThreadStatus::Running => self.running += 1,
+            AgentThreadStatus::Completed | AgentThreadStatus::Unconfirmed => {}
+        }
+    }
+
+    pub(crate) fn most_urgent(self) -> Option<(ChatStatus, usize)> {
+        [
+            (ChatStatus::NeedsAnswer, self.waiting),
+            (ChatStatus::Failed, self.failed),
+            (ChatStatus::Finished, self.finished),
+            (ChatStatus::Working, self.running),
+        ]
+        .into_iter()
+        .find(|(_, count)| *count > 0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -532,5 +563,22 @@ mod tests {
 
         chats.refresh_soon(&AgentId::new("work"));
         assert!(chats.needs_refresh(&key("work"), now));
+    }
+
+    #[test]
+    fn test_most_urgent_status() {
+        let mut counts = ChatCounts::default();
+        assert_eq!(counts.most_urgent(), None);
+        counts.add(AgentThreadStatus::Completed);
+        assert_eq!(counts.most_urgent(), None);
+        counts.add(AgentThreadStatus::Running);
+        counts.add(AgentThreadStatus::Running);
+        assert_eq!(counts.most_urgent(), Some((ChatStatus::Working, 2)));
+        counts.finished = 3;
+        assert_eq!(counts.most_urgent(), Some((ChatStatus::Finished, 3)));
+        counts.add(AgentThreadStatus::Error);
+        assert_eq!(counts.most_urgent(), Some((ChatStatus::Failed, 1)));
+        counts.add(AgentThreadStatus::WaitingForConfirmation);
+        assert_eq!(counts.most_urgent(), Some((ChatStatus::NeedsAnswer, 1)));
     }
 }

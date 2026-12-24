@@ -2114,51 +2114,65 @@ pub fn handle_keymap_file_changes(
 
     cx.spawn(async move |cx| {
         let _user_keymap_watcher = user_keymap_watcher;
-        let mut user_keymap_content = String::new();
-        let mut migrating_in_memory = false;
+        // Keep the source keymap so user bindings and defaults resolve against the same layout.
+        let mut user_keymap = KeymapFile::default();
         loop {
-            select_biased! {
-                _ = base_keymap_rx.next() => {},
-                _ = keyboard_layout_rx.next() => {},
-                content = user_keymap_file_rx.next() => {
-                    if let Some(content) = content {
-                        if let Ok(Some(migrated_content)) = migrate_keymap(&content) {
-                            user_keymap_content = migrated_content;
-                            migrating_in_memory = true;
-                        } else {
-                            user_keymap_content = content;
-                            migrating_in_memory = false;
-                        }
-                    }
-                }
+            let content = select_biased! {
+                _ = base_keymap_rx.select_next_some() => None,
+                _ = keyboard_layout_rx.select_next_some() => None,
+                content = user_keymap_file_rx.select_next_some() => Some(content),
+                complete => break,
             };
             cx.update(|cx| {
-                if let Some(notifier) = MigrationNotification::try_global(cx) {
-                    notifier.update(cx, |_, cx| {
-                        cx.emit(MigrationEvent::ContentChanged {
-                            migration_type: MigrationType::Keymap,
-                            migrating_in_memory,
+                let new_keymap = if let Some(content) = content {
+                    let migrated = migrate_keymap(&content).log_err().flatten();
+                    if let Some(notifier) = MigrationNotification::try_global(cx) {
+                        notifier.update(cx, |_, cx| {
+                            cx.emit(MigrationEvent::ContentChanged {
+                                migration_type: MigrationType::Keymap,
+                                migrating_in_memory: migrated.is_some(),
+                            });
                         });
-                    });
-                }
-                let load_result = KeymapFile::load(&user_keymap_content, cx);
-                match load_result {
+                    }
+                    match KeymapFile::parse(migrated.as_deref().unwrap_or(&content)) {
+                        Ok(keymap) => Some(keymap),
+                        Err(error) => {
+                            show_keymap_file_json_error(notification_id.clone(), &error, cx);
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let keymap = new_keymap.as_ref().unwrap_or(&user_keymap);
+                let bindings = match keymap.load_keymap(cx) {
                     KeymapFileLoadResult::Success { key_bindings } => {
-                        reload_keymaps(cx, key_bindings);
-                        dismiss_app_notification(&notification_id, cx);
+                        if new_keymap.is_some() {
+                            dismiss_app_notification(&notification_id, cx);
+                        }
+                        key_bindings
                     }
                     KeymapFileLoadResult::SomeFailedToLoad {
                         key_bindings,
                         error_message,
                     } => {
-                        if !key_bindings.is_empty() {
-                            reload_keymaps(cx, key_bindings);
+                        if new_keymap.is_some() {
+                            show_keymap_file_load_error(notification_id.clone(), error_message, cx);
+                            if key_bindings.is_empty() {
+                                return;
+                            }
                         }
-                        show_keymap_file_load_error(notification_id.clone(), error_message, cx);
+                        key_bindings
                     }
                     KeymapFileLoadResult::JsonParseFailure { error } => {
-                        show_keymap_file_json_error(notification_id.clone(), &error, cx)
+                        show_keymap_file_json_error(notification_id.clone(), &error, cx);
+                        return;
                     }
+                };
+                reload_keymaps(cx, bindings);
+                if let Some(keymap) = new_keymap {
+                    user_keymap = keymap;
                 }
             });
         }
@@ -5607,6 +5621,13 @@ mod tests {
         )
     }
 
+    fn parse_context_stack(context_stack: &str) -> Vec<gpui::KeyContext> {
+        context_stack
+            .split(" > ")
+            .map(|context| gpui::KeyContext::parse(context).unwrap())
+            .collect()
+    }
+
     /// The actions `base_keymap`, layered over `default_keymap`, resolves for `keystroke` in
     /// `context_stack`, which lists contexts outermost first, separated by ` > `.
     fn base_keymap_bindings_for(
@@ -5629,20 +5650,50 @@ mod tests {
             }
             bindings.extend(base_bindings);
 
-            let contexts = context_stack
-                .split(" > ")
-                .map(|context| gpui::KeyContext::parse(context).unwrap())
-                .collect::<Vec<_>>();
             gpui::Keymap::new(bindings)
                 .bindings_for_input(
                     &[gpui::Keystroke::parse_with_os(keystroke, cx.platform_info().os).unwrap()],
-                    &contexts,
+                    &parse_context_stack(context_stack),
                 )
                 .0
                 .iter()
                 .map(|binding| binding.action().name().to_string())
                 .collect()
         })
+    }
+
+    fn bound_action(keys: &str, context_stack: &str, cx: &App) -> Option<&'static str> {
+        let keystrokes = keys
+            .split_whitespace()
+            .map(|key| gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap())
+            .collect::<Vec<_>>();
+        cx.key_bindings()
+            .borrow()
+            .bindings_for_input(&keystrokes, &parse_context_stack(context_stack))
+            .0
+            .first()
+            .map(|binding| binding.action().name())
+    }
+
+    #[gpui::test]
+    fn test_malformed_keymap_keeps_the_last_bindings(cx: &mut TestAppContext) {
+        let _app_state = init_keymap_test(cx);
+        let (sender, receiver) = mpsc::unbounded();
+        cx.update(|cx| handle_keymap_file_changes(receiver, gpui::Task::ready(()), cx));
+        for keymap in [
+            r#"[{"context": "Editor", "bindings": {"ctrl-w shift-l": "test_only::ActionA"}}]"#,
+            "[",
+        ] {
+            sender.unbounded_send(keymap.into()).unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert_eq!(
+                    bound_action("ctrl-w shift-l", "Editor", cx),
+                    Some("test_only::ActionA"),
+                    "after {keymap}"
+                );
+            });
+        }
     }
 
     /// `editor::MoveDown` and `editor::MoveUp` propagate when the cursor doesn't move, which at the
@@ -6066,6 +6117,7 @@ mod tests {
                 "keymap_editor",
                 "keystroke_input",
                 "language_selector",
+                "video_player",
                 "welcome",
                 "line_ending_selector",
                 "lsp_command_selector",
@@ -6077,6 +6129,7 @@ mod tests {
                 "outline",
                 "outline_panel",
                 "pane",
+                "pdf_viewer",
                 "picker",
                 "project_bookmarks",
                 "project_panel",
