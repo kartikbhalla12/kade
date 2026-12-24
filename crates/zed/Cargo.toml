@@ -164,6 +164,7 @@ project_panel.workspace = true
 project_symbols.workspace = true
 project_bookmarks.workspace = true
 pull_requests.workspace = true
+spotify.workspace = true
 proto.workspace = true
 recent_projects.workspace = true
 release_channel.workspace = true

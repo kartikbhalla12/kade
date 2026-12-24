@@ -2097,6 +2097,9 @@
     // Whether to show the GitHub account that the project pushes with.
     // Clicking it switches the account for the project.
     "github_account_button": true,
+    // Whether to show what Spotify is playing, on macOS. The button is hidden
+    // while Spotify is closed.
+    "spotify_button": true,
     // Whether to show active line endings button in the status bar.
     "line_endings_button": false,
     // Control when to show the active encoding in the status bar.
