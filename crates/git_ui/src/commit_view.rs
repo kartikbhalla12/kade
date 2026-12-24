@@ -31,6 +31,7 @@ use multi_buffer::PathKey;
 use project::{
     Project, ProjectPath, WorktreeId,
     git_store::{CommitDiff, CommitFile, Repository, UnshallowState},
+    image_store::is_image_extension,
 };
 use settings::{DiffViewStyle, Settings};
 use std::{
@@ -49,6 +50,7 @@ use workspace::{
     searchable::SearchableItemHandle,
 };
 
+use crate::commit_images::{CommitImage, CommitImages, image_block};
 use crate::commit_tooltip::CommitAvatar;
 use crate::git_panel::GitPanel;
 
@@ -99,6 +101,8 @@ pub struct CommitView {
     /// Every revision of the shown file, newest first. `None` until loaded, or
     /// when the view is not about a single file.
     revisions: Option<Arc<[FileRevision]>>,
+    images: HashMap<BufferId, CommitImages>,
+    image_tasks: Vec<Task<()>>,
     open_revision_task: Option<Task<Option<()>>>,
     _load_revisions_task: Option<Task<()>>,
     _load_diff_task: Task<Result<()>>,
@@ -473,7 +477,7 @@ impl CommitView {
                 .map(|index| files.remove(index));
 
             if let Some(file) = target_file {
-                let is_binary = file.is_binary;
+                let is_binary = file.is_binary && !Self::is_image(&file, cx)?;
                 let (buffer_id, file_status) = Self::append_commit_file(
                     &this,
                     file,
@@ -499,7 +503,7 @@ impl CommitView {
             }
 
             for file in files {
-                let is_binary = file.is_binary;
+                let is_binary = file.is_binary && !Self::is_image(&file, cx)?;
                 let (buffer_id, file_status) = Self::append_commit_file(
                     &this,
                     file,
@@ -565,10 +569,108 @@ impl CommitView {
             file_filter,
             reveal_file,
             revisions,
+            images: HashMap::default(),
+            image_tasks: Vec::new(),
             open_revision_task: None,
             _load_revisions_task: load_revisions_task,
             _load_diff_task: load_diff_task,
         }
+    }
+
+    fn is_image(file: &CommitFile, cx: &mut AsyncWindowContext) -> Result<bool> {
+        let Some(extension) = file.path.extension().filter(|_| file.is_binary) else {
+            return Ok(false);
+        };
+        cx.update(|_, cx| is_image_extension(extension, cx))
+    }
+
+    pub(crate) fn images(&self, buffer_id: BufferId) -> Option<&CommitImages> {
+        self.images.get(&buffer_id)
+    }
+
+    fn insert_image_block(
+        editor: &Entity<SplittableEditor>,
+        multibuffer: &Entity<MultiBuffer>,
+        buffer_id: BufferId,
+        cx: &mut Context<Self>,
+    ) {
+        let position = {
+            let multibuffer = multibuffer.read(cx);
+            multibuffer.buffer(buffer_id).and_then(|buffer| {
+                let buffer_start = buffer.read(cx).anchor_before(0);
+                multibuffer.snapshot(cx).anchor_in_buffer(buffer_start)
+            })
+        };
+        let Some(position) = position else {
+            return;
+        };
+        let block = image_block(position, buffer_id, cx.weak_entity());
+        let editor = editor.read(cx).rhs_editor().clone();
+        editor.update(cx, |editor, cx| {
+            editor.insert_blocks([block], None, cx);
+        });
+    }
+
+    /// Reads the photo from before and after the commit, and shows both below its header.
+    fn show_images(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        path: &RepoPath,
+        is_created: bool,
+        is_deleted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let buffer_id = buffer.read(cx).remote_id();
+        self.images
+            .insert(buffer_id, CommitImages::loading(is_created, is_deleted));
+        Self::insert_image_block(&self.editor, &self.multibuffer, buffer_id, cx);
+
+        let sha = &self.commit.sha;
+        let path = path.as_unix_str();
+        let contents = self
+            .repository
+            .read(cx)
+            .load_revision_bytes(vec![format!("{sha}^:{path}"), format!("{sha}:{path}")], cx);
+        self.image_tasks.push(cx.spawn(async move |this, cx| {
+            let images = cx
+                .background_spawn(async move {
+                    let mut contents = contents.await?.into_iter();
+                    let mut next = |is_missing| {
+                        let content = contents.next().flatten();
+                        if is_missing {
+                            CommitImage::Missing
+                        } else {
+                            CommitImage::load(content)
+                        }
+                    };
+                    anyhow::Ok(CommitImages {
+                        before: next(is_created),
+                        after: next(is_deleted),
+                    })
+                })
+                .await;
+            let images = images.unwrap_or_else(|error| {
+                log::error!("could not read the images of a commit: {error:#}");
+                let side = |is_missing| {
+                    if is_missing {
+                        CommitImage::Missing
+                    } else {
+                        CommitImage::Failed("This image could not be read".into())
+                    }
+                };
+                CommitImages {
+                    before: side(is_created),
+                    after: side(is_deleted),
+                }
+            });
+            this.update(cx, |this, cx| {
+                this.images.insert(buffer_id, images);
+                let editor = this.editor.read(cx).rhs_editor().clone();
+                editor.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     async fn append_commit_file(
@@ -584,10 +686,13 @@ impl CommitView {
         let is_created = file.old_text.is_none();
         let is_deleted = file.new_text.is_none();
         let is_binary = file.is_binary;
+        let image_path = Self::is_image(&file, cx)?.then(|| file.path.clone());
         let raw_old_text = file.old_text;
         let raw_new_text = file.new_text.unwrap_or_default();
         let old_text = if is_binary { None } else { raw_old_text };
-        let new_text = if is_binary {
+        let new_text = if image_path.is_some() {
+            "Image".to_string()
+        } else if is_binary {
             "(binary file not shown)".to_string()
         } else {
             raw_new_text
@@ -705,6 +810,12 @@ impl CommitView {
             if batch_end < total {
                 yield_now().await;
             }
+        }
+
+        if let Some(path) = image_path {
+            commit_view.update(cx, |commit_view, cx| {
+                commit_view.show_images(&buffer, &path, is_created, is_deleted, cx);
+            })?;
         }
 
         Ok((buffer_id, file_status))
@@ -902,7 +1013,11 @@ impl CommitView {
     fn select_rows(&mut self, rows: Range<u32>, window: &mut Window, cx: &mut Context<Self>) {
         let multibuffer = self.multibuffer.read(cx);
         let snapshot = multibuffer.snapshot(cx);
-        let Some(buffer) = multibuffer.all_buffers().into_iter().next() else {
+        // The files are shown in the order of their paths.
+        let first_buffer = multibuffer
+            .all_buffers_iter()
+            .min_by_key(|buffer| buffer.read(cx).file().map(|file| file.path().clone()));
+        let Some(buffer) = first_buffer else {
             return;
         };
         let buffer = buffer.read(cx).snapshot();
@@ -1744,6 +1859,10 @@ impl Item for CommitView {
                     cx,
                 )
             });
+            let title = title_markdown(&self.commit.message, cx);
+            for buffer_id in self.images.keys() {
+                Self::insert_image_block(&editor, &self.multibuffer, *buffer_id, cx);
+            }
             let load_revisions_task = self
                 .file_filter
                 .clone()
@@ -1768,6 +1887,8 @@ impl Item for CommitView {
                 open_revision_task: None,
                 _load_revisions_task: load_revisions_task,
                 _load_diff_task: Task::ready(Ok(())),
+                images: self.images.clone(),
+                image_tasks: Vec::new(),
             }
         })))
     }
@@ -2502,6 +2623,83 @@ mod tests {
                 });
             });
         });
+    }
+
+    #[gpui::test]
+    async fn test_shows_the_images_of_a_commit(cx: &mut TestAppContext) {
+        init_test(cx);
+        let sha = "a".repeat(40);
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgba8(1, 1)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("the image should encode");
+        let photo = RepoPath::new("photo.png").expect("valid repository path");
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ ".git": {} }))
+            .await;
+        fs.with_git_state(Path::new(path!("/project/.git")), true, |state| {
+            state.refs.insert("HEAD".into(), sha.clone());
+            state.head_contents.insert(photo.clone(), png);
+        })
+        .expect("the repository should exist");
+        let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        cx.run_until_parked();
+        let repository = project
+            .read_with(cx, |project, cx| project.active_repository(cx))
+            .expect("project should have a repository");
+
+        let file = |old_text: Option<String>| CommitFile {
+            path: photo.clone(),
+            old_text,
+            new_text: Some(String::new()),
+            is_binary: true,
+        };
+        for (file, is_new) in [(file(None), true), (file(Some(String::new())), false)] {
+            let commit_view = workspace.update_in(cx, |workspace, window, cx| {
+                let workspace_entity = cx.entity();
+                let project = workspace.project().clone();
+                let commit_view = cx.new(|cx| {
+                    CommitView::new(
+                        CommitDetails {
+                            sha: sha.clone().into(),
+                            ..Default::default()
+                        },
+                        CommitDiff {
+                            files: vec![file],
+                            is_shallow_boundary: false,
+                        },
+                        repository.clone(),
+                        project,
+                        workspace_entity,
+                        CommitViewOptions::default(),
+                        window,
+                        cx,
+                    )
+                });
+                workspace.active_pane().update(cx, |pane, cx| {
+                    pane.add_item(Box::new(commit_view.clone()), true, true, None, window, cx);
+                });
+                commit_view
+            });
+            cx.run_until_parked();
+
+            commit_view.read_with(cx, |commit_view, cx| {
+                assert_eq!(folded_files(commit_view, cx), 0, "a photo is shown at once");
+                let images = commit_view.images.values().next().expect("images");
+                assert!(matches!(images.after, CommitImage::Loaded(_)));
+                if is_new {
+                    assert!(matches!(images.before, CommitImage::Missing));
+                } else {
+                    // The made-up repository has no parent commit.
+                    assert!(matches!(images.before, CommitImage::Failed(_)));
+                }
+            });
+        }
     }
 
     #[gpui::test]

@@ -10921,6 +10921,29 @@ impl Repository {
         })
     }
 
+    /// The bytes of files that may not be text, each given as `revision:path`. `None` for files
+    /// that the revision doesn't have. Like [`Self::load_blob_content`], this doesn't wait for
+    /// other git jobs.
+    pub fn load_revision_bytes(
+        &self,
+        revisions: Vec<String>,
+        cx: &App,
+    ) -> Task<Result<Vec<Option<Vec<u8>>>>> {
+        let repository_state = self.repository_state.clone();
+        let object_read_limiter = self.object_read_limiter.clone();
+        cx.background_spawn(async move {
+            let _permit = object_read_limiter.acquire_arc().await;
+            match repository_state.await.map_err(|err| anyhow::anyhow!(err))? {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.load_revisions(revisions).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("not available for remote repositories")
+                }
+            }
+        })
+    }
+
     /// Bypasses the serial git job queue: blobs are content-addressed, so this read
     /// doesn't depend on the status snapshot, and a diff issues one per changed file.
     fn load_blob_content(&self, oid: Oid, cx: &App) -> Task<Result<String>> {
