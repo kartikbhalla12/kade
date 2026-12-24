@@ -6,6 +6,7 @@ use crate::{
         IssueSummary, JiraClient, StatusCategory, Transition, User,
     },
     document::MENTION_SCHEME,
+    full_screen::FullScreenHost as _,
     issue_media::{
         ATTACHMENTS_KEY, DocumentPart, IssueMedia, MediaPlace, TextPart, document_parts,
         download_with_progress, open_in_tab,
@@ -18,8 +19,8 @@ use collections::HashMap;
 use futures::StreamExt as _;
 use gpui::{
     Anchor, AnyElement, App, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Global, KeyDownEvent, ListAlignment, ListState, PromptLevel, Render, SharedString,
-    Subscription, Task, WeakEntity, Window, canvas, list,
+    FontWeight, Global, ListAlignment, ListState, PromptLevel, Render, SharedString, Subscription,
+    Task, WeakEntity, Window, canvas, list,
 };
 use markdown::{Markdown, MarkdownOptions};
 use project::Project;
@@ -180,7 +181,7 @@ pub struct IssueView {
     pub(crate) texts: HashMap<SharedString, Vec<TextPart>>,
     pub(crate) media: IssueMedia,
     edits: HashMap<EditTarget, Edit>,
-    new_comment: Entity<CommentEditor>,
+    pub(crate) new_comment: Entity<CommentEditor>,
     /// By attachment. Dropping one cancels it.
     downloads: HashMap<SharedString, FileDownload>,
     has_room_for_sidebar: bool,
@@ -1684,7 +1685,8 @@ impl Item for IssueView {
         false
     }
 
-    fn deactivated(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn deactivated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_full_screen(window, cx);
         // Sound should not go on from a tab that is no longer visible.
         self.pause_video(cx);
     }
@@ -1718,29 +1720,18 @@ impl Render for IssueView {
             .key_context("JiraIssue")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
-                if this.is_showing_image() {
-                    this.close_image(window, cx);
-                } else {
+                if !this.cancel_media(window, cx) {
                     cx.propagate();
                 }
             }))
-            .when(self.is_showing_image(), |this| {
-                this.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    let by = match event.keystroke.key.as_str() {
-                        "left" => -1,
-                        "right" => 1,
-                        _ => return,
-                    };
-                    cx.stop_propagation();
-                    this.show_next_image(by, window, cx);
-                }))
-            })
+            .on_key_down(cx.listener(Self::media_key_pressed))
             .relative()
             .size_full()
             .bg(cx.theme().colors().editor_background)
             .child(self.render_width_probe(cx))
             .child(content)
             .children(self.render_shown_image(cx))
+            .children(self.render_full_screen(window, cx))
     }
 }
 

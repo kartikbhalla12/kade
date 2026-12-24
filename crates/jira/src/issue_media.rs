@@ -1,25 +1,26 @@
 //! The images and videos in the tab of an issue.
 
 use crate::{
-    client::{Attachment, AttachmentKind, Issue, JiraClient, MAX_PREVIEW_LENGTH, TemporaryFile},
+    attachment_media::{
+        AttachmentImage, AttachmentVideo, AttachmentVideoEvent, full_screen_button, large_image,
+    },
+    client::{Attachment, AttachmentKind, Issue, JiraClient, MAX_PREVIEW_LENGTH},
     document::Document,
+    full_screen::{FullScreen, FullScreenHost, MediaKey, full_screen_layer},
     issue_view::{IssueView, muted, small_icon},
+    media_tab::{MediaContent, MediaTab},
 };
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 use collections::HashMap;
-use futures::{
-    StreamExt as _,
-    channel::mpsc::{UnboundedReceiver, unbounded},
-};
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
-    AnyElement, App, AsyncWindowContext, Context, Entity, ImageDecodeLimits, ImageFrame,
-    ImageSource, MouseButton, ObjectFit, RenderImage, SharedString, Subscription, Task, WeakEntity,
-    Window, canvas, img,
+    AnyElement, App, AsyncWindowContext, Context, Entity, ImageFrame, ImageSource, KeyDownEvent,
+    ObjectFit, RenderImage, SharedString, Subscription, Task, WeakEntity, Window, canvas, img,
+    linear_color_stop, linear_gradient,
 };
 use image::{DynamicImage, ImageDecoder as _, ImageReader};
 use markdown::Markdown;
-use media_viewer::{VideoEvent, VideoView, can_play_video};
-use pull_requests::comment_ui::open_web_url;
+use media_viewer::can_play_video;
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -35,8 +36,6 @@ use workspace::{OpenOptions, OpenVisible, Workspace};
 pub(crate) const ATTACHMENTS_KEY: &str = "attachments";
 const MAX_CONCURRENT_PREVIEWS: usize = 4;
 const MAX_PREVIEW_MEMORY: u64 = 256 * 1024 * 1024;
-/// Larger ones would take up too much memory to show them over the issue.
-const MAX_SHOWN_IMAGE_SIZE: u64 = 50 * 1024 * 1024;
 const TILE_WIDTH: f32 = 200.;
 const MAX_TILE_COLUMNS: usize = 4;
 const TILE_HEIGHT: Pixels = px(130.);
@@ -121,37 +120,18 @@ pub(crate) struct MediaPlace {
     pub index: usize,
 }
 
-enum PlayerState {
-    /// With the percentage, if the whole file has to be loaded first.
-    Loading {
-        percent: Option<u32>,
-        _task: Task<()>,
-    },
-    Ready {
-        video: Entity<VideoView>,
-        /// Deleted once the video is closed.
-        file: Option<TemporaryFile>,
-        _subscription: Subscription,
-    },
-    Failed(SharedString),
-}
-
 struct Player {
+    video: Entity<AttachmentVideo>,
     attachment: Attachment,
     place: MediaPlace,
-    state: PlayerState,
-}
-
-enum ShownImageState {
-    Loading { percent: u32, _task: Task<()> },
-    Ready(Arc<RenderImage>),
-    Failed(SharedString),
+    _subscription: Subscription,
 }
 
 /// The image that covers the issue.
 struct ShownImage {
-    attachment_id: SharedString,
-    state: ShownImageState,
+    image: Entity<AttachmentImage>,
+    attachment: Attachment,
+    _subscription: Subscription,
 }
 
 #[derive(Default)]
@@ -161,6 +141,8 @@ pub(crate) struct IssueMedia {
     waiting_previews: VecDeque<Attachment>,
     player: Option<Player>,
     shown_image: Option<ShownImage>,
+    /// Shows the image, or else the video, on the whole screen.
+    full_screen: Option<FullScreen>,
 }
 
 impl IssueMedia {
@@ -171,16 +153,9 @@ impl IssueMedia {
         }
         self.waiting_previews.clear();
         self.player = None;
-        self.drop_shown_image(cx);
-    }
-
-    fn drop_shown_image(&mut self, cx: &mut App) {
-        if let Some(ShownImage {
-            state: ShownImageState::Ready(image),
-            ..
-        }) = self.shown_image.take()
-        {
-            cx.drop_image(image, None);
+        self.shown_image = None;
+        if let Some(full_screen) = self.full_screen.take() {
+            full_screen.restore_later(cx);
         }
     }
 
@@ -309,6 +284,26 @@ fn moved_position(position: usize, count: usize, by: isize) -> usize {
     (position as isize + by).rem_euclid(count.max(1) as isize) as usize
 }
 
+fn media_caption(name: &str, position: usize, count: usize) -> SharedString {
+    format!("{name} · {} of {count}", position + 1).into()
+}
+
+impl FullScreenHost for IssueView {
+    fn full_screen_mut(&mut self) -> &mut Option<FullScreen> {
+        &mut self.media.full_screen
+    }
+
+    fn full_screen_changed(&mut self, is_full_screen: bool, cx: &mut Context<Self>) {
+        // An image covers the video.
+        let is_full_screen = is_full_screen && self.media.shown_image.is_none();
+        if let Some(player) = &self.media.player {
+            player
+                .video
+                .update(cx, |video, cx| video.set_full_screen(is_full_screen, cx));
+        }
+    }
+}
+
 impl IssueView {
     /// Drops what belongs to attachments or texts that are gone.
     pub(crate) fn update_media(&mut self, issue: &Issue, cx: &mut Context<Self>) {
@@ -334,9 +329,9 @@ impl IssueView {
             .media
             .shown_image
             .as_ref()
-            .is_some_and(|image| !exists(&image.attachment_id))
+            .is_some_and(|image| !exists(&image.attachment.id))
         {
-            self.media.drop_shown_image(cx);
+            self.media.shown_image = None;
         }
 
         let is_player_gone = self.media.player.as_ref().is_some_and(|player| {
@@ -357,6 +352,9 @@ impl IssueView {
         });
         if is_player_gone {
             self.media.player = None;
+        }
+        if self.media.shown_image.is_none() && self.media.player.is_none() {
+            self.leave_full_screen_later(cx);
         }
     }
 
@@ -460,123 +458,37 @@ impl IssueView {
     ) {
         self.close_video(cx);
         window.focus(&self.focus_handle, cx);
-        let state = if can_play_video(Path::new(attachment.name.as_ref())) {
-            let client = self.client.clone();
-            let request = cx.background_spawn({
-                let attachment = attachment.clone();
-                async move { client.streaming_url(&attachment).await }
+        let client = self.client.clone();
+        let issue_url = self.client.issue_url(&self.key);
+        let is_full_screen = self.media.full_screen.is_some();
+        let video = cx.new(|cx| {
+            let mut video = AttachmentVideo::new(client, attachment.clone(), issue_url, cx);
+            video.set_full_screen(is_full_screen, cx);
+            video
+        });
+        let subscription =
+            cx.subscribe_in(&video, window, |this, _, event, window, cx| match event {
+                AttachmentVideoEvent::Failed => {
+                    if this.media.shown_image.is_none() {
+                        this.leave_full_screen(window, cx);
+                    }
+                    if let Some(player) = &this.media.player {
+                        this.remeasure_section(&player.place.section);
+                    }
+                    cx.notify();
+                }
+                AttachmentVideoEvent::ToggleFullScreen => this.toggle_full_screen(window, cx),
+                AttachmentVideoEvent::OpenInTab => this.open_video_in_tab(window, cx),
+                AttachmentVideoEvent::Close => this.close_video(cx),
             });
-            let name = attachment.name.clone();
-            PlayerState::Loading {
-                percent: None,
-                _task: cx.spawn(async move |this, cx| {
-                    let result = request.await;
-                    this.update(cx, |this, cx| match result {
-                        Ok(url) => {
-                            let actions = Self::video_actions(cx);
-                            let video = cx.new(|cx| {
-                                VideoView::from_url(
-                                    url.expose(),
-                                    Path::new(name.as_ref()),
-                                    actions,
-                                    cx,
-                                )
-                            });
-                            this.show_video(video, None, cx);
-                        }
-                        Err(error) => {
-                            log::info!("Could not stream a Jira attachment: {error:#}");
-                            this.download_video(cx);
-                        }
-                    })
-                    .ok();
-                }),
-            }
-        } else {
-            PlayerState::Failed("Kade can't play this video format".into())
-        };
         let section = place.section.clone();
         self.media.player = Some(Player {
+            video,
             attachment,
             place,
-            state,
+            _subscription: subscription,
         });
         self.remeasure_section(&section);
-        cx.notify();
-    }
-
-    /// Loads the whole file, for videos that can't be played from where they are.
-    fn download_video(&mut self, cx: &mut Context<Self>) {
-        let Some(player) = &mut self.media.player else {
-            return;
-        };
-        let client = self.client.clone();
-        let attachment = player.attachment.clone();
-        let (request, mut progress) = download_with_progress(
-            attachment.size,
-            move |on_progress| async move { client.download(&attachment, on_progress).await },
-            cx,
-        );
-        player.state = PlayerState::Loading {
-            percent: Some(0),
-            _task: cx.spawn(async move |this, cx| {
-                while let Some(new_percent) = progress.next().await {
-                    this.update(cx, |this, cx| {
-                        if let Some(Player {
-                            state: PlayerState::Loading { percent, .. },
-                            ..
-                        }) = &mut this.media.player
-                        {
-                            *percent = Some(new_percent);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                }
-                let result = request.await;
-                this.update(cx, |this, cx| match result {
-                    Ok(file) => {
-                        let actions = Self::video_actions(cx);
-                        let video = cx.new(|cx| VideoView::from_path(file.path(), actions, cx));
-                        this.show_video(video, Some(file), cx);
-                    }
-                    Err(error) => this.fail_video(format!("{error:#}"), cx),
-                })
-                .ok();
-            }),
-        };
-        cx.notify();
-    }
-
-    fn show_video(
-        &mut self,
-        video: Entity<VideoView>,
-        file: Option<TemporaryFile>,
-        cx: &mut Context<Self>,
-    ) {
-        // The tab may have been left while the video was loading.
-        if self.is_shown(cx) {
-            video.update(cx, |video, cx| video.play(cx));
-        }
-        let is_streaming = file.is_none();
-        let subscription = cx.subscribe(&video, move |this, _, event, cx| match event {
-            VideoEvent::Failed if is_streaming => this.download_video(cx),
-            VideoEvent::Failed => this.fail_video("Kade can't play this video", cx),
-        });
-        if let Some(player) = &mut self.media.player {
-            player.state = PlayerState::Ready {
-                video,
-                file,
-                _subscription: subscription,
-            };
-        }
-        cx.notify();
-    }
-
-    fn fail_video(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
-        if let Some(player) = &mut self.media.player {
-            player.state = PlayerState::Failed(error.into());
-        }
         cx.notify();
     }
 
@@ -588,216 +500,325 @@ impl IssueView {
     }
 
     pub(crate) fn pause_video(&self, cx: &mut Context<Self>) {
-        if let Some(Player {
-            state: PlayerState::Ready { video, .. },
-            ..
-        }) = &self.media.player
-        {
-            video.update(cx, |video, cx| video.pause(cx));
+        if let Some(player) = &self.media.player {
+            player.video.update(cx, |video, cx| video.pause(cx));
         }
     }
 
+    /// The tab takes over the player, so the video just goes on.
     fn open_video_in_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(player) = &mut self.media.player else {
+        self.leave_full_screen(window, cx);
+        let Some(player) = self.media.player.take() else {
             return;
         };
-        let name = player.attachment.name.clone();
-        let PlayerState::Ready {
-            file: Some(file), ..
-        } = &mut player.state
-        else {
-            let attachment = player.attachment.clone();
-            self.download(attachment, window, cx);
-            return;
-        };
-        let path = file.keep();
-        let workspace = self.workspace.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            if let Err(error) = open_in_tab(&workspace, path, cx).await {
-                this.update(cx, |this, cx| {
-                    this.action_error = Some(format!("Could not open {name}: {error:#}").into());
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
-    fn video_actions(
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
-        let view = cx.weak_entity();
-        move |_, _| {
-            let (open, close) = (view.clone(), view.clone());
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .child(
-                    Button::new("open-video-in-tab", "Open in Tab")
-                        .label_size(LabelSize::Small)
-                        .on_click(move |_, window, cx| {
-                            open.update(cx, |view, cx| view.open_video_in_tab(window, cx))
-                                .ok();
-                        }),
-                )
-                .child(
-                    IconButton::new("close-video", IconName::Close)
-                        .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Close"))
-                        .on_click(move |_, _, cx| {
-                            close.update(cx, |view, cx| view.close_video(cx)).ok();
-                        }),
-                )
-                .into_any_element()
-        }
+        self.remeasure_section(&player.place.section);
+        MediaTab::open(
+            self.client.site().clone(),
+            MediaContent::Video(player.video),
+            self.workspace.clone(),
+            window,
+            cx,
+        );
+        cx.notify();
     }
 
     fn render_player(&self, player: &Player, cx: &mut Context<Self>) -> AnyElement {
-        let message = match &player.state {
-            PlayerState::Ready { video, .. } => {
-                return div()
-                    .w_full()
-                    .h(player_height(self.content_width))
-                    .child(video.clone())
-                    .into_any_element();
-            }
-            PlayerState::Loading { percent: None, .. } => "Loading the video…".into(),
-            PlayerState::Loading {
-                percent: Some(percent),
-                ..
-            } => format!("Downloading… {percent}%").into(),
-            PlayerState::Failed(error) => error.clone(),
-        };
-        let has_failed = matches!(player.state, PlayerState::Failed(_));
-        let url = self.client.issue_url(&self.key);
-        v_flex()
+        let is_elsewhere = self.media.full_screen.is_some() && self.media.shown_image.is_none();
+        let video = player.video.clone();
+        div()
             .w_full()
-            .h(player_height(self.content_width))
-            .p_4()
-            .gap_2()
-            .items_center()
-            .justify_center()
             .bg(cx.theme().colors().editor_background)
-            .child(Label::new(player.attachment.name.clone()).size(LabelSize::Small))
-            .child(muted(message))
+            // A message doesn't need the space of a video.
+            .when(!video.read(cx).has_failed(), |this| {
+                this.h(player_height(self.content_width))
+            })
+            .when(!is_elsewhere, |this| this.child(video))
+            .into_any_element()
+    }
+
+    // Full screen and keys
+
+    fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media.full_screen.is_some() {
+            self.leave_full_screen(window, cx);
+            return;
+        }
+        let can_enter = match (&self.media.shown_image, &self.media.player) {
+            (Some(_), _) => true,
+            (None, Some(player)) => !player.video.read(cx).has_failed(),
+            (None, None) => false,
+        };
+        if can_enter {
+            self.enter_full_screen(window, cx);
+        }
+    }
+
+    /// Each step goes back to what was there before.
+    pub(crate) fn cancel_media(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.media.full_screen.is_some() {
+            self.leave_full_screen(window, cx);
+        } else if self.media.shown_image.is_some() {
+            self.close_image(window, cx);
+        } else if self.media.player.is_some() && self.focus_handle.is_focused(window) {
+            self.close_video(cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn media_key_pressed(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The keys of the text fields in this tab arrive here as well.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        let Some(key) = MediaKey::from_event(event) else {
+            return;
+        };
+        let has_image = self.media.shown_image.is_some();
+        let is_full_screen = self.media.full_screen.is_some();
+        match (key, &self.media.player) {
+            (MediaKey::Move(by), _) if is_full_screen => self.show_next_media(by, window, cx),
+            (MediaKey::Move(by), _) if has_image => self.show_next_image(by, window, cx),
+            (MediaKey::ToggleFullScreen, Some(_)) => self.toggle_full_screen(window, cx),
+            (MediaKey::ToggleFullScreen, None) if has_image => self.toggle_full_screen(window, cx),
+            (MediaKey::TogglePlayback, Some(player)) if !has_image => player
+                .video
+                .update(cx, |video, cx| video.toggle_playback(cx)),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// The images and videos that can be shown on the whole screen.
+    fn full_screen_media(&self) -> Vec<Attachment> {
+        self.issue
+            .iter()
+            .flat_map(|issue| &issue.attachments)
+            .filter(|attachment| match attachment.kind() {
+                AttachmentKind::Image => self.can_show_image(attachment),
+                AttachmentKind::Video => can_play_video(Path::new(attachment.name.as_ref())),
+                AttachmentKind::Other => false,
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn show_next_media(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let current = match (&self.media.shown_image, &self.media.player) {
+            (Some(image), _) => &image.attachment,
+            (None, Some(player)) => &player.attachment,
+            (None, None) => return,
+        };
+        let media = self.full_screen_media();
+        let position = media
+            .iter()
+            .position(|attachment| attachment.id == current.id)
+            .unwrap_or_default();
+        let Some(next) = media
+            .get(moved_position(position, media.len(), by))
+            .filter(|next| next.id != current.id)
+            .cloned()
+        else {
+            return;
+        };
+        if next.kind() == AttachmentKind::Image {
+            self.close_video(cx);
+            self.show_image(next, window, cx);
+            return;
+        }
+        self.media.shown_image = None;
+        let index = self
+            .issue
+            .iter()
+            .flat_map(|issue| &issue.attachments)
+            .position(|attachment| attachment.id == next.id)
+            .unwrap_or_default();
+        let place = MediaPlace {
+            section: ATTACHMENTS_KEY.into(),
+            index,
+        };
+        self.play_video(next, place, window, cx);
+        // Where it goes on after leaving full screen.
+        if let Some(row) = self.section_row(ATTACHMENTS_KEY) {
+            self.list_state.scroll_to_reveal_item(row);
+        }
+    }
+
+    pub(crate) fn render_full_screen(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.media.full_screen.as_ref()?;
+        let content = match (&self.media.shown_image, &self.media.player) {
+            (Some(shown_image), _) => self.render_full_screen_image(shown_image, cx),
+            (None, Some(player)) => player.video.clone().into_any_element(),
+            (None, None) => return None,
+        };
+        Some(full_screen_layer(content, window))
+    }
+
+    fn render_full_screen_image(
+        &self,
+        shown_image: &ShownImage,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let media = self.full_screen_media();
+        let position = media
+            .iter()
+            .position(|attachment| attachment.id == shown_image.attachment.id)
+            .unwrap_or_default();
+        let white = Color::Custom(gpui::white());
+        let step_button = |id: &'static str, icon, tooltip: &'static str, by: isize| {
+            IconButton::new(id, icon)
+                .icon_color(white)
+                .tooltip(Tooltip::text(tooltip))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.show_next_media(by, window, cx)),
+                )
+        };
+        let label = |text: SharedString| Label::new(text).size(LabelSize::Small).color(white);
+        div()
+            .relative()
+            .size_full()
             .child(
                 h_flex()
-                    .gap_1()
-                    .when(has_failed, |this| {
-                        this.child(
-                            Button::new("open-video-in-jira", "Open in Jira")
-                                .style(ButtonStyle::Outlined)
-                                .label_size(LabelSize::Small)
-                                .on_click(move |_, _, cx| open_web_url(&url, cx)),
-                        )
-                    })
-                    .child(
-                        Button::new("close-video", "Close")
-                            .label_size(LabelSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.close_video(cx))),
-                    ),
+                    .size_full()
+                    .justify_center()
+                    .children(self.render_large_image(shown_image, cx)),
+            )
+            .when(media.len() > 1, |this| {
+                this.child(
+                    h_flex()
+                        .absolute()
+                        .left_4()
+                        .top_0()
+                        .h_full()
+                        .child(step_button(
+                            "previous-media",
+                            IconName::ChevronLeft,
+                            "Previous (Left Arrow)",
+                            -1,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .absolute()
+                        .right_4()
+                        .top_0()
+                        .h_full()
+                        .child(step_button(
+                            "next-media",
+                            IconName::ChevronRight,
+                            "Next (Right Arrow)",
+                            1,
+                        )),
+                )
+            })
+            .child(
+                h_flex()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .justify_center()
+                    .p_4()
+                    .pt_12()
+                    .gap_3()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(gpui::black().opacity(0.), 0.),
+                        linear_color_stop(gpui::black().opacity(0.75), 1.),
+                    ))
+                    .child(label(media_caption(
+                        &shown_image.attachment.name,
+                        position,
+                        media.len(),
+                    )))
+                    .children(shown_image.image.read(cx).message().map(label))
+                    .child(full_screen_button("image-full-screen", true).on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_full_screen(window, cx)),
+                    )),
             )
             .into_any_element()
     }
 
     // Images
 
-    pub(crate) fn is_showing_image(&self) -> bool {
-        self.media.shown_image.is_some()
+    /// Images without a preview open in a tab, unless they were opened before that
+    /// was known.
+    fn can_show_image(&self, attachment: &Attachment) -> bool {
+        !self.media.is_unavailable(attachment)
+            || self
+                .media
+                .shown_image
+                .as_ref()
+                .is_some_and(|image| image.attachment.id == attachment.id)
     }
 
     /// The images that can be shown over the issue.
     fn images(&self) -> Vec<Attachment> {
-        let shown_id = self
-            .media
-            .shown_image
-            .as_ref()
-            .map(|image| &image.attachment_id);
         self.issue
             .iter()
             .flat_map(|issue| &issue.attachments)
             .filter(|attachment| {
-                attachment.kind() == AttachmentKind::Image
-                    && (!self.media.is_unavailable(attachment) || shown_id == Some(&attachment.id))
+                attachment.kind() == AttachmentKind::Image && self.can_show_image(attachment)
             })
             .cloned()
             .collect()
     }
 
     fn show_image(&mut self, attachment: Attachment, window: &mut Window, cx: &mut Context<Self>) {
-        self.media.drop_shown_image(cx);
+        self.pause_video(cx);
         // The keys are handled by the tab itself, so that they also work after
         // coming back from another tab.
         window.focus(&self.focus_handle, cx);
-        let attachment_id = attachment.id.clone();
-        let state = if attachment.size > MAX_SHOWN_IMAGE_SIZE {
-            ShownImageState::Failed("This image is too large to show it here".into())
-        } else {
-            let client = self.client.clone();
-            let decoder = cx.image_decoder().clone();
-            let (request, mut progress) = download_with_progress(
-                attachment.size,
-                move |on_progress| async move {
-                    let bytes = client.read(&attachment, on_progress).await?;
-                    decoder
-                        .decode(&bytes, None, ImageDecodeLimits::default())
-                        .ok()
-                        .flatten()
-                        .context("This image format can't be shown here")
-                },
-                cx,
-            );
-            ShownImageState::Loading {
-                percent: 0,
-                _task: cx.spawn(async move |this, cx| {
-                    while let Some(new_percent) = progress.next().await {
-                        this.update(cx, |this, cx| {
-                            if let Some(ShownImage {
-                                state: ShownImageState::Loading { percent, .. },
-                                ..
-                            }) = &mut this.media.shown_image
-                            {
-                                *percent = new_percent;
-                                cx.notify();
-                            }
-                        })
-                        .ok();
-                    }
-                    let result = request.await;
-                    this.update(cx, |this, cx| {
-                        if let Some(shown_image) = &mut this.media.shown_image {
-                            shown_image.state = match result {
-                                Ok(image) => ShownImageState::Ready(Arc::new(image)),
-                                Err(error) => ShownImageState::Failed(format!("{error:#}").into()),
-                            };
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-            }
-        };
+        let client = self.client.clone();
+        let image = cx.new(|cx| AttachmentImage::new(client, attachment.clone(), cx));
+        let subscription = cx.observe(&image, |_, _, cx| cx.notify());
         self.media.shown_image = Some(ShownImage {
-            attachment_id,
-            state,
+            image,
+            attachment,
+            _subscription: subscription,
         });
         cx.notify();
     }
 
-    pub(crate) fn show_next_image(
-        &mut self,
-        by: isize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// The tab takes over the image, so it isn't loaded again.
+    fn open_image_in_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_full_screen(window, cx);
+        let Some(shown_image) = self.media.shown_image.take() else {
+            return;
+        };
+        cx.notify();
+        // Other tabs may show what this one can't.
+        if shown_image.image.read(cx).has_failed() {
+            self.download(shown_image.attachment, window, cx);
+            return;
+        }
+        MediaTab::open(
+            self.client.site().clone(),
+            MediaContent::Image(shown_image.image),
+            self.workspace.clone(),
+            window,
+            cx,
+        );
+    }
+
+    fn show_next_image(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown_image) = &self.media.shown_image else {
             return;
         };
         let images = self.images();
         let position = images
             .iter()
-            .position(|image| image.id == shown_image.attachment_id)
+            .position(|image| image.id == shown_image.attachment.id)
             .unwrap_or_default();
         if images.len() > 1
             && let Some(image) = images.get(moved_position(position, images.len(), by))
@@ -806,29 +827,41 @@ impl IssueView {
         }
     }
 
-    pub(crate) fn close_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.media.drop_shown_image(cx);
+    fn close_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.media.shown_image = None;
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
+    /// The preview takes its place until it is loaded.
+    fn render_large_image(
+        &self,
+        shown_image: &ShownImage,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let image = shown_image
+            .image
+            .read(cx)
+            .image()
+            .or_else(|| self.media.preview(&shown_image.attachment).cloned())?;
+        let view = cx.weak_entity();
+        Some(large_image(image, move |window, cx| {
+            view.update(cx, |view, cx| view.toggle_full_screen(window, cx))
+                .ok();
+        }))
+    }
+
     pub(crate) fn render_shown_image(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shown_image = self.media.shown_image.as_ref()?;
+        // It is drawn on the whole screen instead.
+        if self.media.full_screen.is_some() {
+            return None;
+        }
         let images = self.images();
         let position = images
             .iter()
-            .position(|image| image.id == shown_image.attachment_id)?;
-        let attachment = images.get(position)?.clone();
-        let (image, message) = match &shown_image.state {
-            ShownImageState::Loading { percent, .. } => (
-                self.media.preview(&attachment),
-                Some(format!("Loading… {percent}%").into()),
-            ),
-            ShownImageState::Ready(image) => (Some(image), None),
-            ShownImageState::Failed(error) => {
-                (self.media.preview(&attachment), Some(error.clone()))
-            }
-        };
+            .position(|image| image.id == shown_image.attachment.id)?;
+        let message = shown_image.image.read(cx).message();
         let has_others = images.len() > 1;
         let step_button = |id: &'static str, icon, tooltip: &'static str, by: isize| {
             IconButton::new(id, icon)
@@ -868,19 +901,7 @@ impl IssueView {
                                 .min_w_0()
                                 .h_full()
                                 .justify_center()
-                                .when_some(image.cloned(), |this, image| {
-                                    this.child(
-                                        // The number restarts animations.
-                                        img(ImageSource::Render(image.clone()))
-                                            .id(("full-image", image.id.0))
-                                            .max_w_full()
-                                            .max_h_full()
-                                            .object_fit(ObjectFit::Contain)
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            }),
-                                    )
-                                }),
+                                .children(self.render_large_image(shown_image, cx)),
                         )
                         .when(has_others, |this| {
                             this.child(step_button(
@@ -899,22 +920,31 @@ impl IssueView {
                         .px_3()
                         .pb_3()
                         .gap_3()
-                        .child(muted(format!(
-                            "{} · {} of {}",
-                            attachment.name,
-                            position + 1,
-                            images.len()
+                        .child(muted(media_caption(
+                            &shown_image.attachment.name,
+                            position,
+                            images.len(),
                         )))
-                        .children(message.map(|message: SharedString| muted(message)))
+                        .children(message.map(muted))
                         .child(
-                            Button::new("open-image-in-tab", "Open in Tab")
-                                .label_size(LabelSize::Small)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.close_image(window, cx);
-                                    this.download(attachment.clone(), window, cx);
+                            IconButton::new("open-image-in-tab", IconName::ArrowUpRight)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Open in Tab"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_image_in_tab(window, cx)
                                 })),
                         )
-                        .child(muted("Esc to close")),
+                        .child(full_screen_button("image-full-screen", false).on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_full_screen(window, cx)),
+                        ))
+                        .child(
+                            IconButton::new("close-image", IconName::Close)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Close (Escape)"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.close_image(window, cx)),
+                                ),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -929,12 +959,8 @@ impl IssueView {
         let is_video = attachment.kind() == AttachmentKind::Video;
         let progress = self.download_percent(&attachment.id).or_else(|| {
             let player = self.media.player.as_ref()?;
-            match player.state {
-                PlayerState::Loading { percent, .. } if player.attachment.id == attachment.id => {
-                    percent
-                }
-                _ => None,
-            }
+            (player.attachment.id == attachment.id)
+                .then(|| player.video.read(cx).download_percent())?
         });
         let colors = cx.theme().colors();
         let view = cx.weak_entity();
@@ -1152,6 +1178,7 @@ mod tests {
         document::Media,
         store::JiraStore,
     };
+    use futures::StreamExt as _;
     use gpui::{Focusable as _, ListOffset, TestAppContext, VisualTestContext};
     use pretty_assertions::assert_eq;
     use project::Project;
@@ -1299,6 +1326,7 @@ mod tests {
                 { "id": 6, "filename": "clip.webm", "size": 12 },
                 { "id": 7, "filename": "b.png", "size": 12 },
                 { "id": 8, "filename": "notes.txt", "size": 12 },
+                { "id": 9, "filename": "clip.mp4", "size": 12 },
             ]);
         }
         (status, response)
@@ -1342,6 +1370,46 @@ mod tests {
         });
         cx.run_until_parked();
         (view, requests, cx)
+    }
+
+    fn shown_image(view: &IssueView) -> Option<String> {
+        let image = view.media.shown_image.as_ref()?;
+        Some(image.attachment.id.to_string())
+    }
+
+    fn playing_video(view: &IssueView) -> Option<String> {
+        let player = view.media.player.as_ref()?;
+        Some(player.attachment.id.to_string())
+    }
+
+    fn state(view: &IssueView) -> (Option<String>, Option<String>, bool) {
+        (
+            shown_image(view),
+            playing_video(view),
+            view.media.full_screen.is_some(),
+        )
+    }
+
+    fn attachment_at(view: &IssueView, index: usize) -> Attachment {
+        view.issue
+            .as_ref()
+            .and_then(|issue| issue.attachments.get(index))
+            .expect("there should be an attachment")
+            .clone()
+    }
+
+    fn place(index: usize) -> MediaPlace {
+        MediaPlace {
+            section: ATTACHMENTS_KEY.into(),
+            index,
+        }
+    }
+
+    fn media_tabs(view: &Entity<IssueView>, cx: &mut VisualTestContext) -> Vec<Entity<MediaTab>> {
+        let workspace = view.read_with(cx, |view, _| view.workspace.clone());
+        workspace
+            .read_with(cx, |workspace, cx| workspace.items_of_type(cx).collect())
+            .expect("the workspace should exist")
     }
 
     fn paragraphs(count: usize) -> Vec<Value> {
@@ -1398,7 +1466,7 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(attachment_requests(&requests), 3);
+        assert_eq!(attachment_requests(&requests), 4);
         view.read_with(cx, |view, _| {
             assert!(
                 view.media
@@ -1459,27 +1527,22 @@ mod tests {
         let (view, _, cx) = open_issue(description, cx).await;
 
         open_attachment(&view, ATTACHMENTS_KEY, 0, cx);
-        let shown = |view: &IssueView| {
-            view.media
+        view.read_with(cx, |view, cx| {
+            assert_eq!(shown_image(view).as_deref(), Some("5"));
+            let image = view
+                .media
                 .shown_image
                 .as_ref()
-                .map(|image| image.attachment_id.to_string())
-        };
-        view.read_with(cx, |view, _| {
-            assert_eq!(shown(view).as_deref(), Some("5"));
-            assert!(matches!(
-                view.media.shown_image,
-                Some(ShownImage {
-                    state: ShownImageState::Ready(_),
-                    ..
-                })
-            ));
+                .and_then(|shown_image| shown_image.image.read(cx).image());
+            assert!(image.is_some());
         });
         cx.simulate_keystrokes("right");
-        view.read_with(cx, |view, _| assert_eq!(shown(view).as_deref(), Some("7")));
+        view.read_with(cx, |view, _| {
+            assert_eq!(shown_image(view).as_deref(), Some("7"))
+        });
         cx.dispatch_action(menu::Cancel);
         view.update_in(cx, |view, window, cx| {
-            assert_eq!(shown(view), None);
+            assert_eq!(shown_image(view), None);
             assert!(view.focus_handle(cx).is_focused(window));
         });
     }
@@ -1491,16 +1554,155 @@ mod tests {
         let loaded = attachment_requests(&requests);
         open_attachment(&view, ATTACHMENTS_KEY, 1, cx);
         view.update(cx, |view, cx| {
-            assert!(matches!(
-                view.media.player,
-                Some(Player {
-                    state: PlayerState::Failed(_),
-                    ..
-                })
-            ));
+            let player = view
+                .media
+                .player
+                .as_ref()
+                .expect("there should be a player");
+            assert!(player.video.read(cx).has_failed());
             view.close_video(cx);
             assert!(view.media.player.is_none());
         });
         assert_eq!(attachment_requests(&requests), loaded);
+    }
+
+    fn no_description() -> Value {
+        json!({ "type": "doc", "version": 1, "content": paragraphs(1) })
+    }
+
+    #[gpui::test]
+    async fn test_escape_leaves_one_step_at_a_time(cx: &mut TestAppContext) {
+        let (view, _, cx) = open_issue(no_description(), cx).await;
+        let id = |id: &str| Some(id.to_string());
+        open_attachment(&view, ATTACHMENTS_KEY, 0, cx);
+        cx.simulate_keystrokes("f");
+        view.read_with(cx, |view, _| assert_eq!(state(view), (id("5"), None, true)));
+        cx.dispatch_action(menu::Cancel);
+        view.read_with(cx, |view, _| {
+            assert_eq!(state(view), (id("5"), None, false))
+        });
+        cx.simulate_keystrokes("f f");
+        view.read_with(cx, |view, _| {
+            assert_eq!(state(view), (id("5"), None, false))
+        });
+        cx.dispatch_action(menu::Cancel);
+        view.read_with(cx, |view, _| assert_eq!(state(view), (None, None, false)));
+
+        // There is no player in tests, so this happens before the video fails.
+        view.update_in(cx, |view, window, cx| {
+            view.open_media(attachment_at(view, 4), place(4), window, cx);
+            view.toggle_full_screen(window, cx);
+            assert_eq!(state(view), (None, id("9"), true));
+            assert!(view.cancel_media(window, cx));
+            assert_eq!(state(view), (None, id("9"), false));
+            assert!(view.cancel_media(window, cx));
+            assert_eq!(state(view), (None, None, false));
+            assert!(!view.cancel_media(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_full_screen_goes_through_images_and_videos(cx: &mut TestAppContext) {
+        let (view, _, cx) = open_issue(no_description(), cx).await;
+        let id = |id: &str| Some(id.to_string());
+        open_attachment(&view, ATTACHMENTS_KEY, 0, cx);
+        view.update_in(cx, |view, window, cx| {
+            view.show_next_image(-1, window, cx);
+            assert_eq!(state(view), (id("7"), None, false));
+            view.toggle_full_screen(window, cx);
+            // The video that can't be played is left out.
+            view.show_next_media(1, window, cx);
+            assert_eq!(state(view), (None, id("9"), true));
+            view.show_next_media(1, window, cx);
+            assert_eq!(state(view), (id("5"), None, true));
+            view.show_next_media(-1, window, cx);
+            assert_eq!(state(view), (None, id("9"), true));
+        });
+        // The video fails, first as a stream and then as a file.
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(state(view), (None, id("9"), false))
+        });
+    }
+
+    #[gpui::test]
+    async fn test_full_screen_ends_with_the_focus(cx: &mut TestAppContext) {
+        let (view, _, cx) = open_issue(no_description(), cx).await;
+        cx.update(|window, _| window.activate_window());
+        open_attachment(&view, ATTACHMENTS_KEY, 0, cx);
+        cx.simulate_keystrokes("f");
+        view.read_with(cx, |view, _| assert!(view.media.full_screen.is_some()));
+        // Such as a dialog that opens.
+        let _other = cx.update(|window, cx| {
+            let other = cx.focus_handle();
+            other.focus(window, cx);
+            other
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.media.full_screen.is_none()));
+    }
+
+    #[gpui::test]
+    async fn test_typing_is_not_taken_for_a_command(cx: &mut TestAppContext) {
+        let (view, _, cx) = open_issue(no_description(), cx).await;
+        open_attachment(&view, ATTACHMENTS_KEY, 0, cx);
+        let editor = view.read_with(cx, |view, _| view.new_comment.clone());
+        view.update_in(cx, |_, window, cx| {
+            editor.focus_handle(cx).focus(window, cx);
+        });
+        cx.simulate_input("f right");
+        view.read_with(cx, |view, cx| {
+            assert_eq!(state(view), (Some("5".to_string()), None, false));
+            assert_eq!(editor.read(cx).text(cx), "f right");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_images_move_to_a_tab_without_another_download(cx: &mut TestAppContext) {
+        let (view, requests, cx) = open_issue(no_description(), cx).await;
+        for _ in 0..2 {
+            open_attachment(&view, ATTACHMENTS_KEY, 0, cx);
+            let loaded = attachment_requests(&requests);
+            view.update_in(cx, |view, window, cx| view.open_image_in_tab(window, cx));
+            cx.run_until_parked();
+            assert_eq!(attachment_requests(&requests), loaded);
+            view.read_with(cx, |view, _| assert_eq!(shown_image(view), None));
+
+            let tabs = media_tabs(&view, cx);
+            assert_eq!(tabs.len(), 1);
+            let workspace = view.read_with(cx, |view, _| view.workspace.clone());
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    let active = workspace.active_item(cx).map(|item| item.item_id());
+                    assert_eq!(active, tabs.first().map(|tab| tab.entity_id()));
+                    // Back to the issue, to open the same image again.
+                    workspace.activate_item(&view, true, true, window, cx);
+                })
+                .expect("the workspace should exist");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_videos_move_to_a_tab_as_they_are(cx: &mut TestAppContext) {
+        let (view, _, cx) = open_issue(no_description(), cx).await;
+        let video = view.update_in(cx, |view, window, cx| {
+            view.open_media(attachment_at(view, 4), place(4), window, cx);
+            let player = view
+                .media
+                .player
+                .as_ref()
+                .expect("there should be a player");
+            let video = player.video.clone();
+            assert!(video.read(cx).is_loading());
+            view.open_video_in_tab(window, cx);
+            assert_eq!(playing_video(view), None);
+            video
+        });
+        let tabs = media_tabs(&view, cx);
+        assert_eq!(tabs.len(), 1);
+        let tab = tabs.first().expect("there should be a tab");
+        assert!(tab.read_with(cx, |tab, _| tab.shows_video(&video)));
     }
 }

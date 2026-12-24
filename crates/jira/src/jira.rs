@@ -1,9 +1,12 @@
+mod attachment_media;
 mod client;
 mod document;
+mod full_screen;
 mod issue_media;
 mod issue_sidebar;
 mod issue_view;
 mod jira_panel;
+mod media_tab;
 mod store;
 
 pub use issue_view::IssueView;
