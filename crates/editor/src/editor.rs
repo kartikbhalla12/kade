@@ -113,7 +113,7 @@ pub use element::{
 };
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
 pub use git::{
-    DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
+    DefaultDiffHunkRenderer, DiffHunkRenderer, DiffReviewHandler, HiddenDiffHunkRenderer,
     HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
 };
 pub(crate) use git::{DiffHunkKey, StoredReviewComment};
@@ -1028,6 +1028,7 @@ pub struct Editor {
     show_bookmarks: Option<bool>,
     show_breakpoints: Option<bool>,
     show_diff_review_button: bool,
+    diff_review_handler: Option<DiffReviewHandler>,
     show_wrap_guides: Option<bool>,
     show_indent_guides: Option<bool>,
     highlight_order: usize,
@@ -2415,6 +2416,7 @@ impl Editor {
             show_bookmarks: None,
             show_breakpoints: None,
             show_diff_review_button: false,
+            diff_review_handler: None,
             show_wrap_guides: None,
             show_indent_guides,
             highlight_order: 0,

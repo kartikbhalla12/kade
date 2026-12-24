@@ -352,7 +352,7 @@ fn avatar_path(login: &str) -> Option<PathBuf> {
     })
 }
 
-fn avatar_source(login: &str) -> ImageSource {
+pub fn avatar_source(login: &str) -> ImageSource {
     match avatar_path(login).filter(|path| path.exists()) {
         Some(path) => path.into(),
         None => avatar_url(login).into(),
@@ -550,18 +550,69 @@ fn parse_cli_accounts(contents: &str) -> Result<CliAccounts> {
     })
 }
 
-/// Makes git use the account in this repository only. The token stays with the
-/// GitHub CLI, which is asked for it on every push.
-async fn use_account_in_repository(directory: &Path, account: &str) -> Result<()> {
-    let program = which::which("gh")
+pub fn gh_program() -> Result<PathBuf> {
+    which::which("gh")
         .ok()
         .or_else(|| {
+            // Apps that are not started from a terminal don't get its PATH.
             ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
                 .into_iter()
                 .map(PathBuf::from)
                 .find(|path| path.exists())
         })
-        .context("the GitHub CLI, `gh`, was not found")?;
+        .context(
+            "The GitHub CLI, `gh`, is not installed. Install it from https://cli.github.com, \
+             then run `gh auth login`",
+        )
+}
+
+/// The token of the account that the repository pushes with, or else of the one
+/// that `gh` uses.
+pub async fn github_token(directory: &Path, remote_url: &str) -> Result<Arc<str>> {
+    let remote = parse_remote(remote_url).context("The repository is not on github.com")?;
+    let program = gh_program()?;
+    let account = Account {
+        remote,
+        configured: configured_username(directory).await?,
+        cli: CliAccounts {
+            follows_repository: cli_follows_repository(),
+            ..load_cli_accounts()?
+        },
+    };
+    let login = account.pushes_as().or_else(|| account.cli_account());
+
+    let mut command = new_command(&program);
+    command
+        .current_dir(directory)
+        .args(["auth", "token", "--hostname", GITHUB_HOST]);
+    if let Some(login) = login {
+        command.args(["--user", login.as_ref()]);
+    }
+    let output = command
+        .output()
+        .await
+        .context("Could not run the GitHub CLI, `gh`")?;
+    let token = String::from_utf8(output.stdout)
+        .ok()
+        .context("The GitHub CLI returned an unreadable token")?;
+    let token = token.trim();
+    if !output.status.success() || token.is_empty() {
+        match login {
+            Some(login) => anyhow::bail!(
+                "The GitHub CLI is not signed in as {login}. Run `gh auth login` in a terminal"
+            ),
+            None => {
+                anyhow::bail!("The GitHub CLI is not signed in. Run `gh auth login` in a terminal")
+            }
+        }
+    }
+    Ok(token.into())
+}
+
+/// Makes git use the account in this repository only. The token stays with the
+/// GitHub CLI, which is asked for it on every push.
+async fn use_account_in_repository(directory: &Path, account: &str) -> Result<()> {
+    let program = gh_program()?;
     let helper = credential_helper(&program, account)?;
 
     let token = new_command(&program)

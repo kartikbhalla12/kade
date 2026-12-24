@@ -49234,7 +49234,7 @@ async fn test_diff_review_button_shown_when_ai_enabled(cx: &mut TestAppContext) 
     // The show_diff_review_button flag should be true
     editor.update(cx, |editor, _cx| {
         assert!(
-            editor.show_diff_review_button(),
+            editor.show_diff_review_button,
             "show_diff_review_button should be true"
         );
     });
@@ -49989,6 +49989,50 @@ fn test_diff_review_drag_state(cx: &mut TestAppContext) {
             assert_eq!(editor.diff_review_line_range(cx), Some((1, 3)));
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn test_diff_review_handler_replaces_overlay(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let editor = cx.add_window(|window, cx| {
+        let buffer = cx.new(|cx| Buffer::local("line 1\nline 2\nline 3\n", cx));
+        let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        Editor::new(EditorMode::full(), multi_buffer, None, window, cx)
+    });
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+
+    editor
+        .update(cx, |editor, window, cx| {
+            assert!(!editor.show_diff_review_button(cx));
+            editor.set_diff_review_handler(
+                Some(Rc::new({
+                    let chosen = chosen.clone();
+                    move |_, range, _, _| chosen.borrow_mut().push(range)
+                })),
+                cx,
+            );
+            assert!(editor.show_diff_review_button(cx));
+
+            editor.start_diff_review_drag(DisplayRow(2), window, cx);
+            editor.update_diff_review_drag(DisplayRow(0), window, cx);
+            editor.end_diff_review_drag(window, cx);
+            assert!(editor.diff_review_drag_state.is_none());
+            assert!(editor.diff_review_overlays.is_empty());
+        })
+        .unwrap();
+    assert_eq!(*chosen.borrow(), [DisplayRow(0)..DisplayRow(2)]);
+
+    editor
+        .update(cx, |editor, window, cx| {
+            editor.set_diff_review_handler(None, cx);
+            assert!(!editor.show_diff_review_button(cx));
+            editor.start_diff_review_drag(DisplayRow(1), window, cx);
+            editor.end_diff_review_drag(window, cx);
+            assert_eq!(editor.diff_review_overlays.len(), 1);
+        })
+        .unwrap();
+    assert_eq!(chosen.borrow().len(), 1);
 }
 
 #[gpui::test]
