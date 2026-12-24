@@ -258,7 +258,7 @@ impl PromptContextType {
             Self::Symbol => IconName::Code,
             Self::Fetch => IconName::ToolWeb,
             Self::Thread => IconName::Thread,
-            Self::Skill => IconName::Sparkle,
+            Self::Skill => IconName::Book,
             Self::Diagnostics => IconName::Warning,
             Self::BranchDiff => IconName::GitBranch,
         }

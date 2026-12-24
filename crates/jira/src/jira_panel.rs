@@ -980,7 +980,7 @@ impl JiraPanel {
                     .items_center()
                     .text_center()
                     .child(
-                        Icon::new(IconName::ListTodo)
+                        Icon::new(IconName::Jira)
                             .size(IconSize::Medium)
                             .color(Color::Info),
                     )
@@ -1477,7 +1477,7 @@ impl Panel for JiraPanel {
     }
 
     fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
-        Some(IconName::ListTodo)
+        Some(IconName::Jira)
     }
 
     fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {

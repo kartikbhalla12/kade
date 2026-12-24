@@ -629,7 +629,7 @@ impl Render for ChatWindowButton {
         }
         let workspace = self.workspace.clone();
         div().child(
-            IconButton::new("show-chat-window", IconName::ArrowUpRight)
+            IconButton::new("show-chat-window", IconName::ChatWindow)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Accent)
                 .aria_label("Show Chat Window")

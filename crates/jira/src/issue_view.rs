@@ -1631,7 +1631,7 @@ impl Item for IssueView {
         let color = self.issue.as_ref().map_or(Color::Muted, |issue| {
             status_color(issue.summary.status.category)
         });
-        Some(Icon::new(IconName::ListTodo).color(color))
+        Some(Icon::new(IconName::Jira).color(color))
     }
 
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {

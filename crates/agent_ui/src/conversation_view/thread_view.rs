@@ -5573,7 +5573,7 @@ impl ThreadView {
                 h_flex()
                     .gap_1()
                     .child(
-                        IconButton::new("review-changes", IconName::ListTodo)
+                        IconButton::new("review-changes", IconName::FileDiff)
                             .icon_size(IconSize::Small)
                             .tooltip({
                                 let focus_handle = focus_handle.clone();
@@ -7160,7 +7160,7 @@ impl ThreadView {
                         }),
                 )
                 .when(!available_skills.is_empty(), |this| {
-                    this.submenu_with_colored_icon("Skills", IconName::Sparkle, Color::Muted, {
+                    this.submenu_with_colored_icon("Skills", IconName::Book, Color::Muted, {
                         let message_editor = message_editor.clone();
                         let available_skills = available_skills.clone();
                         move |mut menu, _window, _cx| {
@@ -7185,7 +7185,7 @@ impl ThreadView {
         let skill = skill.clone();
 
         ContextMenuEntry::new(label)
-            .icon(IconName::Sparkle)
+            .icon(IconName::Book)
             .icon_color(Color::Muted)
             .icon_size(IconSize::XSmall)
             .handler(move |window, cx| {

@@ -5448,7 +5448,7 @@ impl Panel for AgentPanel {
     }
 
     fn icon(&self, _window: &Window, cx: &App) -> Option<IconName> {
-        (self.enabled(cx) && AgentSettings::get_global(cx).button).then_some(IconName::ZedAssistant)
+        (self.enabled(cx) && AgentSettings::get_global(cx).button).then_some(IconName::Chat)
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
@@ -6431,7 +6431,7 @@ impl AgentPanel {
                                 if let Some(icon_path) = icon_path {
                                     entry = entry.custom_icon_svg(icon_path);
                                 } else {
-                                    entry = entry.icon(IconName::Sparkle);
+                                    entry = entry.icon(IconName::AiClaude);
                                 }
 
                                 entry = entry
@@ -6648,7 +6648,7 @@ impl AgentPanel {
                         .when(can_create_entries, |this| this.child(new_thread_menu))
                         .when(!is_in_chat_window, |this| {
                             this.child(
-                                IconButton::new("open-chat-window", IconName::ArrowUpRight)
+                                IconButton::new("open-chat-window", IconName::ChatWindow)
                                     .icon_size(IconSize::Small)
                                     .aria_label("Open Chat in New Window")
                                     .tooltip(|_, cx| {

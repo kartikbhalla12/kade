@@ -1799,6 +1799,65 @@ impl PullRequestView {
                 jira_key(&pull_request.summary.title)
                     .or_else(|| jira_key(&pull_request.summary.head_ref))
             })
+            .map(SharedString::from);
+        let mut sections = vec![
+            sidebar_section("Reviewers")
+                .when(pull_request.reviewers.is_empty(), |this| {
+                    this.child(muted("None"))
+                })
+                .children(pull_request.reviewers.iter().map(|reviewer| {
+                    h_flex()
+                        .gap_2()
+                        .child(if reviewer.is_team {
+                            small_icon(IconName::Person).into_any_element()
+                        } else {
+                            avatar(&reviewer.name).into_any_element()
+                        })
+                        .child(
+                            div().min_w_0().flex_1().child(
+                                Label::new(reviewer.name.clone())
+                                    .size(LabelSize::Small)
+                                    .truncate(),
+                            ),
+                        )
+                        .child(reviewer_icon(reviewer.state))
+                })),
+            sidebar_section("Assignees")
+                .when(pull_request.assignees.is_empty(), |this| {
+                    this.child(muted("None"))
+                })
+                .children(pull_request.assignees.iter().map(|assignee| {
+                    h_flex()
+                        .gap_2()
+                        .child(avatar(assignee))
+                        .child(Label::new(assignee.clone()).size(LabelSize::Small))
+                })),
+        ];
+        if !pull_request.summary.labels.is_empty() {
+            sections.push(
+                sidebar_section("Labels").child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(pull_request.summary.labels.iter().cloned().map(Chip::new)),
+                ),
+            );
+        }
+        if let Some(key) = jira_key {
+            sections.push(
+                sidebar_section("Jira Issue").items_start().child(
+                    Button::new("jira-issue", key.clone())
+                        .label_size(LabelSize::Small)
+                        .color(Color::Accent)
+                        .start_icon(small_icon(IconName::Jira))
+                        .tooltip(Tooltip::text("Open Issue"))
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(OpenIssue { key: key.clone() }), cx)
+                        }),
+                ),
+            );
+        }
+        sections
     }
 
     fn render_conversation(
