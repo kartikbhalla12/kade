@@ -2,13 +2,14 @@ use crate::{
     account::{Account, Login, REDIRECT_URI},
     player::{Command, Player, PlayerState, Track},
     spotify_button::{command_button, play_button, render_cover},
-    web_api::{Row, RowAction, WebApi},
+    web_api::{Play, Row, RowAction, WebApi},
 };
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Render, SharedString, Subscription, Task, Window, relative,
+    AnyElement, App, Bounds, ClipboardItem, Context, DismissEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Render, SharedString, Subscription, Task, Window, canvas, relative, uniform_list,
 };
-use std::time::Duration;
+use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc, time::Duration};
 use ui::{Divider, Tooltip, prelude::*};
 use ui_input::{ErasedEditorEvent, InputField};
 
@@ -18,9 +19,13 @@ const DASHBOARD_URL: &str = "https://developer.spotify.com/dashboard";
 const SEARCH_DELAY: Duration = Duration::from_millis(350);
 /// How long Spotify needs until its queue and devices show a change.
 const CHANGE_DELAY: Duration = Duration::from_millis(700);
+const ROW_HEIGHT: Pixels = px(48.);
+const MAX_LIST_HEIGHT: Pixels = px(264.);
+/// Spotify doesn't say how many songs one request may hold, and refuses very long ones.
+const MAX_SONGS_TO_PLAY: usize = 100;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tab {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Tab {
     Playlists,
     LikedSongs,
     UpNext,
@@ -44,6 +49,14 @@ impl Tab {
         }
     }
 
+    /// How old a list may be before it is loaded again. The old one is shown until then.
+    pub fn max_age(self) -> Duration {
+        match self {
+            Self::Playlists | Self::LikedSongs => Duration::from_secs(5 * 60),
+            Self::UpNext | Self::Devices => Duration::ZERO,
+        }
+    }
+
     fn empty_message(self) -> &'static str {
         match self {
             Self::Playlists => "No playlists",
@@ -54,9 +67,9 @@ impl Tab {
     }
 }
 
-enum Rows {
+enum SearchResults {
     Loading,
-    Loaded(Vec<Row>),
+    Loaded(Arc<Vec<Row>>),
     Failed(SharedString),
 }
 
@@ -74,8 +87,12 @@ pub(crate) struct PlayerPopover {
     is_showing_setup: bool,
     was_logged_in: bool,
     tab: Tab,
-    rows: Rows,
-    rows_task: Option<Task<()>>,
+    /// `None` while the search field is empty.
+    search_results: Option<SearchResults>,
+    search_task: Option<Task<()>>,
+    seek_bar_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the user drags the song to, as a part of its length.
+    scrubbed_to: Option<f32>,
     liked: Option<LikedState>,
     liked_task: Option<Task<()>>,
     action_error: Option<SharedString>,
@@ -129,8 +146,10 @@ impl PlayerPopover {
             is_showing_setup: false,
             was_logged_in: false,
             tab: Tab::Playlists,
-            rows: Rows::Loading,
-            rows_task: None,
+            search_results: None,
+            search_task: None,
+            seek_bar_bounds: Rc::default(),
+            scrubbed_to: None,
             liked: None,
             liked_task: None,
             action_error: None,
@@ -164,7 +183,8 @@ impl PlayerPopover {
             self.load_rows(Duration::ZERO, cx);
             self.update_liked(cx);
         } else if !is_logged_in {
-            self.rows_task = None;
+            self.search_task = None;
+            self.search_results = None;
             self.liked = None;
         }
         self.was_logged_in = is_logged_in;
@@ -172,37 +192,44 @@ impl PlayerPopover {
     }
 
     fn load_rows(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let search = self.search_field.read(cx).text(cx).trim().to_string();
+        if search.is_empty() {
+            self.search_results = None;
+            self.search_task = None;
+            let tab = self.tab;
+            self.account
+                .update(cx, |account, cx| account.load_list(tab, delay, cx));
+            cx.notify();
+            return;
+        }
         let Some(api) = self.api(cx) else {
             return;
         };
-        let search = self.search_field.read(cx).text(cx).trim().to_string();
-        let tab = self.tab;
-        self.rows = Rows::Loading;
-        self.rows_task = Some(cx.spawn(async move |this, cx| {
+        self.search_results = Some(SearchResults::Loading);
+        self.search_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let result = cx
-                .background_spawn(async move {
-                    if !search.is_empty() {
-                        return api.search(&search).await;
-                    }
-                    match tab {
-                        Tab::Playlists => api.playlists().await,
-                        Tab::LikedSongs => api.liked_songs().await,
-                        Tab::UpNext => api.queue().await,
-                        Tab::Devices => api.devices().await,
-                    }
-                })
+                .background_spawn(async move { api.search(&search).await })
                 .await;
             this.update(cx, |this, cx| {
-                this.rows = match result {
-                    Ok(rows) => Rows::Loaded(rows),
-                    Err(error) => Rows::Failed(this.describe_error(error, cx)),
-                };
+                this.search_results = Some(match result {
+                    Ok(rows) => SearchResults::Loaded(Arc::new(rows)),
+                    Err(error) => SearchResults::Failed(this.describe_error(error, cx)),
+                });
                 cx.notify();
             })
             .ok();
         }));
         cx.notify();
+    }
+
+    /// The rows of the search or of the current tab. `None` until there are any.
+    fn rows(&self, cx: &App) -> Option<Arc<Vec<Row>>> {
+        match &self.search_results {
+            Some(SearchResults::Loaded(rows)) => Some(rows.clone()),
+            Some(_) => None,
+            None => Some(self.account.read(cx).list(self.tab)?.rows.clone()),
+        }
     }
 
     fn describe_error(&self, error: anyhow::Error, cx: &mut Context<Self>) -> SharedString {
@@ -221,14 +248,28 @@ impl PlayerPopover {
         self.load_rows(Duration::ZERO, cx);
     }
 
-    fn run_row(&mut self, action: RowAction, cx: &mut Context<Self>) {
-        let Some(api) = self.api(cx) else {
+    /// What a click on a row plays. A song is followed by the ones below it, except in search
+    /// results, which are not a list to listen to.
+    fn what_to_play(&self, ix: usize, cx: &App) -> Option<Play> {
+        let rows = self.rows(cx)?;
+        Some(match &rows.get(ix)?.action {
+            RowAction::PlayAll(uri) => Play::All(uri.clone()),
+            RowAction::MoveTo(device) => Play::On(device.clone()),
+            RowAction::PlaySong(uri) if self.search_results.is_some() => {
+                Play::Songs(vec![uri.clone()])
+            }
+            RowAction::PlaySong(_) => Play::Songs(songs_from(&rows, ix)),
+        })
+    }
+
+    fn run_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some((api, play)) = self.api(cx).zip(self.what_to_play(ix, cx)) else {
             return;
         };
         self.action_error = None;
         self.action_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { api.run(&action).await })
+                .background_spawn(async move { api.play(&play).await })
                 .await;
             this.update(cx, |this, cx| {
                 match result {
@@ -267,8 +308,8 @@ impl PlayerPopover {
             return;
         }
         self.liked = Some(LikedState {
+            is_liked: self.account.read(cx).cached_liked(&uri),
             uri: uri.clone(),
-            is_liked: None,
         });
         self.liked_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
@@ -290,6 +331,8 @@ impl PlayerPopover {
     fn set_liked_state(&mut self, uri: &SharedString, is_liked: bool, cx: &mut Context<Self>) {
         if let Some(liked) = self.liked.as_mut().filter(|liked| liked.uri == *uri) {
             liked.is_liked = Some(is_liked);
+            self.account
+                .update(cx, |account, _| account.cache_liked(uri.clone(), is_liked));
             cx.notify();
         }
     }
@@ -316,6 +359,8 @@ impl PlayerPopover {
                 .await;
             this.update(cx, |this, cx| match result {
                 Ok(()) => {
+                    this.account
+                        .update(cx, |account, _| account.song_liked(&uri, !was_liked));
                     if this.tab == Tab::LikedSongs && this.search_field.read(cx).is_empty(cx) {
                         this.load_rows(CHANGE_DELAY, cx);
                     }
@@ -328,6 +373,24 @@ impl PlayerPopover {
             })
             .ok();
         }));
+    }
+
+    fn scrub_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        self.scrubbed_to = Some(fraction_along(self.seek_bar_bounds.get(), x));
+        cx.notify();
+    }
+
+    fn finish_scrubbing(&mut self, cx: &mut Context<Self>) {
+        let Some(fraction) = self.scrubbed_to.take() else {
+            return;
+        };
+        self.player.update(cx, |player, cx| {
+            if let PlayerState::Active { track, .. } = player.state() {
+                let position = track.duration().mul_f32(fraction);
+                player.seek(position, cx);
+            }
+        });
+        cx.notify();
     }
 
     fn log_in(&mut self, cx: &mut Context<Self>) {
@@ -345,11 +408,15 @@ impl PlayerPopover {
 
     fn render_track(&self, track: &Track, position: Duration, cx: &Context<Self>) -> AnyElement {
         let duration = track.duration();
+        let position = self
+            .scrubbed_to
+            .map_or(position, |fraction| duration.mul_f32(fraction));
         let progress = if duration.is_zero() {
             0.
         } else {
             position.as_secs_f32() / duration.as_secs_f32()
         };
+        let seek_bar_bounds = self.seek_bar_bounds.clone();
         let time_label = |time: Duration| {
             Label::new(format_time(time))
                 .size(LabelSize::Small)
@@ -409,16 +476,40 @@ impl PlayerPopover {
                     .child(time_label(position))
                     .child(
                         div()
+                            .id("spotify-seek-bar")
+                            .relative()
                             .flex_1()
-                            .h_1()
-                            .rounded_full()
-                            .bg(cx.theme().colors().element_selected)
+                            .h_4()
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .child(
+                                canvas(
+                                    move |bounds, _, _: &mut App| seek_bar_bounds.set(bounds),
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
                             .child(
                                 div()
-                                    .h_full()
-                                    .w(relative(progress))
+                                    .w_full()
+                                    .h_1()
                                     .rounded_full()
-                                    .bg(cx.theme().colors().text_accent),
+                                    .bg(cx.theme().colors().element_selected)
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(progress))
+                                            .rounded_full()
+                                            .bg(cx.theme().colors().text_accent),
+                                    ),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                    this.scrub_to(event.position.x, cx);
+                                }),
                             ),
                     )
                     .child(time_label(duration)),
@@ -619,7 +710,8 @@ impl PlayerPopover {
     }
 
     fn render_library(&self, cx: &Context<Self>) -> AnyElement {
-        let is_searching = !self.search_field.read(cx).is_empty(cx);
+        let is_searching = self.search_results.is_some();
+        let account = self.account.read(cx);
         let message = |text: SharedString| {
             h_flex()
                 .h_16()
@@ -627,25 +719,42 @@ impl PlayerPopover {
                 .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
                 .into_any_element()
         };
-        let rows = match &self.rows {
-            Rows::Loading => message("Loading…".into()),
-            Rows::Failed(error) => message(error.clone()),
-            Rows::Loaded(rows) if rows.is_empty() => message(if is_searching {
+        let list_error = account.list_error(self.tab).filter(|_| !is_searching);
+        let rows = self.rows(cx);
+        let row_count = rows.as_ref().map_or(0, |rows| rows.len());
+        let list = match (&self.search_results, rows) {
+            (Some(SearchResults::Failed(error)), _) => message(error.clone()),
+            (_, None) => message(list_error.cloned().unwrap_or("Loading…".into())),
+            (_, Some(_)) if row_count == 0 => message(if is_searching {
                 "Nothing found".into()
             } else {
                 self.tab.empty_message().into()
             }),
-            Rows::Loaded(rows) => v_flex()
-                .id("spotify-rows")
-                .max_h(px(260.))
-                .overflow_y_scroll()
-                .children(
-                    rows.iter()
-                        .enumerate()
-                        .map(|(ix, row)| self.render_row(ix, row, cx)),
-                )
-                .into_any_element(),
+            (_, Some(_)) => uniform_list(
+                "spotify-rows",
+                row_count,
+                cx.processor(|this, range: Range<usize>, _, cx| {
+                    let rows = this.rows(cx).unwrap_or_default();
+                    range
+                        .filter_map(|ix| Some(this.render_row(ix, rows.get(ix)?, cx)))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .h((ROW_HEIGHT * row_count as f32).min(MAX_LIST_HEIGHT))
+            .into_any_element(),
         };
+        let error = self
+            .action_error
+            .clone()
+            .or_else(|| list_error.filter(|_| row_count > 0).cloned());
+        // Only for lists that come in several parts.
+        let progress = account
+            .list(self.tab)
+            .filter(|list| {
+                !is_searching && account.is_loading(self.tab) && list.rows.len() < list.total
+            })
+            .map(|list| format!("Loaded {} of {}", list.rows.len(), list.total));
+
         v_flex()
             .gap_2()
             .child(self.search_field.clone())
@@ -657,28 +766,35 @@ impl PlayerPopover {
                         this.select_tab(tab, window, cx);
                     }))
             })))
-            .children(self.action_error.clone().map(render_error))
-            .child(rows)
+            .children(error.map(render_error))
+            .child(list)
             .child(Divider::horizontal())
             .child(
-                h_flex().justify_end().child(
-                    Button::new("spotify-log-out", "Log Out")
-                        .label_size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.account.update(cx, |account, cx| account.log_out(cx));
-                        })),
-                ),
+                h_flex()
+                    .justify_between()
+                    .child(
+                        Label::new(progress.unwrap_or_default())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        Button::new("spotify-log-out", "Log Out")
+                            .label_size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.account.update(cx, |account, cx| account.log_out(cx));
+                            })),
+                    ),
             )
             .into_any_element()
     }
 
     fn render_row(&self, ix: usize, row: &Row, cx: &Context<Self>) -> AnyElement {
-        let action = row.action.clone();
-        let is_device = matches!(action, RowAction::MoveTo(_));
+        let is_device = matches!(row.action, RowAction::MoveTo(_));
         h_flex()
             .id(("spotify-row", ix))
-            .flex_none()
+            .w_full()
+            .h(ROW_HEIGHT)
             .gap_2()
             .px_1()
             .py_1()
@@ -710,9 +826,27 @@ impl PlayerPopover {
                             .truncate(),
                     ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.run_row(action.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.run_row(ix, cx)))
             .into_any_element()
     }
+}
+
+fn fraction_along(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
+    if bounds.size.width <= px(0.) {
+        return 0.;
+    }
+    ((x - bounds.left()) / bounds.size.width).clamp(0., 1.)
+}
+
+fn songs_from(rows: &[Row], first: usize) -> Vec<SharedString> {
+    rows.iter()
+        .skip(first)
+        .filter_map(|row| match &row.action {
+            RowAction::PlaySong(uri) => Some(uri.clone()),
+            _ => None,
+        })
+        .take(MAX_SONGS_TO_PLAY)
+        .collect()
 }
 
 fn render_error(error: SharedString) -> AnyElement {
@@ -760,6 +894,24 @@ impl Render for PlayerPopover {
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
             .on_action(cx.listener(Self::confirm))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            // Here and not on the bar, because the mouse can leave the bar while it drags.
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.scrubbed_to.is_some() {
+                    if event.dragging() {
+                        this.scrub_to(event.position.x, cx);
+                    } else {
+                        this.finish_scrubbing(cx);
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_scrubbing(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_scrubbing(cx)),
+            )
             .elevation_2(cx)
             .occlude()
             .w(px(380.))
@@ -780,5 +932,30 @@ mod tests {
         for (seconds, expected) in [(0, "0:00"), (84, "1:24"), (221, "3:41"), (3725, "1:02:05")] {
             assert_eq!(format_time(Duration::from_secs(seconds)), expected);
         }
+    }
+
+    #[test]
+    fn test_jumps_to_where_the_bar_was_clicked() {
+        let bounds = Bounds::new(gpui::point(px(100.), px(0.)), gpui::size(px(200.), px(16.)));
+        for (x, expected) in [(50., 0.), (100., 0.), (150., 0.25), (300., 1.), (400., 1.)] {
+            assert_eq!(fraction_along(bounds, px(x)), expected);
+        }
+        assert_eq!(fraction_along(Bounds::default(), px(10.)), 0.);
+    }
+
+    #[test]
+    fn test_a_song_is_followed_by_the_ones_below_it() {
+        let rows = (0..150)
+            .map(|ix| Row {
+                title: "Song".into(),
+                detail: "Artist".into(),
+                cover_url: None,
+                action: RowAction::PlaySong(format!("spotify:track:{ix}").into()),
+            })
+            .collect::<Vec<_>>();
+        let songs = songs_from(&rows, 10);
+        assert_eq!(songs.first().map(AsRef::as_ref), Some("spotify:track:10"));
+        assert_eq!(songs.len(), MAX_SONGS_TO_PLAY);
+        assert_eq!(songs_from(&rows, 149).len(), 1);
     }
 }

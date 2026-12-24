@@ -19,16 +19,21 @@ pub(crate) enum Command {
     Next,
     Previous,
     ToggleShuffle,
+    Seek(Duration),
 }
 
 impl Command {
-    fn argument(self) -> &'static str {
-        match self {
+    fn arguments(self) -> Vec<String> {
+        let name = match self {
             Self::PlayPause => "play_pause",
             Self::Next => "next",
             Self::Previous => "previous",
             Self::ToggleShuffle => "toggle_shuffle",
-        }
+            Self::Seek(position) => {
+                return vec!["seek".into(), position.as_secs_f64().to_string()];
+            }
+        };
+        vec![name.into()]
     }
 }
 
@@ -159,6 +164,25 @@ impl Player {
         .detach();
     }
 
+    pub fn seek(&mut self, position: Duration, cx: &mut Context<Self>) {
+        let PlayerState::Active { track, measured_at } = &mut self.state else {
+            return;
+        };
+        track.position_seconds = position.min(track.duration()).as_secs_f64();
+        *measured_at = Instant::now();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = run_script(Some(Command::Seek(position))).await;
+            this.update(cx, |this, cx| match result {
+                // The answer can still have the old position.
+                Ok(PlayerState::Active { .. }) => this.refresh(SETTLE_TIME, cx),
+                result => this.apply(result, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn refresh(&mut self, delay: Duration, cx: &mut Context<Self>) {
         if !self.is_enabled {
             self.refresh_task = None;
@@ -191,7 +215,7 @@ impl Player {
 async fn run_script(command: Option<Command>) -> Result<PlayerState> {
     let output = new_command("/usr/bin/osascript")
         .args(["-l", "JavaScript", "-e", PLAYER_SCRIPT])
-        .args(command.map(Command::argument))
+        .args(command.map(Command::arguments).unwrap_or_default())
         .output()
         .await
         .context("failed to run osascript")?;
@@ -261,6 +285,15 @@ mod tests {
 
         track.is_playing = false;
         assert_eq!(track.position_after(minute), Duration::from_millis(84_500));
+    }
+
+    #[test]
+    fn test_commands_for_the_script() {
+        assert_eq!(Command::Next.arguments(), ["next"]);
+        assert_eq!(
+            Command::Seek(Duration::from_millis(84_500)).arguments(),
+            ["seek", "84.5"]
+        );
     }
 
     #[test]

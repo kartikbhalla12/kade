@@ -1,4 +1,5 @@
 mod account;
+mod library;
 #[cfg(target_os = "macos")]
 mod playback_changes;
 mod player;

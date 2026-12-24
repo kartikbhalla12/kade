@@ -15877,6 +15877,7 @@ dependencies = [
  "menu",
  "oauth_callback_server",
  "objc2-core-foundation",
+ "paths",
  "rand 0.9.4",
  "serde",
  "serde_json",
