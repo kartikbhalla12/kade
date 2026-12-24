@@ -1503,14 +1503,7 @@ fn visible_entries_as_strings(
                         let worktree = format_linked_worktree_chips(&terminal.worktrees);
                         format!("  {title}{worktree}{selected}")
                     }
-                    ListEntry::ShowMore {
-                        hidden,
-                        can_show_less,
-                        ..
-                    } => {
-                        let less = if *can_show_less { " less" } else { "" };
-                        format!("  +{}{less}{selected}", hidden.len())
-                    }
+                    ListEntry::ShowMore { hidden, .. } => format!("  +{}{selected}", hidden.len()),
                 }
             })
             .collect()
@@ -1540,12 +1533,33 @@ async fn test_older_chats_are_hidden_until_asked_for(cx: &mut TestAppContext) {
     });
 
     focus_sidebar(&sidebar, cx);
-    for expected in [(15, "+5 less"), (20, "+0 less"), (5, "+15")] {
+    for expected in [(15, "+5"), (20, "Thread 1")] {
         cx.dispatch_action(SelectLast);
         cx.dispatch_action(Confirm);
         cx.run_until_parked();
         assert_eq!(summary(cx), (expected.0, expected.1.into()));
     }
+
+    let project_group_key = project.read_with(cx, |project, cx| project.project_group_key(cx));
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.show_less_chats(&project_group_key, cx);
+        assert_eq!(sidebar.selection, Some(0));
+    });
+    cx.run_until_parked();
+    assert_eq!(summary(cx), (5, "+15".into()));
+
+    // Closing the project starts over with the newest chats too.
+    cx.dispatch_action(SelectLast);
+    cx.dispatch_action(Confirm);
+    cx.run_until_parked();
+    assert_eq!(summary(cx), (15, "+5".into()));
+    for _ in 0..2 {
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.toggle_collapse(&project_group_key, window, cx);
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(summary(cx), (5, "+15".into()));
 
     let oldest = sidebar.read_with(cx, |sidebar, _| {
         match sidebar.contents.entries_with_hidden().last() {
@@ -1686,7 +1700,6 @@ async fn test_sidebar_action_hover_contrasts_with_row(cx: &mut TestAppContext) {
     let (sidebar, _panel) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
     save_n_test_threads(1, &project, cx).await;
     let project_group_key = project.read_with(cx, |project, cx| project.project_group_key(cx));
-    // The only project shows its header row only while it is collapsed.
     let set_expanded = |expanded, cx: &mut VisualTestContext| {
         sidebar.update(cx, |sidebar, cx| {
             sidebar.set_group_expanded(&project_group_key, expanded, cx);
@@ -2491,8 +2504,6 @@ async fn test_neighboring_activatable_entry_stays_within_project(cx: &mut TestAp
             highlight_positions: Vec::new(),
             worktrees: Vec::new(),
             diff_stats: DiffStats::default(),
-            running_subagent_count: 0,
-            message_count: 0,
             is_from_terminal: false,
         }))
     };
@@ -2584,8 +2595,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Active thread with Running status
@@ -2614,8 +2623,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Active thread with Error status
@@ -2644,8 +2651,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Thread with WaitingForConfirmation status, not active
@@ -2675,8 +2680,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Background thread that completed (should show notification)
@@ -2706,8 +2709,6 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
-                running_subagent_count: 0,
-                message_count: 0,
                 is_from_terminal: false,
             })),
             // Collapsed project header
@@ -2777,8 +2778,7 @@ async fn test_keyboard_select_next_and_previous(cx: &mut TestAppContext) {
     multi_workspace.update_in(cx, |_, _window, cx| cx.notify());
     cx.run_until_parked();
 
-    // Entries: [header, thread3, thread2, thread1]. The header of the only project is
-    // hidden, so the selection skips it.
+    // Entries: [header, thread3, thread2, thread1]
     // Focusing the sidebar does not set a selection; select_next/select_previous
     // handle None gracefully by starting from the first or last entry.
     focus_sidebar(&sidebar, cx);
@@ -2786,12 +2786,12 @@ async fn test_keyboard_select_next_and_previous(cx: &mut TestAppContext) {
         |cx: &mut VisualTestContext| sidebar.read_with(cx, |sidebar, _| sidebar.selection);
     assert_eq!(selection(cx), None);
 
-    for expected in [1, 2, 3, 1, 2, 3] {
+    for expected in [0, 1, 2, 3, 0, 1, 2, 3] {
         cx.dispatch_action(SelectNext);
         assert_eq!(selection(cx), Some(expected));
     }
 
-    for expected in [2, 1] {
+    for expected in [2, 1, 0] {
         cx.dispatch_action(SelectPrevious);
         assert_eq!(selection(cx), Some(expected));
     }
@@ -2818,9 +2818,9 @@ async fn test_keyboard_select_first_and_last(cx: &mut TestAppContext) {
     cx.dispatch_action(SelectLast);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(3));
 
-    // SelectFirst jumps to the first chat, past the hidden header of the only project
+    // SelectFirst jumps to the header of the project
     cx.dispatch_action(SelectFirst);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
+    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
 }
 
 #[gpui::test]
@@ -3311,6 +3311,7 @@ async fn test_keyboard_collapse_from_child_selects_parent(cx: &mut TestAppContex
     // Focus sidebar (selection starts at None), then navigate down to the thread (child)
     focus_sidebar(&sidebar, cx);
     cx.dispatch_action(SelectNext);
+    cx.dispatch_action(SelectNext);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
 
     assert_eq!(
@@ -3353,9 +3354,11 @@ async fn test_keyboard_navigation_on_empty_list(cx: &mut TestAppContext) {
     focus_sidebar(&sidebar, cx);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
 
-    // The header of the only project is hidden, so there is nothing to select.
-    cx.dispatch_action(SelectNext);
-    assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
+    // The header is the only entry, so SelectNext stays on it.
+    for _ in 0..2 {
+        cx.dispatch_action(SelectNext);
+        assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(0));
+    }
     cx.dispatch_action(SelectPrevious);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), None);
 }
@@ -3410,6 +3413,7 @@ async fn test_selection_clamps_after_entry_removal(cx: &mut TestAppContext) {
 
     // Focus sidebar (selection starts at None), navigate down to the thread (index 1)
     focus_sidebar(&sidebar, cx);
+    cx.dispatch_action(SelectNext);
     cx.dispatch_action(SelectNext);
     assert_eq!(sidebar.read_with(cx, |s, _| s.selection), Some(1));
 

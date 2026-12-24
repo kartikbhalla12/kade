@@ -94,30 +94,6 @@ pub(crate) fn chat_timestamp<Tz: TimeZone>(
     date.format(format).to_string().into()
 }
 
-pub(crate) fn chat_detail(
-    status: AgentThreadStatus,
-    running_subagent_count: usize,
-    message_count: usize,
-) -> Option<SharedString> {
-    let count = |count: usize, noun: &str| {
-        let plural = if count == 1 { "" } else { "s" };
-        format!("{count} {noun}{plural}")
-    };
-    let state = match status {
-        AgentThreadStatus::Running => "Running",
-        AgentThreadStatus::WaitingForConfirmation => "Needs permission",
-        AgentThreadStatus::Unconfirmed => "Activity unconfirmed",
-        AgentThreadStatus::Error => "Stopped with an error",
-        AgentThreadStatus::Completed => {
-            return (message_count > 0).then(|| count(message_count, "message").into());
-        }
-    };
-    if running_subagent_count == 0 {
-        return Some(state.into());
-    }
-    Some(format!("{state} · {}", count(running_subagent_count, "sub-agent")).into())
-}
-
 /// How many chats of a project are in each state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChatCounts {
@@ -442,30 +418,6 @@ mod tests {
         ] {
             assert_eq!(chat_timestamp(time, now, &Utc).as_ref(), expected);
         }
-    }
-
-    #[test]
-    fn test_chat_details() {
-        let detail = |status, subagents, messages| {
-            chat_detail(status, subagents, messages).map(|detail| detail.to_string())
-        };
-        assert_eq!(
-            detail(AgentThreadStatus::Running, 3, 9).as_deref(),
-            Some("Running · 3 sub-agents")
-        );
-        assert_eq!(
-            detail(AgentThreadStatus::Running, 1, 9).as_deref(),
-            Some("Running · 1 sub-agent")
-        );
-        assert_eq!(
-            detail(AgentThreadStatus::WaitingForConfirmation, 0, 9).as_deref(),
-            Some("Needs permission")
-        );
-        assert_eq!(
-            detail(AgentThreadStatus::Completed, 0, 42).as_deref(),
-            Some("42 messages")
-        );
-        assert_eq!(detail(AgentThreadStatus::Completed, 0, 0), None);
     }
 
     #[test]

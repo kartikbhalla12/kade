@@ -2228,20 +2228,6 @@ impl ConversationView {
             .flat_map(|connected| connected.threads.keys())
     }
 
-    pub fn running_subagent_count(&self, cx: &App) -> usize {
-        self.as_connected().map_or(0, |connected| {
-            connected
-                .threads
-                .values()
-                .filter(|view| {
-                    let thread = view.read(cx).thread.read(cx);
-                    thread.parent_session_id().is_some()
-                        && thread.status() == ThreadStatus::Generating
-                })
-                .count()
-        })
-    }
-
     fn send_queued_after_confirmed_idle(
         &mut self,
         window: &mut Window,
