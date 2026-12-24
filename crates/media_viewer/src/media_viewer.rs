@@ -9,11 +9,22 @@ mod video;
 
 #[cfg(not(target_os = "macos"))]
 mod video {
-    use gpui::{AnyElement, App, Context, EventEmitter, IntoElement, Render, Task, Window};
+    use gpui::{
+        AnyElement, App, Context, EventEmitter, IntoElement, Render, SharedString, Task, Window,
+    };
     use std::path::Path;
 
     pub enum VideoEvent {
         Failed,
+        Stalled,
+        DoubleClicked,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Playback {
+        pub position: f64,
+        pub is_playing: bool,
+        pub is_muted: bool,
     }
 
     /// There is no player for this system, so every video fails.
@@ -43,6 +54,20 @@ mod video {
             Self::from_path(Path::new(""), render_actions, cx)
         }
 
+        pub fn playback(&self) -> Playback {
+            Playback::default()
+        }
+
+        pub fn restore(&mut self, _: Playback, _: &mut Context<Self>) {}
+
+        pub fn was_ready(&self) -> bool {
+            false
+        }
+
+        pub fn set_full_screen(&mut self, _: Option<SharedString>, _: &mut Context<Self>) {}
+
+        pub fn toggle_playback(&mut self, _: &mut Context<Self>) {}
+
         pub fn play(&mut self, _: &mut Context<Self>) {}
 
         pub fn pause(&mut self, _: &mut Context<Self>) {}
@@ -57,7 +82,7 @@ mod video {
     }
 }
 
-pub use video::{VideoEvent, VideoView};
+pub use video::{Playback, VideoEvent, VideoView};
 
 use gpui::App;
 use std::path::Path;
