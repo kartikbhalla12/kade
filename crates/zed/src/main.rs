@@ -362,9 +362,10 @@ fn main() {
 
     let (open_listener, mut open_rx) = OpenListener::new();
 
-    let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
-        || *release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev
-    {
+    // Kade is released on the Dev channel, so on Windows only debug builds are for development.
+    let is_development_build = *release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev
+        && (cfg!(debug_assertions) || !cfg!(target_os = "windows"));
+    let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS || is_development_build {
         false
     } else {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -2050,7 +2051,7 @@ struct Args {
     /// This overrides the default platform-specific data directory location.
     /// On macOS, the default is `~/Library/Application Support/Zed`.
     /// On Linux/FreeBSD, the default is `$XDG_DATA_HOME/zed`.
-    /// On Windows, the default is `%LOCALAPPDATA%\Zed`.
+    /// On Windows, the default is `%LOCALAPPDATA%\Kade`.
     #[arg(long, value_name = "DIR", verbatim_doc_comment)]
     user_data_dir: Option<String>,
 
