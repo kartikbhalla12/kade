@@ -290,12 +290,16 @@ impl std::fmt::Display for SignedOut {
 impl std::error::Error for SignedOut {}
 
 pub(crate) fn claude_program() -> Result<PathBuf> {
-    which::which("claude")
+    // On Windows, a real executable is preferred over npm's `claude.cmd`, which can't be given
+    // every argument.
+    let executable_name = format!("claude{}", std::env::consts::EXE_SUFFIX);
+    which::which(&executable_name)
         .ok()
         .or_else(|| {
-            let fallback = paths::home_dir().join(".local/bin/claude");
+            let fallback = paths::home_dir().join(".local/bin").join(&executable_name);
             fallback.exists().then_some(fallback)
         })
+        .or_else(|| which::which("claude").ok())
         .context("Claude Code is not installed: `claude` was not found")
 }
 

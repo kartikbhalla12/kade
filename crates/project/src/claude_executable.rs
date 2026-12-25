@@ -13,6 +13,13 @@ use crate::agent_server_store::AgentServerCommand;
 
 const EXECUTABLE_VARIABLE: &str = "CLAUDE_CODE_EXECUTABLE";
 
+/// The adapter starts the file directly, so npm's `claude.cmd` wouldn't run on Windows.
+const EXECUTABLE_NAME: &str = if cfg!(windows) {
+    "claude.exe"
+} else {
+    "claude"
+};
+
 /// The adapter hands sessions their settings over stdin, which older versions reject.
 const MINIMUM_VERSION: Version = Version::new(2, 1, 327);
 
@@ -49,11 +56,18 @@ impl ClaudeExecutable {
             return Some(Self { path, version });
         }
 
-        let search_path = env.get("PATH").map(String::as_str).unwrap_or_default();
+        // Windows ignores the case of variable names, and usually spells this one `Path`.
+        let search_path = env
+            .iter()
+            .find(|(name, _)| {
+                *name == "PATH" || (cfg!(windows) && name.eq_ignore_ascii_case("PATH"))
+            })
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_default();
         let candidates = std::env::split_paths(search_path)
             .filter(|directory| directory.is_absolute())
             .chain([home_directory.join(".local/bin")])
-            .map(|directory| directory.join("claude"))
+            .map(|directory| directory.join(EXECUTABLE_NAME))
             .collect::<Vec<_>>();
         for path in candidates {
             // An npm or Homebrew copy earlier in PATH has no version in its path, and
@@ -96,7 +110,36 @@ impl ClaudeExecutable {
 }
 
 async fn installed_version(fs: &dyn Fs, executable: &Path) -> Option<Version> {
-    version_from_path(&fs.canonicalize(executable).await.ok()?)
+    let target = fs.canonicalize(executable).await.ok()?;
+    match version_from_path(&target) {
+        Some(version) => Some(version),
+        None => reported_version(executable).await,
+    }
+}
+
+/// On Windows the installer copies the executable instead of linking to it, so its path doesn't
+/// say which version it is.
+#[cfg(windows)]
+async fn reported_version(executable: &Path) -> Option<Version> {
+    use util::ResultExt as _;
+
+    let output = util::command::new_command(executable)
+        .arg("--version")
+        .output()
+        .await
+        .log_err()?;
+    version_from_output(std::str::from_utf8(&output.stdout).log_err()?)
+}
+
+#[cfg(not(windows))]
+async fn reported_version(_executable: &Path) -> Option<Version> {
+    None
+}
+
+/// Reads what `claude --version` prints, such as `2.1.358 (Claude Code)`.
+#[cfg(any(windows, test))]
+fn version_from_output(output: &str) -> Option<Version> {
+    Version::parse(output.split_whitespace().next()?).ok()
 }
 
 /// Claude Code's installer names each executable after its version, such as
@@ -108,7 +151,9 @@ fn version_from_path(path: &Path) -> Option<Version> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use fs::FakeFs;
+    #[cfg(unix)]
     use gpui::TestAppContext;
 
     fn command(path: &str, args: &[&str]) -> AgentServerCommand {
@@ -159,6 +204,16 @@ mod tests {
         assert!(version("/versions/2.1.327") >= Some(MINIMUM_VERSION));
         assert!(version("/versions/2.1.99") < Some(MINIMUM_VERSION));
         assert!(version("/versions/2.2.0") > Some(MINIMUM_VERSION));
+    }
+
+    #[test]
+    fn reads_the_version_that_claude_reports() {
+        assert_eq!(
+            version_from_output("2.1.358 (Claude Code)\r\n"),
+            Some(Version::new(2, 1, 358))
+        );
+        assert_eq!(version_from_output("command not found"), None);
+        assert_eq!(version_from_output(""), None);
     }
 
     #[cfg(unix)]

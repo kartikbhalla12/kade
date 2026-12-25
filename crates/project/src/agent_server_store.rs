@@ -1232,6 +1232,8 @@ impl ExternalAgentServer for LocalRegistryNpxAgent {
         let managed_resources = self.managed_resources.clone();
         let project_environment = self.project_environment.downgrade();
         let registry_id = self.registry_id.clone();
+        let is_claude = *registry_id == *CLAUDE_AGENT_ID;
+        let claude_fs = self.fs.clone();
         let package = self.package.clone();
         let args = self.args.clone();
         let distribution_env = self.distribution_env.clone();
@@ -1264,6 +1266,10 @@ impl ExternalAgentServer for LocalRegistryNpxAgent {
             env.extend(distribution_env);
             env.extend(extra_env);
             env.extend(settings_env);
+            // The Mac still runs the adapter's own copy here.
+            if cfg!(windows) && is_claude {
+                ClaudeExecutable::configure(claude_fs.as_ref(), &mut env, paths::home_dir()).await;
+            }
 
             let mut command_args = vec![installed.executable.to_string_lossy().into_owned()];
             command_args.extend(args);
