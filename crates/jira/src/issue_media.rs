@@ -1571,6 +1571,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "videos only play on macOS so far")]
     async fn test_escape_leaves_one_step_at_a_time(cx: &mut TestAppContext) {
         let (view, _, cx) = open_issue(no_description(), cx).await;
         let id = |id: &str| Some(id.to_string());
@@ -1602,6 +1603,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "videos only play on macOS so far")]
     async fn test_full_screen_goes_through_images_and_videos(cx: &mut TestAppContext) {
         let (view, _, cx) = open_issue(no_description(), cx).await;
         let id = |id: &str| Some(id.to_string());
@@ -1685,6 +1687,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "videos only play on macOS so far")]
     async fn test_videos_move_to_a_tab_as_they_are(cx: &mut TestAppContext) {
         let (view, _, cx) = open_issue(no_description(), cx).await;
         let video = view.update_in(cx, |view, window, cx| {
