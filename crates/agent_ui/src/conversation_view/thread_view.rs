@@ -6,7 +6,7 @@ use crate::{
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
 use agent_client_protocol::v2::schema as acp_v2;
-use std::{cell::RefCell, path::Path};
+use std::{borrow::Cow, cell::RefCell, path::Path};
 
 use acp_thread::{
     Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, OutputTokensUpdate,
@@ -12145,6 +12145,8 @@ impl ThreadView {
             let (abs_path, fragment) = abs_path
                 .split_once('#')
                 .map_or((abs_path, None), |(path, fragment)| (path, Some(fragment)));
+            let abs_path = file_uri_path(abs_path, project.read(cx).path_style(cx));
+            let abs_path = abs_path.as_ref();
 
             let path_label = if let Some(project_path) = project
                 .read(cx)
@@ -14630,6 +14632,17 @@ fn markdown_plan_heading(source: &str) -> Option<&str> {
     })
 }
 
+/// The path of a `file://` link. Windows puts a slash before the drive, as in `/C:/project/a.rs`.
+fn file_uri_path(path: &str, path_style: PathStyle) -> Cow<'_, str> {
+    if path_style.is_windows()
+        && let Some(mention) = MentionUri::parse(&format!("file://{path}"), path_style).log_err()
+        && let Some(abs_path) = mention.abs_path()
+    {
+        return Cow::Owned(abs_path.to_string_lossy().into_owned());
+    }
+    Cow::Borrowed(path)
+}
+
 fn file_link_parts(input: &str, path_style: PathStyle) -> Option<(&str, Option<&str>)> {
     let (path, fragment) = input
         .split_once('#')
@@ -15006,6 +15019,18 @@ mod tests {
         ] {
             assert_eq!(file_link_parts(input, PathStyle::Unix), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn test_file_uri_path() {
+        assert_eq!(
+            file_uri_path("/C:/my%20project/src/a.rs", PathStyle::Windows),
+            "C:\\my project\\src\\a.rs"
+        );
+        assert_eq!(
+            file_uri_path("/home/me/my%20project/a.rs", PathStyle::Unix),
+            "/home/me/my%20project/a.rs"
+        );
     }
 
     #[test]
