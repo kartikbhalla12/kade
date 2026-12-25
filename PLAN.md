@@ -177,8 +177,8 @@ Mac builds, and both stay in sync through GitHub. The findings below come from r
 | Medium | The search panel, chat window, Jira, pull requests, attaching files and staging single lines have no shortcuts | `assets/keymaps/default-windows.json` |
 | Medium | "Find in Folder" gives a path with `\`, and `literal_folder` only splits at `/`, so an ignored folder is not recognized | `crates/search/src/search_panel.rs` |
 | Medium | Some of our tests use paths like `/project` without `path!` | Mostly `sidebar`, `jira` and `pull_requests` |
-| Missing | Videos, PDFs and HEIC photos use macOS decoders. Elsewhere `can_open` and `can_play_video` return false | `crates/media_viewer`, `crates/project/src/image_store.rs` |
-| Missing | Spotify is controlled with AppleScript, so its button stays hidden | `crates/spotify` |
+| Missing | PDFs, videos and HEIC photos use macOS decoders. Elsewhere `can_open` and `can_play_video` return false. See step 6 | `crates/media_viewer`, `crates/project/src/image_store.rs` |
+| Missing | Spotify is controlled with AppleScript, so its button stays hidden. See step 6 | `crates/spotify` |
 
 GitHub accounts, pull requests and Jira look prepared for Windows, but were never tried there. The chat
 window has its own title bar and window buttons, which need a try too.
@@ -191,8 +191,39 @@ window has its own title bar and window buttons, which need a try too.
 3. **Claude.** Find Claude Code, then try signing in, chats and completions.
 4. **The rest of the list:** shortcuts, search paths and tests.
 5. **Try everything by hand:** the chat window, the installer, updating over an older version, and
-   Kade next to Zed.
-6. **Later, only if the user wants it:** PDFs, videos and HEIC photos. Spotify is a project of its own.
+   Kade next to Zed. Everything that needs no code of its own has to work here: the search panel with
+   replace, the chat list, diffs, images in commits, Jira, pull requests and the icons.
+6. **Everything the Mac version has.** The user wants the same features on Windows, so these are part
+   of the job. One at a time, in this order, each tried by the user before the next:
+   1. PDFs
+   2. Spotify
+   3. HEIC and AVIF photos
+   4. Videos, in files and in Jira issues
+
+### The features that need Windows code
+
+The screens are shared, and only the part that talks to the system is missing. Keep it that way: put
+the Windows part behind the same functions instead of copying a view. The suggestions below are not
+tried yet, so test each one with a small program before building on it.
+
+- **PDFs:** `pdf.rs` needs the page sizes and a picture of a page (`read_page_sizes`, `draw_page`).
+  Windows has `Windows.Data.Pdf` for both.
+- **Spotify:** `run_script` in `player.rs` returns the state and runs play, pause, next, previous,
+  seek and shuffle. `GlobalSystemMediaTransportControlsSessionManager` can do this for the app that
+  is playing, without a login, and reports changes, which `playback_changes.rs` needs. Only use the
+  session that belongs to Spotify, never the one of a browser. Find out early:
+  - whether Spotify accepts seeking and shuffle this way. If not, use the Web API after a login
+  - where the cover comes from: Windows gives a picture, the player expects an address
+  - how to get the address of the song (`spotify:track:...`), which the heart needs. Windows only
+    gives names, so ask the Web API for the current song, and hide the heart without a login
+  The login, playlists, Liked Songs and search use the Web API and should work unchanged.
+- **HEIC and AVIF photos:** `convert_to_tiff` in `image_store.rs`. Windows Imaging Component reads them if
+  the free "HEIF Image Extensions" from the Microsoft Store are installed. HEIC can also need the "HEVC
+  Video Extensions", which cost a little on some PCs. Without them, say in the tab what is missing.
+- **Videos:** the most work. `Player` in `video.rs` plays, seeks and hands over frames. Media Foundation
+  can do that. gpui's `surface` element only exists on Apple systems, so frames have to become images
+  first. Check early whether that is fast enough for a full screen video. Jira videos also stream
+  from an address (`from_url`). Until this works, videos open in their normal app.
 
 Not decided yet: which shortcuts to use (Ctrl-Alt is AltGr on many keyboards, and several of the Mac
 ones are taken), and builds with GitHub Actions. Actions is turned off for the repository, and Zed's
