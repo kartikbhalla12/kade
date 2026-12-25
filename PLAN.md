@@ -224,18 +224,21 @@ Fixed, but not tried by the user yet:
 - The automatic Claude account ran the copy inside the adapter instead of the user's Claude Code.
   This is only changed on Windows. **The Mac does the same**, so decide there whether to change it.
 - Chats started in a terminal were missing from the list, because of the `\\?\` in front of paths.
+- Most features had no shortcut on Windows. They do now, see `docs/kade/shortcuts.md`.
+- A second Claude account needed Node.js. On Windows it runs on the one that Kade downloads.
+- The new version notice for Claude Code didn't appear for the automatic account. Only changed on
+  Windows, because the Mac doesn't run the user's own Claude Code there.
+- Links to files in a chat showed `/C:/...`.
+- Language servers kept running after Kade was closed, which wasted memory and blocked builds.
+- New installs on Windows use Kade Mocha Dark as their dark theme.
+- Messages called the app Zed, on the Mac too. The name stays where it means Zed itself: its
+  account, plans and hosted models, the Zed Agent, its keymap and the names of commands.
 
 Still to do:
 
-- **Shortcuts (step 4).** Without a key on Windows: chat window, attach files, Jira, pull requests,
-  stage, unstage and discard selected lines, the search panel's own keys (filters, all files, expand,
-  collapse, hide), Spotify, and zoom and play in the media viewer.
-- **A second Claude account needs Node.js**, because `login.rs` looks for `npx` in PATH. Kade already
-  downloads its own Node, so use that one. Check that it also works with Windows' default script
-  policy, where `npx.ps1` is blocked.
-- **The new version notice** for Claude Code doesn't appear for the automatic account.
-- **File links in a chat** can show `/C:/...` instead of the path in the project
-  (`render_resource_link` in `thread_view.rs`). Not tried.
+- **Shortcuts** for Spotify, and for zoom and play in the media viewer, come with step 6.
+- **Updating inside Kade and "Open with" in Explorer** still look for `Zed.exe`
+  (`auto_update_helper`, `explorer_command`). Look at both with the installer.
 - **Three Jira tests about videos** are skipped outside the Mac. Turn them on again with step 6.
 - **Installer:** `script/bundle-windows.ps1` needs PowerShell 7 and Inno Setup 6, and was never run.
   `script/smoke-windows-installer.ps1` still expects Zed's names, but only runs in GitHub Actions.
@@ -259,11 +262,10 @@ commands pass through unchanged. Build it after step 3, and have the user try it
 ### Shortcuts to build in
 
 Kade's extra shortcuts (chats, projects, Git and a few that match VS Code) are not part of the app:
-each user copies them from `docs/kade/keymap.json` into their own keymap, and they use `cmd`. Build
-them in, with Windows keys, as part of step 4, and update `docs/kade/shortcuts.md`. Show the keys
-before building, and don't change what the Mac shortcuts do.
+each user copies them from `docs/kade/keymap.json` into their own keymap, and they use `cmd`. On
+Windows they are built in now, with keys that the user approved. The Mac is unchanged.
 
-`script/limit-target-size` also needs a Windows version. It is a developer tool, not part of the app.
+`script/limit-target-size.ps1` is the Windows version of the script that keeps `target` small.
 
 ### The features that need Windows code
 
@@ -290,9 +292,8 @@ tried yet, so test each one with a small program before building on it.
   first. Check early whether that is fast enough for a full screen video. Jira videos also stream
   from an address (`from_url`). Until this works, videos open in their normal app.
 
-Not decided yet: which shortcuts to use (Ctrl-Alt is AltGr on many keyboards, and several of the Mac
-ones are taken), and builds with GitHub Actions. Actions is turned off for the repository, and Zed's
-own workflows are still in `.github/workflows`, so nobody turns it on without asking the user.
+Not decided yet: builds with GitHub Actions. Actions is turned off for the repository, and Zed's own
+workflows are still in `.github/workflows`, so nobody turns it on without asking the user.
 
 ### Setting up
 
