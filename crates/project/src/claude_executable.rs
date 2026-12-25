@@ -6,6 +6,7 @@ use std::{
 
 use collections::HashMap;
 use fs::Fs;
+use futures::FutureExt as _;
 use gpui::BackgroundExecutor;
 use semver::Version;
 
@@ -33,6 +34,23 @@ pub(crate) fn is_claude_adapter(command: &AgentServerCommand) -> bool {
             .args
             .iter()
             .any(|argument| argument.contains(ADAPTER_NAME))
+}
+
+/// The adapter's npm package and the arguments after it, if `npx` runs it.
+pub(crate) fn claude_adapter_package(
+    command: &AgentServerCommand,
+) -> Option<(String, Vec<String>)> {
+    if command.path != Path::new("npx") {
+        return None;
+    }
+    let (package, arguments) = match command.args.as_slice() {
+        [flag, package, arguments @ ..] if flag == "-y" || flag == "--yes" => (package, arguments),
+        [package, arguments @ ..] => (package, arguments),
+        [] => return None,
+    };
+    package
+        .starts_with("@agentclientprotocol/claude-agent-acp")
+        .then(|| (package.clone(), arguments.to_vec()))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -91,20 +109,55 @@ impl ClaudeExecutable {
     pub(crate) async fn watch_for_new_version(
         self,
         fs: Arc<dyn Fs>,
-        mut new_version_available: watch::Sender<Option<String>>,
+        new_version_available: watch::Sender<Option<String>>,
         executor: BackgroundExecutor,
     ) {
-        loop {
-            executor.timer(NEW_VERSION_CHECK_INTERVAL).await;
-            if !new_version_available.has_receiver() {
-                return;
+        watch_for_new_versions(Some(self), None, fs, new_version_available, executor).await
+    }
+}
+
+/// Like [`ClaudeExecutable::watch_for_new_version`], but also passes on new versions of the
+/// adapter, which the agent registry reports.
+pub(crate) async fn watch_for_new_versions(
+    executable: Option<ClaudeExecutable>,
+    mut adapter_versions: Option<watch::Receiver<Option<String>>>,
+    fs: Arc<dyn Fs>,
+    mut new_version_available: watch::Sender<Option<String>>,
+    executor: BackgroundExecutor,
+) {
+    loop {
+        let adapter_changed = async {
+            match &mut adapter_versions {
+                Some(versions) => versions.changed().await.is_ok(),
+                None => std::future::pending().await,
             }
-            if let Some(version) = installed_version(fs.as_ref(), &self.path).await
-                && version > self.version
-            {
-                new_version_available.send(Some(version.to_string())).ok();
-                return;
+        };
+        let changed = futures::select_biased! {
+            is_open = adapter_changed.boxed().fuse() => Some(is_open),
+            _ = executor.timer(NEW_VERSION_CHECK_INTERVAL).fuse() => None,
+        };
+        if !new_version_available.has_receiver() {
+            return;
+        }
+        let new_version = match changed {
+            Some(true) => adapter_versions
+                .as_mut()
+                .and_then(|versions| versions.borrow().clone()),
+            Some(false) => {
+                adapter_versions = None;
+                None
             }
+            None => match &executable {
+                Some(executable) => installed_version(fs.as_ref(), &executable.path)
+                    .await
+                    .filter(|version| *version > executable.version)
+                    .map(|version| version.to_string()),
+                None => None,
+            },
+        };
+        if new_version.is_some() {
+            new_version_available.send(new_version).ok();
+            return;
         }
     }
 }
@@ -181,6 +234,63 @@ mod tests {
             command("claude", &["--acp"]),
         ] {
             assert!(!is_claude_adapter(&command), "{command:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn passes_on_new_adapter_versions(cx: &mut gpui::TestAppContext) {
+        let (mut adapter_tx, adapter_rx) = watch::channel(None);
+        let (new_version_tx, mut new_version_rx) = watch::channel(None);
+        cx.executor()
+            .spawn(watch_for_new_versions(
+                None,
+                Some(adapter_rx),
+                fs::FakeFs::new(cx.executor()),
+                new_version_tx,
+                cx.executor(),
+            ))
+            .detach();
+        cx.run_until_parked();
+        assert_eq!(*new_version_rx.borrow(), None);
+
+        adapter_tx.send(Some("2.0.0".to_string())).unwrap();
+        cx.run_until_parked();
+        assert_eq!(*new_version_rx.borrow(), Some("2.0.0".to_string()));
+    }
+
+    #[gpui::test]
+    async fn stops_watching_without_a_receiver(cx: &mut gpui::TestAppContext) {
+        let (adapter_tx, adapter_rx) = watch::channel(None);
+        let (new_version_tx, new_version_rx) = watch::channel(None);
+        let task = cx.executor().spawn(watch_for_new_versions(
+            None,
+            Some(adapter_rx),
+            fs::FakeFs::new(cx.executor()),
+            new_version_tx,
+            cx.executor(),
+        ));
+        drop((adapter_tx, new_version_rx));
+        task.await;
+    }
+
+    #[test]
+    fn finds_the_package_that_npx_runs() {
+        const PACKAGE: &str = "@agentclientprotocol/claude-agent-acp@latest";
+        assert_eq!(
+            claude_adapter_package(&command("npx", &["-y", PACKAGE, "--debug"])),
+            Some((PACKAGE.to_string(), vec!["--debug".to_string()]))
+        );
+        assert_eq!(
+            claude_adapter_package(&command("npx", &[PACKAGE])),
+            Some((PACKAGE.to_string(), Vec::new()))
+        );
+        for command in [
+            command("npx", &["-y", "@zed-industries/codex-acp"]),
+            command("npx", &["-p", "other", PACKAGE]),
+            command("node", &[PACKAGE]),
+            command("npx", &[]),
+        ] {
+            assert_eq!(claude_adapter_package(&command), None, "{command:?}");
         }
     }
 
