@@ -200,6 +200,71 @@ window has its own title bar and window buttons, which need a try too.
    3. HEIC and AVIF photos
    4. Videos, in files and in Jira issues
 
+### What makes it Kade on Windows
+
+Only the Dev channel changes, and nothing changes on the Mac.
+
+- Folders are `%APPDATA%\Kade` and `%LOCALAPPDATA%\Kade`. `APP_NAME` stays "Zed", because it has to
+  match the name of the binary.
+- The instance name is `Kade-Editor-Dev` and the app ID is `Kade.Kade`.
+- The installed program is `Kade.exe` and the command is `kade`, so that neither overwrites what an
+  installed Zed registers. This is an exception to keeping the `zed` command.
+- The installer has its own ID, shows no Zed terms, and leaves `zed://` links to Zed. It is not
+  signed.
+
+### Found while trying it and in a review (2026-12-25)
+
+Fixed, but not tried by the user yet:
+
+- "Move Back" and the usage button in the chat window: Windows drags the window by any press in the
+  title bar that nothing takes. Anything new in a title bar needs
+  `on_mouse_down(.., cx.stop_propagation())` around it.
+- Several copies of Kade ran at once, because the Dev channel skipped the check. Release builds check
+  now. Debug builds still don't, and have an instance name of their own.
+- The automatic Claude account ran the copy inside the adapter instead of the user's Claude Code.
+  This is only changed on Windows. **The Mac does the same**, so decide there whether to change it.
+- Chats started in a terminal were missing from the list, because of the `\\?\` in front of paths.
+
+Still to do:
+
+- **Shortcuts (step 4).** Without a key on Windows: chat window, attach files, Jira, pull requests,
+  stage, unstage and discard selected lines, the search panel's own keys (filters, all files, expand,
+  collapse, hide), Spotify, and zoom and play in the media viewer.
+- **A second Claude account needs Node.js**, because `login.rs` looks for `npx` in PATH. Kade already
+  downloads its own Node, so use that one. Check that it also works with Windows' default script
+  policy, where `npx.ps1` is blocked.
+- **The new version notice** for Claude Code doesn't appear for the automatic account.
+- **File links in a chat** can show `/C:/...` instead of the path in the project
+  (`render_resource_link` in `thread_view.rs`). Not tried.
+- **Three Jira tests about videos** are skipped outside the Mac. Turn them on again with step 6.
+- **Installer:** `script/bundle-windows.ps1` needs PowerShell 7 and Inno Setup 6, and was never run.
+  `script/smoke-windows-installer.ps1` still expects Zed's names, but only runs in GitHub Actions.
+- **Docs:** the README says that Kade needs a Mac. Change it with the first Windows release.
+- **The built-in `gh`:** `cli_follows_repository` only recognizes a script, not a `gh.exe`.
+
+Close Kade before building it if it has this repository open. Its language server keeps files in
+`target` open, and the build then stops with `LNK1104`.
+
+### `gh` follows the project's account
+
+Wanted by the user, design agreed, not built: `gh` in Kade's terminals and Claude chats acts as the
+account chosen for the current repository, on both the Mac and Windows. Today that comes from a
+wrapper script that only exists on the user's Mac. Kade's own pull requests already use the right
+account (`github_token` in `git_ui/src/github_account.rs`).
+
+Kade ships a small `gh` of its own and puts it first in PATH, only in its terminals and chats. On
+each run it looks up the repository's account and runs the real `gh` as that account. `gh auth`
+commands pass through unchanged. Build it after step 3, and have the user try it on the Mac.
+
+### Shortcuts to build in
+
+Kade's extra shortcuts (chats, projects, Git and a few that match VS Code) are not part of the app:
+each user copies them from `docs/kade/keymap.json` into their own keymap, and they use `cmd`. Build
+them in, with Windows keys, as part of step 4, and update `docs/kade/shortcuts.md`. Show the keys
+before building, and don't change what the Mac shortcuts do.
+
+`script/limit-target-size` also needs a Windows version. It is a developer tool, not part of the app.
+
 ### The features that need Windows code
 
 The screens are shared, and only the part that talks to the system is missing. Keep it that way: put
@@ -245,7 +310,8 @@ own workflows are still in `.github/workflows`, so nobody turns it on without as
   feature.
 - Short answers in plain language. Say clearly what was not tested.
 - The repository is public: no names, email addresses, tokens or other private details in it.
-- Changes must not break the Mac version, which is checked on the Mac before a merge into `dev`.
+- `windows` will be merged into `dev`, so it has to work on both the Mac and Windows. The user
+  handles the Mac side on their Mac, including the check before the merge.
 
 ## Decisions
 
