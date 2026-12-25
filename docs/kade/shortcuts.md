@@ -114,6 +114,8 @@ These are built in, so there is nothing to set up. Everything else follows Zed's
 | Attach files (in the message box) | `Ctrl+U` |
 | Jira | `Alt+Shift+J` |
 | Pull requests | `Alt+Shift+G` |
+| PDF: zoom in, zoom out, reset | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` |
+| Video: play or pause | `Space` |
 | Stage selected lines | `Ctrl+K` then `Ctrl+Alt+S` |
 | Unstage selected lines | `Ctrl+K` then `Ctrl+N` |
 | Discard selected lines | `Ctrl+K` then `Ctrl+R` |

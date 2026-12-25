@@ -9662,6 +9662,7 @@ dependencies = [
  "tempfile",
  "ui",
  "util",
+ "windows 0.62.2",
  "workspace",
 ]
 
@@ -13192,6 +13193,7 @@ dependencies = [
  "watch",
  "wax",
  "which",
+ "windows 0.62.2",
  "worktree",
  "zed_credentials_provider",
  "zeroize",
