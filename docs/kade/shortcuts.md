@@ -114,6 +114,9 @@ These are built in, so there is nothing to set up. Everything else follows Zed's
 | Attach files (in the message box) | `Ctrl+U` |
 | Jira | `Alt+Shift+J` |
 | Pull requests | `Alt+Shift+G` |
+| Spotify: open the player | `Ctrl+Alt+M` |
+| Spotify: play or pause | `Ctrl+Alt+P` |
+| Spotify: next / previous song | `Ctrl+Alt+]` / `Ctrl+Alt+[` |
 | PDF: zoom in, zoom out, reset | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` |
 | Video: play or pause | `Space` |
 | Stage selected lines | `Ctrl+K` then `Ctrl+Alt+S` |

@@ -1,5 +1,6 @@
 //! The part of Spotify that needs a login: search, playlists, Liked Songs, the queue and devices.
 
+use crate::player::{Command, Track};
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use futures::{AsyncReadExt as _, channel::mpsc::UnboundedSender, lock::Mutex};
@@ -20,6 +21,8 @@ use url::form_urlencoded;
 const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const API_URL: &str = "https://api.spotify.com/v1";
+/// Lets Kade play the music itself.
+const PLAYING_SCOPES: &str = "streaming user-read-email user-read-private";
 const SCOPES: &str = "user-read-playback-state user-modify-playback-state \
     playlist-read-private playlist-read-collaborative user-library-read user-library-modify";
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -32,8 +35,29 @@ const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 pub(crate) struct LoginEnded;
 
 #[derive(Debug, thiserror::Error)]
-#[error("No device is ready to play. Open Spotify on this Mac or on another device.")]
-struct NoActiveDevice;
+#[cfg_attr(
+    target_os = "macos",
+    error("No device is ready to play. Open Spotify on this Mac or on another device.")
+)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    error("No device is ready to play. Open Spotify on this computer or on another device.")
+)]
+pub(crate) struct NoActiveDevice;
+
+/// Either the user or the owner of the Client ID has a free account.
+#[derive(Debug, thiserror::Error)]
+#[error("This needs Spotify Premium")]
+pub(crate) struct NeedsPremium;
+
+#[derive(Debug, thiserror::Error)]
+#[error("Too many requests to Spotify. Try again {}.", match .retry_after {
+    Some(time) => format!("in {} seconds", time.as_secs()),
+    None => "later".to_string(),
+})]
+pub(crate) struct TooManyRequests {
+    pub retry_after: Option<Duration>,
+}
 
 pub(crate) struct Pkce {
     pub verifier: String,
@@ -66,6 +90,11 @@ fn encode_form(fields: &[(&str, &str)]) -> String {
 }
 
 pub(crate) fn authorize_url(client_id: &str, redirect_uri: &str, pkce: &Pkce) -> String {
+    let scopes = if crate::PLAYS_WITHOUT_APP {
+        format!("{PLAYING_SCOPES} {SCOPES}")
+    } else {
+        SCOPES.to_string()
+    };
     let query = encode_form(&[
         ("client_id", client_id),
         ("response_type", "code"),
@@ -73,7 +102,7 @@ pub(crate) fn authorize_url(client_id: &str, redirect_uri: &str, pkce: &Pkce) ->
         ("code_challenge_method", "S256"),
         ("code_challenge", &pkce.challenge),
         ("state", &pkce.state),
-        ("scope", SCOPES),
+        ("scope", &scopes),
     ]);
     format!("{AUTHORIZE_URL}?{query}")
 }
@@ -147,7 +176,7 @@ impl WebApi {
     }
 
     /// `rejected` is a token that Spotify refused, even though it should still work.
-    async fn access_token(&self, rejected: Option<&str>) -> Result<String> {
+    pub async fn access_token(&self, rejected: Option<&str>) -> Result<String> {
         // Held while asking, so that requests at the same time share one new token.
         let mut session = self.session.lock().await;
         if let Some(access) = &session.access
@@ -323,24 +352,31 @@ impl WebApi {
         Ok(())
     }
 
-    pub async fn play(&self, play: &Play) -> Result<()> {
-        let body = match play {
-            Play::On(device_id) => {
-                self.request(
-                    Method::PUT,
+    /// Without a device, this plays on the one that is active.
+    pub async fn play_on(&self, play: &Play, device_id: Option<&str>) -> Result<()> {
+        let (path, body) = match play {
+            Play::On(device_id) => ("/me/player", json!({ "device_ids": [device_id] })),
+            Play::All(uri) => ("/me/player/play", json!({ "context_uri": uri })),
+            Play::Songs(uris) => ("/me/player/play", json!({ "uris": uris })),
+            Play::Resume => match device_id {
+                Some(device_id) => (
                     "/me/player",
-                    &[],
-                    Some(json!({ "device_ids": [device_id] })),
-                )
-                .await?;
-                return Ok(());
-            }
-            Play::All(uri) => json!({ "context_uri": uri }),
-            Play::Songs(uris) => json!({ "uris": uris }),
+                    json!({ "device_ids": [device_id], "play": true }),
+                ),
+                None => ("/me/player/play", json!({})),
+            },
         };
-        let played = self
-            .request(Method::PUT, "/me/player/play", &[], Some(body.clone()))
-            .await;
+        let query = device_id
+            .filter(|_| path == "/me/player/play")
+            .map(|device_id| ("device_id", device_id));
+        self.request(Method::PUT, path, query.as_slice(), Some(body))
+            .await?;
+        Ok(())
+    }
+
+    /// Plays on any device if none is active.
+    pub async fn play(&self, play: &Play) -> Result<()> {
+        let played = self.play_on(play, None).await;
         match played {
             Err(error) if error.is::<NoActiveDevice>() => {
                 let devices = self.usable_devices().await?;
@@ -349,17 +385,53 @@ impl WebApi {
                     .find(|(_, device)| device.kind.eq_ignore_ascii_case("computer"))
                     .or_else(|| devices.first())
                     .ok_or(NoActiveDevice)?;
-                self.request(
-                    Method::PUT,
-                    "/me/player/play",
-                    &[("device_id", device_id)],
-                    Some(body),
-                )
-                .await?;
-                Ok(())
+                self.play_on(play, Some(device_id)).await
             }
-            played => played.map(|_| ()),
+            played => played,
         }
+    }
+
+    /// What the user listens to, on any device.
+    pub async fn playback(&self) -> Result<Option<Track>> {
+        let query = [("additional_types", "episode")];
+        let body = self
+            .request(Method::GET, "/me/player", &query, None)
+            .await?;
+        if body.is_empty() {
+            return Ok(None);
+        }
+        let playback: Playback =
+            serde_json::from_slice(&body).context("Spotify's answer could not be read")?;
+        Ok(playback.into_track())
+    }
+
+    /// `track` is the current state, because Spotify can't toggle anything.
+    pub async fn control(&self, command: Command, track: &Track) -> Result<()> {
+        let (method, path, query) = match command {
+            Command::PlayPause if track.is_playing => (Method::PUT, "pause", None),
+            Command::PlayPause => return self.play_on(&Play::Resume, None).await,
+            Command::Next => (Method::POST, "next", None),
+            Command::Previous => (Method::POST, "previous", None),
+            Command::ToggleShuffle => (
+                Method::PUT,
+                "shuffle",
+                Some(("state", (!track.is_shuffling).to_string())),
+            ),
+            Command::Seek(position) => (
+                Method::PUT,
+                "seek",
+                Some(("position_ms", position.as_millis().to_string())),
+            ),
+        };
+        let query = query.as_ref().map(|(name, value)| (*name, value.as_str()));
+        self.request(
+            method,
+            &format!("/me/player/{path}"),
+            query.as_slice(),
+            Some(json!({})),
+        )
+        .await?;
+        Ok(())
     }
 }
 
@@ -475,15 +547,19 @@ fn api_error(answer: &Answer) -> anyhow::Error {
         return NoActiveDevice.into();
     }
     if details.reason == "PREMIUM_REQUIRED" {
-        return anyhow::anyhow!("This needs Spotify Premium");
+        return NeedsPremium.into();
+    }
+    // The owner of the Client ID needs Premium too. Spotify gives no reason for that.
+    if answer.status == 403 && details.message.to_lowercase().contains("premium") {
+        return NeedsPremium.into();
     }
     if answer.status == 429 {
-        return match &answer.retry_after {
-            Some(seconds) => {
-                anyhow::anyhow!("Too many requests to Spotify. Try again in {seconds} seconds.")
-            }
-            None => anyhow::anyhow!("Too many requests to Spotify. Try again later."),
-        };
+        let retry_after = answer
+            .retry_after
+            .as_ref()
+            .and_then(|seconds| seconds.parse().ok())
+            .map(Duration::from_secs);
+        return TooManyRequests { retry_after }.into();
     }
     if details.message.is_empty() {
         anyhow::anyhow!("Spotify returned error {}", answer.status)
@@ -517,6 +593,8 @@ pub(crate) enum Play {
     Songs(Vec<SharedString>),
     /// Goes on with the current song on another device.
     On(SharedString),
+    /// Goes on with the last song.
+    Resume,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -539,16 +617,7 @@ fn song_rows(songs: impl IntoIterator<Item = Song>) -> Vec<Row> {
         .into_iter()
         .map(|song| Row {
             cover_url: smallest_image(&song.album.images).or_else(|| smallest_image(&song.images)),
-            detail: if song.artists.is_empty() {
-                song.show.name
-            } else {
-                song.artists
-                    .iter()
-                    .map(|artist| artist.name.as_ref())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-                    .into()
-            },
+            detail: song.artist(),
             title: song.name,
             action: RowAction::PlaySong(song.uri),
         })
@@ -620,6 +689,8 @@ struct Named {
 
 #[derive(Default, Deserialize)]
 struct Album {
+    #[serde(default)]
+    name: SharedString,
     images: Option<Vec<Image>>,
 }
 
@@ -635,6 +706,52 @@ struct Song {
     #[serde(default)]
     show: Named,
     images: Option<Vec<Image>>,
+    #[serde(default)]
+    duration_ms: f64,
+}
+
+impl Song {
+    /// The podcast for an episode.
+    fn artist(&self) -> SharedString {
+        if self.artists.is_empty() {
+            return self.show.name.clone();
+        }
+        self.artists
+            .iter()
+            .map(|artist| artist.name.as_ref())
+            .collect::<Vec<_>>()
+            .join(", ")
+            .into()
+    }
+}
+
+#[derive(Deserialize)]
+struct Playback {
+    is_playing: bool,
+    #[serde(default)]
+    shuffle_state: bool,
+    progress_ms: Option<f64>,
+    item: Option<Song>,
+}
+
+impl Playback {
+    fn into_track(self) -> Option<Track> {
+        let song = self.item?;
+        let images = song.album.images.as_ref().or(song.images.as_ref());
+        Some(Track {
+            is_playing: self.is_playing,
+            is_shuffling: self.shuffle_state,
+            position_seconds: self.progress_ms.unwrap_or_default() / 1000.,
+            duration_milliseconds: song.duration_ms,
+            cover_url: images
+                .and_then(|images| images.first())
+                .map(|image| image.url.clone()),
+            album: song.album.name.clone(),
+            artist: song.artist(),
+            uri: song.uri,
+            name: song.name,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -830,6 +947,70 @@ mod tests {
         assert_eq!(
             rows[1].action,
             RowAction::PlaySong("spotify:episode:1".into())
+        );
+    }
+
+    #[test]
+    fn test_reads_and_controls_what_is_playing() {
+        let (client, requests) = fake_client(vec![
+            (200, r#"{"access_token":"a","expires_in":3600}"#),
+            (
+                200,
+                r#"{"is_playing":true,"shuffle_state":true,"progress_ms":84500,"item":{
+                    "name":"Song","uri":"spotify:track:1","duration_ms":221000,"artists":[{"name":"A"},{"name":"B"}],
+                    "album":{"name":"Album","images":[{"url":"https://i/large"},{"url":"https://i/small"}]}}}"#,
+            ),
+            (204, ""),
+            (204, ""),
+            (204, ""),
+            (204, ""),
+        ]);
+        let (api, _receiver) = api(client);
+        let track = block_on(api.playback())
+            .expect("playback")
+            .expect("a song is playing");
+        assert_eq!(track.artist, "A, B");
+        assert_eq!(track.album, "Album");
+        assert_eq!(track.cover_url().as_deref(), Some("https://i/large"));
+        assert_eq!(track.duration(), Duration::from_secs(221));
+
+        for command in [
+            Command::PlayPause,
+            Command::ToggleShuffle,
+            Command::Seek(Duration::from_secs(3)),
+        ] {
+            block_on(api.control(command, &track)).expect("should work");
+        }
+        assert_eq!(block_on(api.playback()).expect("an empty answer"), None);
+        let requests = requests.lock().expect("requests");
+        assert!(requests[2].starts_with("PUT https://api.spotify.com/v1/me/player/pause "));
+        assert!(requests[3].contains("/me/player/shuffle?state=false"));
+        assert!(requests[4].contains("/me/player/seek?position_ms=3000"));
+    }
+
+    #[test]
+    fn test_recognizes_missing_premium_and_limits() {
+        let error = |status, retry_after: Option<&str>, body: &str| {
+            api_error(&Answer {
+                status,
+                retry_after: retry_after.map(ToString::to_string),
+                body: body.as_bytes().to_vec(),
+            })
+        };
+        for message in [
+            r#"{"error":{"status":403,"message":"No","reason":"PREMIUM_REQUIRED"}}"#,
+            r#"{"error":{"status":403,"message":"Active premium subscription required for the owner of the app."}}"#,
+        ] {
+            assert!(error(403, None, message).is::<NeedsPremium>());
+        }
+        assert!(!error(403, None, "{}").is::<NeedsPremium>());
+        assert_eq!(
+            error(429, Some("30"), "").to_string(),
+            "Too many requests to Spotify. Try again in 30 seconds."
+        );
+        assert_eq!(
+            error(429, None, "").to_string(),
+            "Too many requests to Spotify. Try again later."
         );
     }
 }
