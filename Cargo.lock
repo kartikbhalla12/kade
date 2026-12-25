@@ -390,6 +390,7 @@ dependencies = [
  "feature_flags",
  "fs",
  "futures",
+ "github_cli",
  "gpui",
  "gpui_http_client",
  "gpui_tokio",
@@ -6373,6 +6374,7 @@ dependencies = [
  "fuzzy_nucleo",
  "git",
  "git_ui_core",
+ "github_cli",
  "gpui",
  "image",
  "image_viewer",
@@ -6468,6 +6470,18 @@ dependencies = [
  "zeroize",
  "zlog",
  "ztracing",
+]
+
+[[package]]
+name = "github_cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "log",
+ "paths",
+ "tempfile",
+ "which",
 ]
 
 [[package]]
@@ -17512,6 +17526,7 @@ dependencies = [
  "collections",
  "futures",
  "futures-lite",
+ "github_cli",
  "gpui",
  "itertools 0.14.0",
  "libc",
@@ -21894,6 +21909,7 @@ dependencies = [
  "git_hosting_providers",
  "git_ui",
  "git_ui_core",
+ "github_cli",
  "go_to_line",
  "gpui",
  "gpui_http_client",

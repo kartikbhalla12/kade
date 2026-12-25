@@ -185,11 +185,12 @@ function BuildZedAndItsFriends {
     Write-Output "Building Zed and its friends, for channel: $channel"
     # Build zed.exe, cli.exe and auto-update-helper.exe
     if (-not $prebuilt) {
-        cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
+        cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --package github_cli --target $target
     }
     Copy-Item -Path ".\$CargoOutDir\zed.exe" -Destination "$innoDir\Zed.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\cli.exe" -Destination "$innoDir\cli.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\auto-update-helper.exe" -Destination "$innoDir\auto_update_helper.exe" -Force
+    Copy-Item -Path ".\$CargoOutDir\kade-gh.exe" -Destination "$innoDir\kade-gh.exe" -Force
 }
 
 function Assert-ReleaseSignature([string]$Path) {
@@ -334,6 +335,7 @@ function CollectFiles {
     Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\$commandName.exe" -Force
     Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\$commandName" -Force
     Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
+    Move-Item -Path "$innoDir\kade-gh.exe" -Destination "$innoDir\tools\kade-gh.exe" -Force
     if($Architecture -eq "aarch64") {
         New-Item -Type Directory -Path "$innoDir\arm64" -Force
         Move-Item -Path ".\conpty\build\native\runtimes\arm64\OpenConsole.exe" -Destination "$innoDir\arm64\OpenConsole.exe" -Force

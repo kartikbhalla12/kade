@@ -733,6 +733,8 @@ fn main() {
         notifications::init(app_state.client.clone(), app_state.user_store.clone(), cx);
         title_bar::init(cx);
         git_ui::init(cx);
+        cx.background_spawn(async { github_cli::install().log_err() })
+            .detach();
         pull_requests::init(cx);
         jira::init(cx);
         spotify::init(cx);
