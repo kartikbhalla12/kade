@@ -10451,7 +10451,7 @@ impl WorkspaceError for db::FileDbFailure {
     fn secondary_message(&self) -> Option<SharedString> {
         match self {
             Self::NewerVersion => {
-                Some("Update Zed to restore your workspace; until then, nothing is saved.".into())
+                Some("Update Kade to restore your workspace; until then, nothing is saved.".into())
             }
             Self::Other => None,
         }
