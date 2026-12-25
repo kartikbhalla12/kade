@@ -5405,10 +5405,7 @@ impl OutlinePanel {
                 .custom_scrollbars(
                     Scrollbars::for_settings::<OutlinePanelSettingsScrollbarProxy>()
                         .tracked_scroll_handle(&self.scroll_handle)
-                        .with_track_along(
-                            ScrollAxes::Horizontal,
-                            cx.theme().colors().panel_background,
-                        )
+                        .with_track_along(ScrollAxes::Both, cx.theme().colors().panel_background)
                         .tracked_entity(cx.entity_id()),
                     window,
                     cx,

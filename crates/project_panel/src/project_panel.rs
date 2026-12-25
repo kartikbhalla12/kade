@@ -8182,7 +8182,11 @@ impl Render for ProjectPanel {
                     {
                         let mut scrollbars =
                             Scrollbars::for_settings::<ProjectPanelScrollbarProxy>()
-                                .tracked_scroll_handle(&self.scroll_handle);
+                                .tracked_scroll_handle(&self.scroll_handle)
+                                .with_track_along(
+                                    ScrollAxes::Vertical,
+                                    cx.theme().colors().panel_background,
+                                );
                         if horizontal_scroll {
                             scrollbars = scrollbars.with_track_along(
                                 ScrollAxes::Horizontal,

@@ -8893,7 +8893,7 @@ impl GitPanel {
                     .size_full()
                     .track_scroll(&commit_history_scroll_handle),
                 )
-                .vertical_scrollbar_for(&commit_history_scroll_handle, window, cx),
+                .vertical_scrollbar_beside(&commit_history_scroll_handle, window, cx),
         )
     }
 
@@ -9257,7 +9257,7 @@ impl GitPanel {
                         Scrollbars::for_settings::<GitPanelScrollbarAccessor>()
                             .tracked_scroll_handle(&self.scroll_handle)
                             .with_track_along(
-                                ScrollAxes::Horizontal,
+                                ScrollAxes::Both,
                                 cx.theme().colors().panel_background,
                             ),
                         window,

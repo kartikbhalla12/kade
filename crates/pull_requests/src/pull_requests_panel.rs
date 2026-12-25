@@ -732,7 +732,7 @@ impl PullRequestsPanel {
                             list(self.list_state.clone(), cx.processor(Self::render_entry))
                                 .size_full(),
                         )
-                        .vertical_scrollbar_for(&self.list_state, window, cx)
+                        .vertical_scrollbar_beside(&self.list_state, window, cx)
                         .into_any_element()
                 }
             }

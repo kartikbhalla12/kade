@@ -28,6 +28,9 @@ const SCROLLBAR_SHOW_DURATION: Duration = Duration::from_millis(50);
 
 pub const EDITOR_SCROLLBAR_WIDTH: Pixels = ScrollbarStyle::Editor.to_pixels();
 const SCROLLBAR_PADDING: Pixels = px(4.);
+/// The width of the strip that [`WithScrollbar::vertical_scrollbar_beside`] keeps free: the
+/// scrollbar with its padding on both sides.
+pub const SCROLLBAR_STRIP_WIDTH: Pixels = px(14.);
 const BORDER_WIDTH: Pixels = px(1.);
 
 pub mod scrollbars {
@@ -147,6 +150,26 @@ pub trait WithScrollbar: Sized {
         self.custom_scrollbars(
             Scrollbars::new(ScrollAxes::Vertical)
                 .tracked_scroll_handle(scroll_handle)
+                .ensure_id(core::panic::Location::caller()),
+            window,
+            cx,
+        )
+    }
+
+    /// Keeps a strip free for the scrollbar while there is something to scroll, so that it
+    /// doesn't cover the rows.
+    #[track_caller]
+    fn vertical_scrollbar_beside<ScrollHandle: ScrollableHandle + Clone>(
+        self,
+        scroll_handle: &ScrollHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::Output {
+        let background = cx.theme().colors().panel_background;
+        self.custom_scrollbars(
+            Scrollbars::new(ScrollAxes::Vertical)
+                .tracked_scroll_handle(scroll_handle)
+                .with_track_along(ScrollAxes::Vertical, background)
                 .ensure_id(core::panic::Location::caller()),
             window,
             cx,

@@ -1989,7 +1989,7 @@ impl Render for SearchPanel {
                         .track_scroll(&self.scroll_handle)
                         .size_full(),
                     )
-                    .vertical_scrollbar_for(&self.scroll_handle, window, cx),
+                    .vertical_scrollbar_beside(&self.scroll_handle, window, cx),
             )
     }
 }

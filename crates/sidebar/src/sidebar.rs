@@ -62,9 +62,10 @@ use std::sync::Arc;
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_ROUNDING};
 use ui::{
     AgentThreadStatus, ChatStatusBadge, ContextMenu, ContextMenuEntry, GradientFade,
-    HighlightedLabel, KeyBinding, PopoverMenu, PopoverMenuHandle, ProjectEmptyState, ScrollAxes,
-    Scrollbars, Tab, ThreadItem, ThreadItemWorktreeInfo, TintColor, Tooltip, WithScrollbar,
-    WorktreeKind, prelude::*, render_modifiers, right_click_menu,
+    HighlightedLabel, KeyBinding, PopoverMenu, PopoverMenuHandle, ProjectEmptyState,
+    SCROLLBAR_STRIP_WIDTH, ScrollAxes, Scrollbars, Tab, ThreadItem, ThreadItemWorktreeInfo,
+    TintColor, Tooltip, WithScrollbar, WorktreeKind, prelude::*, render_modifiers,
+    right_click_menu,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 use util::ResultExt as _;
@@ -4130,7 +4131,8 @@ impl Sidebar {
             .top(top_offset)
             .left_0()
             .w_full()
-            .px_1()
+            .pl_1()
+            .pr(SCROLLBAR_STRIP_WIDTH)
             .bg(background)
             .border_b_1()
             .border_color(color.border.opacity(0.5))
@@ -9065,7 +9067,11 @@ impl Render for Sidebar {
                                     .when_some(sticky_header, |this, header| this.child(header))
                                     .custom_scrollbars(
                                         Scrollbars::new(ScrollAxes::Vertical)
-                                            .tracked_scroll_handle(&self.list_state),
+                                            .tracked_scroll_handle(&self.list_state)
+                                            .with_track_along(
+                                                ScrollAxes::Vertical,
+                                                cx.theme().colors().panel_background,
+                                            ),
                                         window,
                                         cx,
                                     ),

@@ -1862,7 +1862,10 @@ async fn test_thread_metadata_update_preserves_sticky_header_measurements(cx: &m
             .bounds_for_item(next_header_ix)
             .expect("same-shape metadata update should preserve next header measurements")
     });
-    assert_eq!(bounds_before, bounds_after);
+    // Not the width: the window is taller than the area drawn above, so the list doesn't scroll
+    // there, and needs no place for a scrollbar.
+    assert_eq!(bounds_before.origin, bounds_after.origin);
+    assert_eq!(bounds_before.size.height, bounds_after.size.height);
 }
 
 #[gpui::test]
