@@ -22,7 +22,8 @@ Update this file when a step finishes or a decision changes.
 | **4. Agent window rework** | Built from the approved mockup, waiting for the user to try it |
 | Chat in its own window | Built, waiting for the user to try it |
 | Spotify in the status bar | Built, waiting for the user to try it |
-| Kade for Windows | Planned, see "Windows". Nothing is fixed yet |
+| Kade for Windows | Works in a debug build. The installer is next, see "Windows" |
+| Things to take up on the Mac | Open, see "To take up on the Mac" |
 | Claude Duet | Parked: no way to integrate it was found |
 
 Branches build on each other: `personal/baseline` → `strip` → `claude-completion` →
@@ -177,8 +178,6 @@ Mac builds, and both stay in sync through GitHub. The findings below come from r
 | Medium | The search panel, chat window, Jira, pull requests, attaching files and staging single lines have no shortcuts | `assets/keymaps/default-windows.json` |
 | Medium | "Find in Folder" gives a path with `\`, and `literal_folder` only splits at `/`, so an ignored folder is not recognized | `crates/search/src/search_panel.rs` |
 | Medium | Some of our tests use paths like `/project` without `path!` | Mostly `sidebar`, `jira` and `pull_requests` |
-| Missing | PDFs, videos and HEIC photos use macOS decoders. Elsewhere `can_open` and `can_play_video` return false. See step 6 | `crates/media_viewer`, `crates/project/src/image_store.rs` |
-| Missing | Spotify is controlled with AppleScript, so its button stays hidden. See step 6 | `crates/spotify` |
 
 GitHub accounts, pull requests and Jira look prepared for Windows, but were never tried there. The chat
 window has its own title bar and window buttons, which need a try too.
@@ -236,28 +235,27 @@ Fixed, but not tried by the user yet:
 
 Still to do:
 
-- **Shortcuts** for Spotify, and for zoom and play in the media viewer, come with step 6.
-- **Updating inside Kade and "Open with" in Explorer** still look for `Zed.exe`
-  (`auto_update_helper`, `explorer_command`). Look at both with the installer.
-- **Three Jira tests about videos** are skipped outside the Mac. Turn them on again with step 6.
 - **Installer:** `script/bundle-windows.ps1` needs PowerShell 7 and Inno Setup 6, and was never run.
   `script/smoke-windows-installer.ps1` still expects Zed's names, but only runs in GitHub Actions.
-- **Docs:** the README says that Kade needs a Mac. Change it with the first Windows release.
-- **The built-in `gh`:** `cli_follows_repository` only recognizes a script, not a `gh.exe`.
+- **Trying by hand:** PDFs, videos, Spotify and `gh` in a real build.
+
+`auto_update_helper` and `explorer_command` still look for `Zed.exe`. That is fine: Kade never updates
+itself, and its installer leaves out the Explorer menu. Change them before adding either.
 
 Close Kade before building it if it has this repository open. Its language server keeps files in
 `target` open, and the build then stops with `LNK1104`.
 
 ### `gh` follows the project's account
 
-Wanted by the user, design agreed, not built: `gh` in Kade's terminals and Claude chats acts as the
-account chosen for the current repository, on both the Mac and Windows. Today that comes from a
-wrapper script that only exists on the user's Mac. Kade's own pull requests already use the right
-account (`github_token` in `git_ui/src/github_account.rs`).
+`gh` in Kade's terminals and Claude chats acts as the account chosen for the current repository. Kade
+ships a small program, `kade-gh` (`crates/github_cli`). At start, Kade copies it as `gh` into a folder
+of its own, and puts that folder first in the PATH of its terminals and chats only. On each run it
+looks up the repository's account and runs the real `gh` with that account's token.
 
-Kade ships a small `gh` of its own and puts it first in PATH, only in its terminals and chats. On
-each run it looks up the repository's account and runs the real `gh` as that account. `gh auth`
-commands pass through unchanged. Build it after step 3, and have the user try it on the Mac.
+- `gh auth` and commands that only work locally pass through unchanged. So does everything if
+  `GH_TOKEN` is set.
+- If `gh` isn't signed in as the chosen account, it stops, because going on would act as somebody else.
+- `cargo run` doesn't build it. Run `cargo build -p github_cli` once to try it in a debug build.
 
 ### Shortcuts to build in
 
@@ -273,24 +271,41 @@ The screens are shared, and only the part that talks to the system is missing. K
 the Windows part behind the same functions instead of copying a view. The suggestions below are not
 tried yet, so test each one with a small program before building on it.
 
-- **PDFs:** `pdf.rs` needs the page sizes and a picture of a page (`read_page_sizes`, `draw_page`).
-  Windows has `Windows.Data.Pdf` for both.
-- **Spotify:** `run_script` in `player.rs` returns the state and runs play, pause, next, previous,
-  seek and shuffle. `GlobalSystemMediaTransportControlsSessionManager` can do this for the app that
-  is playing, without a login, and reports changes, which `playback_changes.rs` needs. Only use the
-  session that belongs to Spotify, never the one of a browser. Find out early:
-  - whether Spotify accepts seeking and shuffle this way. If not, use the Web API after a login
-  - where the cover comes from: Windows gives a picture, the player expects an address
-  - how to get the address of the song (`spotify:track:...`), which the heart needs. Windows only
-    gives names, so ask the Web API for the current song, and hide the heart without a login
-  The login, playlists, Liked Songs and search use the Web API and should work unchanged.
-- **HEIC and AVIF photos:** `convert_to_tiff` in `image_store.rs`. Windows Imaging Component reads them if
-  the free "HEIF Image Extensions" from the Microsoft Store are installed. HEIC can also need the "HEVC
-  Video Extensions", which cost a little on some PCs. Without them, say in the tab what is missing.
-- **Videos:** the most work. `Player` in `video.rs` plays, seeks and hands over frames. Media Foundation
-  can do that. gpui's `surface` element only exists on Apple systems, so frames have to become images
-  first. Check early whether that is fast enough for a full screen video. Jira videos also stream
-  from an address (`from_url`). Until this works, videos open in their normal app.
+- **PDFs:** built with `Windows.Data.Pdf` (`pdf_windows.rs`).
+- **Spotify, on both the Mac and Windows:** built for Windows. On the Mac
+  `PLAYS_WITHOUT_APP` keeps it off, see "To take up on the Mac". The app is only needed without a
+  login. With Premium, Kade plays the music itself.
+
+  | App | Login | What Kade shows |
+  |---|---|---|
+  | No | None | Two choices: log in with Premium, or get the app for play, pause and skip |
+  | Yes | None | The song, play, pause and skip through the app, and "Log in for more" |
+  | Any | Premium | Everything through the Web API. Kade plays the music and is a device of its own |
+  | Yes | Free | The controls of the app, and a note that the rest needs Premium |
+  | No | Free | Says that playing in Kade needs Premium, offers the app and "Log Out" |
+
+  - A free account can only log in with the client ID of someone who has Premium and who added it
+    (five people at most). Otherwise Spotify answers every request with 403. Kade
+    then shows the screen for free accounts.
+  - Playing: Spotify's Web Playback SDK in a small hidden web page (WebView2 on Windows, WKWebView on
+    the Mac), because the songs are copy-protected. Tested on Windows with a small program: a hidden
+    page logs in, becomes a device and plays a song. The Mac still needs the same test, before its
+    screens are built. If it fails there, use a browser tab.
+  - Don't use unofficial players: Spotify's terms forbid reverse engineering. The SDK is not for
+    commercial projects.
+  - The login needs the extra permission `streaming`, so everyone has to log in once more.
+  - `/me` no longer says whether the account has Premium. The SDK reports `account_error` without it.
+  - Spotify doesn't say how many requests it allows. So Kade only asks what other devices play while
+    the player is open or a song is playing, and stops for a while when Spotify says so.
+  - The app on Windows: `GlobalSystemMediaTransportControlsSessionManager` controls it without a login
+    and reports changes, which `playback_changes.rs` needs. Only use the session that belongs to
+    Spotify, never the one of a browser. The Mac keeps using AppleScript.
+- **HEIC and AVIF photos:** built with the Windows Imaging Component (`image_store.rs`). The photos need
+  "HEIF Image Extensions" and "HEVC Video Extensions" (HEIC, can cost a little) or "AV1 Video
+  Extension" (AVIF) from the Microsoft Store. Kade names them when a photo doesn't open. Not tried with
+  the extensions yet.
+- **Videos:** built with `Windows.Media.Playback` (`video_windows.rs`). It hands over each frame, which
+  becomes an image. 1080p at 60 frames a second kept up in a test. Larger videos are made smaller.
 
 Not decided yet: builds with GitHub Actions. Actions is turned off for the repository, and Zed's own
 workflows are still in `.github/workflows`, so nobody turns it on without asking the user.
@@ -314,6 +329,38 @@ workflows are still in `.github/workflows`, so nobody turns it on without asking
 - `windows` will be merged into `dev`, so it has to work on both the Mac and Windows. The user
   handles the Mac side on their Mac, including the check before the merge.
 
+## To take up on the Mac
+
+The user does these on the Mac, before `windows` is merged into `dev`. None of this was compiled or
+tried on a Mac.
+
+Check:
+
+- **The build,** and the tests and `./script/clippy` of the crates that changed.
+- **PDFs and videos.** Their code moved to `pdf_mac.rs` and `video_mac.rs` in `crates/media_viewer`. It
+  should work as before.
+- **Spotify.** The app is still controlled as before, but `player.rs` changed around it.
+- **`gh` in a terminal and in a chat.** `which gh` should show Kade's own one. The shell's profile can
+  put Homebrew in front of it, and then it has no effect. `~/.local/bin/gh` is no longer needed if it
+  works.
+- **The DMG.** `script/bundle-mac` now also builds, signs and copies `kade-gh`.
+- **Messages** that said Zed say Kade.
+
+Build:
+
+- **Spotify without the app.** First run a small test: does Spotify's player work in a hidden
+  WKWebView? If it does, write the Mac part of `web_player.rs`, turn on `PLAYS_WITHOUT_APP`, and find
+  out whether the app is installed (`is_app_installed`, always true there now). Everybody logs in once
+  more, because playing needs another permission.
+
+Decide:
+
+- Whether the automatic Claude account runs the user's own Claude Code, as on Windows. That also
+  brings the notice about new versions.
+- Whether a second account also runs on the Node.js that Kade downloads, as on Windows.
+- Whether to build Kade's shortcuts into the Mac version too, instead of copying them from
+  `docs/kade/keymap.json`.
+
 ## Decisions
 
 - Claude only. Completions and commit messages run the `claude` command with the account's login,
@@ -330,8 +377,8 @@ workflows are still in `.github/workflows`, so nobody turns it on without asking
   keep theirs.
 - Removed: Zed sign-in, collaboration, Vim mode, the debugger UI, notebooks, SSH/WSL/dev container
   projects, every other completion provider, and the Cursor agent.
-- `crates/media_viewer` shows PDFs (CoreGraphics) and videos (AVFoundation) with the system's own
-  decoders, so it only works on macOS and only for formats that macOS supports: not WebM or MKV.
+- `crates/media_viewer` shows PDFs and videos with the system's own decoders, so it only works on macOS
+  and Windows, and only for formats that the system supports.
   HEIC and AVIF photos are converted in `project/src/image_store.rs` and use the image viewer.
 - Switching the GitHub account writes only to the repository's own git config, and git then asks `gh`
   for the token.
