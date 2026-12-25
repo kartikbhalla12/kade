@@ -22,6 +22,7 @@ Update this file when a step finishes or a decision changes.
 | **4. Agent window rework** | Built from the approved mockup, waiting for the user to try it |
 | Chat in its own window | Built, waiting for the user to try it |
 | Spotify in the status bar | Built, waiting for the user to try it |
+| Kade for Windows | Planned, see "Windows". Nothing is fixed yet |
 | Claude Duet | Parked: no way to integrate it was found |
 
 Branches build on each other: `personal/baseline` → `strip` → `claude-completion` →
@@ -157,6 +158,63 @@ can break it without a conflict:
   `is_hosted_elsewhere`.
 - `conversation_view.rs`: `move_out` and `move_in` hand over the running thread. A view that was
   moved must not close its session when it goes, or Claude stops in the middle of its work.
+
+## Windows
+
+The work happens on a Windows PC, on the branch `windows` (from `dev`). The Mac keeps its own copy for
+Mac builds, and both stay in sync through GitHub. The findings below come from reading the code on
+2026-12-25. **Kade was never compiled for Windows**, so step 1 can find more.
+
+### What is broken
+
+| | Problem | Where |
+| --- | --- | --- |
+| Serious | Kade shares its settings and data folders with Zed, because `APP_NAME` is "Zed". On the Mac only the settings folder is separate (`~/.config/zed-fork`). Zed rejects settings that only Kade knows | `crates/paths/src/paths.rs` |
+| Serious | The check for an instance that is already running uses the name of Zed's development build, so opening one can bring up the other | `app_identifier` in `crates/release_channel/src/lib.rs`, `crates/zed/src/zed/windows_only_instance.rs` |
+| Serious | The installer, the `.ico` files, the version details and the app ID are Zed's. The app ID in the installer must match `app_id` in `release_channel` | `script/bundle-windows.ps1`, `crates/zed/resources/windows/`, `crates/windows_resources` |
+| Serious | Chats look for `claude`, not `claude.exe`, and read the version from the target of a link, which Windows may not have. Then the older copy inside the adapter runs | `crates/project/src/claude_executable.rs` |
+| Serious | Completions look in `.local/bin/claude` without `.exe` when Claude Code is not in PATH. If npm's `claude.cmd` is found, check that the long arguments get through | `claude_program` in `crates/claude_completion/src/session.rs` |
+| Medium | The search panel, chat window, Jira, pull requests, attaching files and staging single lines have no shortcuts | `assets/keymaps/default-windows.json` |
+| Medium | "Find in Folder" gives a path with `\`, and `literal_folder` only splits at `/`, so an ignored folder is not recognized | `crates/search/src/search_panel.rs` |
+| Medium | Some of our tests use paths like `/project` without `path!` | Mostly `sidebar`, `jira` and `pull_requests` |
+| Missing | Videos, PDFs and HEIC photos use macOS decoders. Elsewhere `can_open` and `can_play_video` return false | `crates/media_viewer`, `crates/project/src/image_store.rs` |
+| Missing | Spotify is controlled with AppleScript, so its button stays hidden | `crates/spotify` |
+
+GitHub accounts, pull requests and Jira look prepared for Windows, but were never tried there. The chat
+window has its own title bar and window buttons, which need a try too.
+
+### Steps
+
+1. **Compile.** `cargo check -p zed`, then fix the errors. Run the tests of the crates that changed.
+2. **Make it Kade.** Its own folders, instance name, app ID, icon and installer, so that it can be
+   installed next to Zed. Don't change the folders on the Mac: people have their chats there.
+3. **Claude.** Find Claude Code, then try signing in, chats and completions.
+4. **The rest of the list:** shortcuts, search paths and tests.
+5. **Try everything by hand:** the chat window, the installer, updating over an older version, and
+   Kade next to Zed.
+6. **Later, only if the user wants it:** PDFs, videos and HEIC photos. Spotify is a project of its own.
+
+Not decided yet: which shortcuts to use (Ctrl-Alt is AltGr on many keyboards, and several of the Mac
+ones are taken), and builds with GitHub Actions. Actions is turned off for the repository, and Zed's
+own workflows are still in `.github/workflows`, so nobody turns it on without asking the user.
+
+### Setting up
+
+- What to install: `docs/src/development/windows.md`. Skip PostgreSQL.
+- Clone to a short path such as `C:\kade`, with `git config --global core.longpaths true`.
+- Until step 2 is done, start Kade with a folder of its own:
+  `cargo run -- --user-data-dir C:\kade-data`.
+- Cargo never cleans up `target`. Watch its size: it passed 50 GB on the Mac.
+- If the download of `webrtc-sys` times out, build again.
+
+### Working with the user
+
+- Discuss first. For anything visible, show a mockup and wait for a yes. Then build once.
+- Don't start long builds until the user says so. Commit and push only when asked, with one commit per
+  feature.
+- Short answers in plain language. Say clearly what was not tested.
+- The repository is public: no names, email addresses, tokens or other private details in it.
+- Changes must not break the Mac version, which is checked on the Mac before a merge into `dev`.
 
 ## Decisions
 
