@@ -126,7 +126,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Tests
         shell: bash
-        run: cargo test $PACKAGES
+        run: cargo test --no-fail-fast $PACKAGES
       - name: Clippy
         if: success() || failure()
         shell: bash

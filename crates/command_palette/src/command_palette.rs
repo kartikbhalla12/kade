@@ -868,7 +868,7 @@ impl PickerDelegate for CommandPaletteDelegate {
 pub fn humanize_action_name(name: &str) -> String {
     // Only the shown name changes, so that keymaps from Zed still work.
     if let Some(name) = name.strip_prefix("zed::") {
-        return format!("kade: {}", humanize_action_name(name));
+        return humanize_action_name(&format!("kade::{name}"));
     }
     let chars = name.chars().collect::<Vec<_>>();
     let capacity = name.len() + chars.iter().filter(|c| c.is_uppercase()).count();
@@ -978,6 +978,10 @@ mod tests {
         assert_eq!(
             humanize_action_name("agent::OpenProjectAGENTS.mdRules"),
             "agent: open project AGENTS.md rules"
+        );
+        assert_eq!(
+            humanize_action_name("zed::OpenSettings"),
+            "kade: open settings"
         );
         assert_eq!(humanize_action_name("editor::OpenURL"), "editor: open URL");
         assert_eq!(
