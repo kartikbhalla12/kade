@@ -11401,6 +11401,54 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_long_attachment_stays_inside_its_message(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Done".into()),
+        )]);
+        let name = format!("Screenshot{}.png", "-long".repeat(100));
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let thread =
+            active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
+        let message = vec![
+            acp_v2::ContentBlock::ResourceLink(acp_v2::ResourceLink::new(
+                name.clone(),
+                format!("file:///project/{name}"),
+            )),
+            " \nCheck this".into(),
+        ];
+        thread
+            .update(cx, |thread, cx| thread.send(message, cx))
+            .await
+            .expect("prompt should succeed");
+        cx.run_until_parked();
+
+        let bubble = cx.debug_bounds("user-message-bubble-0").expect("bubble");
+        let chip = cx.debug_bounds("mention-chip").expect("chip");
+        assert!(chip.size.width > bubble.size.width / 2.);
+        assert!(chip.left() > bubble.left());
+        assert!(chip.right() < bubble.right());
+
+        let message_editor = active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            view.entry_view_state
+                .read(cx)
+                .entry(0)
+                .and_then(|entry| entry.message_editor())
+                .cloned()
+                .expect("message editor")
+        });
+        let rows = message_editor.update_in(cx, |message_editor, window, cx| {
+            message_editor.editor().update(cx, |editor, cx| {
+                editor.snapshot(window, cx).max_point().row().0 + 1
+            })
+        });
+        assert_eq!(rows, 2, "the space after the chip must not wrap");
+    }
+
+    #[gpui::test]
     async fn test_selection_query_after_streaming_hides_clicked_syntax(cx: &mut TestAppContext) {
         use gpui::Focusable as _;
 

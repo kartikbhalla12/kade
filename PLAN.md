@@ -24,6 +24,7 @@ Update this file when a step finishes or a decision changes.
 | Spotify in the status bar | Built, waiting for the user to try it |
 | Kade for Windows | Works in a debug build. The installer is next, see "Windows" |
 | Things to take up on the Mac | Open, see "To take up on the Mac" |
+| Fixes to the look | Done, waiting for the user to try them, see "Fixes to the look" |
 | Claude Duet | Parked: no way to integrate it was found |
 
 Branches build on each other: `personal/baseline` → `strip` → `claude-completion` →
@@ -402,6 +403,21 @@ Decide:
 - Whether a second account also runs on the Node.js that Kade downloads, as on Windows.
 - Whether to build Kade's shortcuts into the Mac version too, instead of copying them from
   `docs/kade/keymap.json`.
+
+## Fixes to the look
+
+For both systems. Fixed on the Mac and checked in off-screen pictures in Kade Mocha Dark and One Light,
+waiting for the user to try them. Not tried on Windows.
+
+- **A box inside the box in inputs.** Some inputs painted a background of their own. They are see-through
+  now: search panel, find bar, chat search, extensions, agent registry, commit box and the MCP server
+  window. New inputs must not paint one either: use `cx.theme().system().transparent`. Only the search
+  box was looked at. Still to look at: the other inputs, also in Jira, pull requests and the settings.
+- **Attached files in sent messages.** The chip (`mention_crease.rs`) takes its colours from the text,
+  because theme colours can be the same as the bubble. A long name is shortened in the middle
+  (`fit_to_editor` in `FoldPlaceholder`), and the preview of an image shows the full name. The gap below
+  a long name came from the space after it, which wrapped to a line of its own.
+- In One Light the message bubble has the same colour as the panel, so it can't be seen. Not fixed.
 
 ## Decisions
 
