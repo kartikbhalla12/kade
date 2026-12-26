@@ -50,6 +50,13 @@ pub const APP_NAME_LOWERCASE: &str = {
 /// it. [`APP_NAME`] stays, because it has to match the name of the binary.
 const WINDOWS_DIRECTORY_NAME: &str = "Kade";
 
+/// On macOS, Zed keeps its log in the same folder, and Kade has always written to `Zed.log` there.
+const LOG_NAME: &str = if cfg!(target_os = "windows") {
+    WINDOWS_DIRECTORY_NAME
+} else {
+    APP_NAME
+};
+
 /// A custom data directory override, set only by `set_custom_data_dir`.
 /// This is used to override the default data directory location.
 /// The directory will be created if it doesn't exist when set.
@@ -248,16 +255,16 @@ pub fn remote_server_state_dir() -> &'static PathBuf {
     REMOTE_SERVER_STATE.get_or_init(|| data_dir().join("server_state"))
 }
 
-/// Returns the path to the `Zed.log` file.
+/// Returns the path to the log file.
 pub fn log_file() -> &'static PathBuf {
     static LOG_FILE: OnceLock<PathBuf> = OnceLock::new();
-    LOG_FILE.get_or_init(|| logs_dir().join(format!("{}.log", APP_NAME)))
+    LOG_FILE.get_or_init(|| logs_dir().join(format!("{LOG_NAME}.log")))
 }
 
-/// Returns the path to the `Zed.log.old` file.
+/// Returns the path to the previous log file.
 pub fn old_log_file() -> &'static PathBuf {
     static OLD_LOG_FILE: OnceLock<PathBuf> = OnceLock::new();
-    OLD_LOG_FILE.get_or_init(|| logs_dir().join(format!("{}.log.old", APP_NAME)))
+    OLD_LOG_FILE.get_or_init(|| logs_dir().join(format!("{LOG_NAME}.log.old")))
 }
 
 /// Returns the path to the database directory.
