@@ -356,6 +356,19 @@ Build:
   WKWebView? If it does, write the Mac part of `web_player.rs`, turn on `PLAYS_WITHOUT_APP`, and find
   out whether the app is installed (`is_app_installed`, always true there now). Everybody logs in once
   more, because playing needs another permission.
+- **Side chat,** for both systems: questions about a chat without interrupting it. The user saw a mockup
+  and wants to build it on the Mac.
+  - A "Side chat" button at the top of the chat, a shortcut, and "Ask in side chat" on selected text.
+    Not in the message box, where the send button also queues and stops.
+  - It opens beside the chat like a sub-agent (`subagent_side_view.rs`). In a narrow panel it is a card
+    above the message box, so that the main chat stays visible.
+  - It knows the chat so far, takes follow-up questions, and can read files but not change them. Nothing
+    is added to the main chat. "Use in main chat" puts an answer into the message box, unsent.
+  - Closing it hides it until the main chat is closed. It is not in the list of chats.
+  - Tested on a small chat: `claude -p "<question>" --resume <chat> --fork-session
+    --no-session-persistence --tools ""` knew the chat and left its file unchanged. Still to test: asking
+    while Claude is answering, and follow-up questions, since that command saves nothing to go on from.
+  - Claude Code doesn't offer its own `/btw` to other apps.
 
 Decide:
 
