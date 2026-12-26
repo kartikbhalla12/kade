@@ -382,19 +382,15 @@ Build:
   WKWebView? If it does, write the Mac part of `web_player.rs`, turn on `PLAYS_WITHOUT_APP`, and find
   out whether the app is installed (`is_app_installed`, always true there now). Everybody logs in once
   more, because playing needs another permission.
-- **Side chat,** for both systems: questions about a chat without interrupting it. The user saw a mockup
-  and wants to build it on the Mac.
-  - A "Side chat" button at the top of the chat, a shortcut, and "Ask in side chat" on selected text.
-    Not in the message box, where the send button also queues and stops.
-  - It opens beside the chat like a sub-agent (`subagent_side_view.rs`). In a narrow panel it is a card
-    above the message box, so that the main chat stays visible.
-  - It knows the chat so far, takes follow-up questions, and can read files but not change them. Nothing
-    is added to the main chat. "Use in main chat" puts an answer into the message box, unsent.
-  - Closing it hides it until the main chat is closed. It is not in the list of chats.
-  - Tested on a small chat: `claude -p "<question>" --resume <chat> --fork-session
-    --no-session-persistence --tools ""` knew the chat and left its file unchanged. Still to test: asking
-    while Claude is answering, and follow-up questions, since that command saves nothing to go on from.
-  - Claude Code doesn't offer its own `/btw` to other apps.
+- **Side chat,** for both systems: built, waiting for the user to try it. Not tried on Windows. The view is
+  `conversation_view/side_chat.rs`, the connection `claude_completion/src/side_chat.rs`.
+  - It runs the user's `claude` on a copy of the chat that is never saved (`--resume --fork-session
+    --no-session-persistence`), with only the tools Read, Grep and Glob, and without hooks. One process
+    answers all questions, so follow-ups work. The settings still apply, because they can forbid files.
+  - It knows the chat as it was at the first question. Clearing it takes a new copy.
+  - Only one question at a time. Stop waits until Claude confirms, or the next question could get the old
+    answer.
+  - It moves along when the chats go to a window of their own.
 
 Decide:
 

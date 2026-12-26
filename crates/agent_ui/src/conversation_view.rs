@@ -99,8 +99,8 @@ use crate::{
     ResetThreadToDefaults, SaveThreadAsDefaults, ScrollOutputLineDown, ScrollOutputLineUp,
     ScrollOutputPageDown, ScrollOutputPageUp, ScrollOutputToBottom, ScrollOutputToNextMessage,
     ScrollOutputToPreviousMessage, ScrollOutputToTop, SendImmediately, SendNextQueuedMessage,
-    ToggleFastMode, ToggleProfileSelector, ToggleSteerFirstQueuedMessage, ToggleThinkingEffortMenu,
-    ToggleThinkingMode, UndoLastReject,
+    ToggleFastMode, ToggleProfileSelector, ToggleSideChat, ToggleSteerFirstQueuedMessage,
+    ToggleThinkingEffortMenu, ToggleThinkingMode, UndoLastReject,
 };
 
 const STOPWATCH_THRESHOLD: Duration = Duration::from_secs(30);
@@ -113,6 +113,7 @@ mod attach_files;
 mod context_chips;
 pub(crate) mod elicitation;
 mod message_queue;
+mod side_chat;
 mod stop_confirmation;
 mod subagent_card;
 mod subagent_side_view;
@@ -888,6 +889,8 @@ pub struct ConversationView {
     pub(crate) code_span_resolver: AgentCodeSpanResolver,
     request_elicitation_form_states: HashMap<ElicitationEntryId, ElicitationFormState>,
     subagent_layout: subagent_side_view::SubagentLayout,
+    side_chat: Option<Entity<side_chat::SideChat>>,
+    is_side_chat_open: bool,
     /// Another view took over the chat, so its session must stay open when this one goes.
     was_moved: bool,
     /// Set when this view took over a chat, whose history is then as complete as it was.
@@ -908,6 +911,8 @@ pub(crate) struct MovedConversation {
     saved_submissions: Vec<SavedSubmission>,
     pending_selections: Vec<AgentContextSelection>,
     context_chips: Entity<context_chips::ContextChips>,
+    side_chat: Option<Entity<side_chat::SideChat>>,
+    is_side_chat_open: bool,
     history_unavailable: bool,
 }
 
@@ -999,12 +1004,14 @@ impl ConversationView {
             saved_submissions: std::mem::take(&mut self.saved_submissions),
             pending_selections: std::mem::take(&mut self.pending_selections),
             context_chips: self.context_chips.clone(),
+            side_chat: self.side_chat.take(),
+            is_side_chat_open: std::mem::take(&mut self.is_side_chat_open),
             history_unavailable,
         }
     }
 
     /// Has to be called right after the view was made, before it attaches to the thread.
-    pub(crate) fn move_in(&mut self, moved: MovedConversation) {
+    pub(crate) fn move_in(&mut self, moved: MovedConversation, cx: &mut Context<Self>) {
         if moved.thread.is_some() {
             self.moved_history_unavailable = Some(moved.history_unavailable);
         }
@@ -1012,6 +1019,9 @@ impl ConversationView {
         self.saved_submissions = moved.saved_submissions;
         self.pending_selections = moved.pending_selections;
         self.context_chips = moved.context_chips;
+        self.side_chat = moved.side_chat;
+        self.is_side_chat_open = moved.is_side_chat_open;
+        self.adopt_side_chat(cx);
     }
 
     pub(crate) fn has_saved_input(&self) -> bool {
@@ -1334,6 +1344,8 @@ impl ConversationView {
             code_span_resolver,
             request_elicitation_form_states: HashMap::default(),
             subagent_layout: Default::default(),
+            side_chat: None,
+            is_side_chat_open: false,
             was_moved: false,
             moved_history_unavailable: None,
             _subscriptions: subscriptions,
@@ -4293,6 +4305,9 @@ impl Render for ConversationView {
 
         v_flex()
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &ToggleSideChat, window, cx| {
+                this.toggle_side_chat(window, cx);
+            }))
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .child(self.measure_panel_width(cx))
@@ -4606,6 +4621,7 @@ pub(crate) mod tests {
     use crate::thread_metadata_store::ThreadMetadataStore;
 
     use super::*;
+    use claude_completion::SideChatEvent;
 
     #[test]
     fn test_thread_error_protocol_codes_preserve_context_and_data() {
@@ -11398,6 +11414,83 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(rows, 1);
+    }
+
+    #[gpui::test]
+    async fn test_side_chat_stays_out_of_the_main_chat(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Done".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_full_size_conversation_and_send(connection, "Fix it", cx).await;
+
+        // The stub isn't Claude, so there is nobody to answer.
+        conversation_view.update_in(cx, |view, window, cx| {
+            assert!(!view.can_open_side_chat(cx));
+            view.toggle_side_chat(window, cx);
+            assert!(!view.is_side_chat_open());
+        });
+
+        let agent_id = conversation_view.read_with(cx, |view, _| view.agent.agent_id());
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let servers = json!({ agent_id.0.to_string(): {
+                        "type": "custom", "command": "node", "env": { "CLAUDE_CONFIG_DIR": "/work" }
+                    }});
+                    settings.agent_servers = serde_json::from_value(servers).ok();
+                });
+            });
+        });
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.show_side_chat(Some("a quote".into()), window, cx);
+            assert!(view.is_side_chat_open());
+        });
+        // The bar for selected text asks this while the thread view is drawn.
+        active_thread(&conversation_view, cx)
+            .update(cx, |view, cx| assert!(view.can_ask_in_side_chat(cx)));
+        cx.run_until_parked();
+        let is_beside = conversation_view.read_with(cx, |view, _| view.is_side_chat_beside());
+        assert_eq!(cx.debug_bounds("side-chat-beside").is_some(), is_beside);
+        assert_eq!(cx.debug_bounds("side-chat-card").is_some(), !is_beside);
+
+        let side_chat = conversation_view
+            .read_with(cx, |view, _| view.open_side_chat().cloned())
+            .expect("side chat");
+        side_chat.update(cx, |side_chat, cx| {
+            side_chat.ask_for_test("Why?", cx);
+            for event in [
+                SideChatEvent::MessageStarted,
+                SideChatEvent::Text("Let me look.".into()),
+                SideChatEvent::ToolUsed("Read".into()),
+                SideChatEvent::MessageStarted,
+                SideChatEvent::Text("Because".into()),
+                SideChatEvent::Text(" of this.".into()),
+                SideChatEvent::Answered { error: None },
+            ] {
+                side_chat.receive_for_test(event, cx);
+            }
+            assert_eq!(
+                side_chat.last_answer_for_test(cx),
+                Some(("Let me look.\n\nBecause of this.".to_string(), true))
+            );
+        });
+        cx.run_until_parked();
+
+        let entries = active_thread(&conversation_view, cx)
+            .read_with(cx, |view, cx| view.thread.read(cx).entries().len());
+        assert_eq!(entries, 2, "only the message and its reply");
+
+        // Closing hides it, and opening it again shows the same questions.
+        conversation_view.update_in(cx, |view, window, cx| view.toggle_side_chat(window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("side-chat-input").is_none());
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.toggle_side_chat(window, cx);
+            assert_eq!(view.open_side_chat(), Some(&side_chat));
+        });
     }
 
     #[gpui::test]

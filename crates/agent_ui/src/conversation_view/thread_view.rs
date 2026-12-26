@@ -14346,6 +14346,7 @@ impl Render for ThreadView {
             .when(!self.is_beside_chat(cx), |this| {
                 this.children(self.render_request_elicitations(cx))
             })
+            .children(self.render_side_chat_card(cx))
             .child(self.render_message_editor(window, cx))
     }
 }

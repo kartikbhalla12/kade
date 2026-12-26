@@ -11,6 +11,7 @@ use ui::IconButtonShape;
 pub(super) const REFRESH_INTERVAL: Duration = Duration::from_millis(100);
 const CHIP_MAX_WIDTH: Pixels = px(260.);
 const SELECTION_BAR_WIDTH: Pixels = px(220.);
+const SELECTION_BAR_WIDTH_WITH_SIDE_CHAT: Pixels = px(350.);
 
 type MessageContents = (Vec<acp_v2::ContentBlock>, Vec<Entity<Buffer>>);
 
@@ -711,23 +712,27 @@ impl ThreadView {
                     .as_ref()
                     .filter(|selection_bar| selection_bar.markdown_id == markdown_id)
                     .map(|selection_bar| {
-                        Self::render_selection_bar(selection_bar.selection.clone(), cx)
+                        self.render_selection_bar(selection_bar.selection.clone(), cx)
                     }),
             )
             .into_any_element()
     }
 
-    fn render_selection_bar(selection: FinishedSelection, cx: &Context<Self>) -> AnyElement {
+    fn render_selection_bar(&self, selection: FinishedSelection, cx: &Context<Self>) -> AnyElement {
         let FinishedSelection {
             text,
             markdown,
             position,
             element_width,
         } = selection;
-        let left = position
-            .x
-            .min(element_width - SELECTION_BAR_WIDTH)
-            .max(px(0.));
+        let can_ask_in_side_chat = self.can_ask_in_side_chat(cx);
+        let bar_width = if can_ask_in_side_chat {
+            SELECTION_BAR_WIDTH_WITH_SIDE_CHAT
+        } else {
+            SELECTION_BAR_WIDTH
+        };
+        let quote = text.to_string();
+        let left = position.x.min(element_width - bar_width).max(px(0.));
 
         div()
             .absolute()
@@ -758,6 +763,20 @@ impl ThreadView {
                                 this.ask_about(&markdown, window, cx);
                             })),
                     )
+                    .when(can_ask_in_side_chat, |this| {
+                        this.child(
+                            Button::new("ask-in-side-chat", "Ask in side chat")
+                                .label_size(LabelSize::Small)
+                                .start_icon(
+                                    Icon::new(IconName::Chat)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Muted),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ask_in_side_chat(quote.clone().into(), window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("copy-message-selection", "Copy")
                             .label_size(LabelSize::Small)

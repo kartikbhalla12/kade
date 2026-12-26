@@ -314,7 +314,7 @@ fn spawn(config_dir: Option<&str>, model: &str, purpose: Purpose) -> Result<util
 }
 
 /// Runs `claude` with the account's own login.
-fn claude_command(program: &Path, config_dir: Option<&str>) -> Command {
+pub(crate) fn claude_command(program: &Path, config_dir: Option<&str>) -> Command {
     let mut command = new_command(program);
     // An inherited `ANTHROPIC_API_KEY` would bill the API instead of using the chosen login.
     for (name, _) in std::env::vars_os() {

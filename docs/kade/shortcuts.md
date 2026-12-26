@@ -79,6 +79,7 @@ These assume the VS Code keymap plus the extras in [keymap.json](./keymap.json).
 | **Next / previous project** | `⌃⌘⇧]` / `⌃⌘⇧[` |
 | Show or hide chat list | `⌥⌘J` |
 | Send selected code to chat | `⌘⇧.` |
+| Side chat: open or close (in the chat) | `⌃⌥A` |
 | Allow once | `⌘Y` |
 | Allow always | `⌥⌘Y` |
 | Reject | `⌥⌘Z` |
@@ -109,6 +110,7 @@ These are built in, so there is nothing to set up. Everything else follows Zed's
 |---|---|
 | Open the chat window, or move it back | `Alt+Shift+M` |
 | New chat | `Alt+Shift+N` |
+| Side chat: open or close (in the chat) | `Alt+Shift+S` |
 | Next / previous chat | `Alt+Shift+]` / `Alt+Shift+[` |
 | Next / previous project | `Alt+Shift+.` / `Alt+Shift+,` |
 | Attach files (in the message box) | `Ctrl+U` |

@@ -44,7 +44,7 @@ use crate::{
     AgentDiffPane, ConversationView, CopyThreadToClipboard, Follow, LoadThreadFromClipboard,
     NewTerminalThread, NewThread, OpenActiveThreadAsMarkdown, OpenAgentDiff, RenameSelectedThread,
     ResetFastModeWarnings, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleChatWindow,
-    ToggleNewThreadMenu, ToggleOptionsMenu,
+    ToggleNewThreadMenu, ToggleOptionsMenu, ToggleSideChat,
     conversation_view::{
         AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
     },
@@ -1988,7 +1988,7 @@ impl AgentPanel {
                 )
             }
         };
-        conversation_view.update(cx, |view, _| view.move_in(moved));
+        conversation_view.update(cx, |view, cx| view.move_in(moved, cx));
         conversation_view
     }
 
@@ -6621,6 +6621,32 @@ impl AgentPanel {
                 .active_thread_view(cx)
                 .and_then(|thread_view| ThreadView::render_prompts_menu(&thread_view, cx));
 
+            let side_chat_button = self
+                .active_conversation_view()
+                .filter(|conversation| conversation.read(cx).can_open_side_chat(cx))
+                .map(|conversation| {
+                    let is_open = conversation.read(cx).is_side_chat_open();
+                    let conversation = conversation.clone();
+                    let color = if is_open { Color::Accent } else { Color::Muted };
+                    Button::new("side-chat-button", "Side chat")
+                        .label_size(LabelSize::Small)
+                        .color(color)
+                        .toggle_state(is_open)
+                        .start_icon(Icon::new(IconName::Chat).size(IconSize::Small).color(color))
+                        .tooltip(|_, cx| {
+                            Tooltip::for_action(
+                                "Ask Without Interrupting Claude",
+                                &ToggleSideChat,
+                                cx,
+                            )
+                        })
+                        .on_click(move |_, window, cx| {
+                            conversation.update(cx, |conversation, cx| {
+                                conversation.toggle_side_chat(window, cx);
+                            });
+                        })
+                });
+
             base_container
                 .child(
                     h_flex()
@@ -6643,6 +6669,7 @@ impl AgentPanel {
                         .h_full()
                         .flex_none()
                         .gap_1()
+                        .children(side_chat_button)
                         .children(prompts_menu)
                         .children(sandbox_status)
                         .when(can_create_entries, |this| this.child(new_thread_menu))
