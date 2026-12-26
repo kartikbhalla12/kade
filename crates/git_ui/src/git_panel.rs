@@ -10930,7 +10930,7 @@ pub(crate) fn git_commit_editor_style(font_size: gpui::Pixels, cx: &App) -> Edit
     let settings = ThemeSettings::get_global(cx);
 
     EditorStyle {
-        background: cx.theme().colors().editor_background,
+        background: cx.theme().system().transparent,
         local_player: cx.theme().players().local(),
         text: TextStyle {
             color: cx.theme().colors().text,
