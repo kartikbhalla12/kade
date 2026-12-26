@@ -1635,7 +1635,7 @@ impl ThreadView {
     /// Resolves the message editor's contents into content blocks. For profiles
     /// that do not enable any tools, directory mentions are expanded to inline
     /// file contents since the agent can't read files on its own.
-    fn resolve_message_contents(
+    pub(crate) fn resolve_message_contents(
         &self,
         message_editor: &Entity<MessageEditor>,
         cx: &mut App,
@@ -1654,7 +1654,7 @@ impl ThreadView {
         });
         let contents =
             message_editor.update(cx, |message_editor, cx| message_editor.contents(expand, cx));
-        self.with_selection_context(message_editor, contents, cx)
+        self.with_added_context(message_editor, contents, cx)
     }
 
     pub fn current_model_id(&self, cx: &App) -> Option<String> {
@@ -2394,7 +2394,7 @@ impl ThreadView {
         let thread = &self.thread;
         let message_editor = self.message_editor.clone();
 
-        let is_editor_empty = message_editor.read(cx).is_empty(cx);
+        let is_editor_empty = self.is_message_empty(cx);
         let is_generating = thread.read(cx).status() == ThreadStatus::Generating;
 
         if is_editor_empty {
@@ -6901,7 +6901,7 @@ impl ThreadView {
 
     fn render_send_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let message_editor = self.message_editor.read(cx);
-        let is_editor_empty = message_editor.is_empty(cx);
+        let is_editor_empty = self.is_message_empty(cx);
         let focus_handle = message_editor.focus_handle(cx);
 
         let is_generating = self.thread.read(cx).status() == ThreadStatus::Generating;

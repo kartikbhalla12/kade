@@ -133,8 +133,10 @@ The model is the Claude desktop app. Kade is only a wrapper around Claude Code, 
 - **Transcript** (`thread_view/`): runs of work fold into one line and show live while they run, edits
   are cards that open by themselves up to 12 lines, and messages are bubbles with Edit, Copy and Fork.
   Claude cannot replace the first message of a chat, so Edit opens that one in a new chat.
-- **Context** (`context_chips.rs`): a code selection is sent once with the next message. The open file
-  and terminal text are only suggestions, because terminals often show secrets.
+- **Context** (`context_chips.rs`): nothing is sent unless the user adds it. The selection, terminal text
+  and the open file are only offered, except for stray characters and matches of the find bar. Added lines,
+  files and folders are in a row above the message box and go with the next message. Files are read when it
+  is sent. `@` mentions and pasted images stay in the text. Added items are lost when Kade restarts.
 - **Escape** (`stop_confirmation.rs`): only a second press within 3 seconds stops the agent.
 - **Sub-agents** (`subagent_strip.rs`, `subagent_side_view.rs`): a row each above the message box, and
   their work opens beside the chat from 900 pixels wide, otherwise in its place.

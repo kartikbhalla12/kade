@@ -1719,11 +1719,9 @@ impl ConversationView {
 
                         if this.has_pending_selections() {
                             current.update(cx, |thread, cx| {
-                                thread.message_editor.update(cx, |editor, cx| {
-                                    for selection in std::mem::take(&mut this.pending_selections) {
-                                        editor.insert_selections(selection, window, cx);
-                                    }
-                                });
+                                for selection in std::mem::take(&mut this.pending_selections) {
+                                    thread.add_selection(selection, window, cx);
+                                }
                             });
                         }
 
@@ -4037,20 +4035,25 @@ impl ConversationView {
     ) {
         if let Some(active_thread) = self.active_thread() {
             active_thread.update(cx, |thread, cx| {
-                thread.message_editor.update(cx, |editor, cx| {
-                    editor.insert_dragged_files(paths, added_worktrees, window, cx);
-                    editor.focus_handle(cx).focus(window, cx);
-                })
+                thread.add_paths(paths, added_worktrees, window, cx);
+            });
+        } else {
+            self.context_chips.update(cx, |context_chips, cx| {
+                context_chips.add_paths(paths, added_worktrees, cx);
             });
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn added_context_count(&self, cx: &App) -> usize {
+        self.context_chips.read(cx).added_count()
     }
 
     pub(crate) fn has_pending_selections(&self) -> bool {
         !self.pending_selections.is_empty()
     }
 
-    /// Inserts the selected text into the message editor or the message being
-    /// edited, if any. Queues the selection until an editor is available.
+    /// Adds the selected text to the next message, or to the message being edited, if any. Queues the selection until an editor is available.
     pub(crate) fn insert_selection(
         &mut self,
         selection: AgentContextSelection,
@@ -4059,9 +4062,7 @@ impl ConversationView {
     ) {
         if let Some(active_thread) = self.active_thread() {
             active_thread.update(cx, |thread, cx| {
-                thread.active_editor(cx).update(cx, |editor, cx| {
-                    editor.insert_selections(selection, window, cx);
-                })
+                thread.add_selection(selection, window, cx);
             });
         } else {
             self.pending_selections.push(selection);
@@ -9776,8 +9777,9 @@ pub(crate) mod tests {
             assert!(active.read(cx).thread.read(cx).entries().is_empty());
         });
         let editor = message_editor(&conversation_view, cx);
-        let (contents, _) = editor
-            .update(cx, |editor, cx| editor.contents(true, cx))
+        let thread_view = active_thread(&conversation_view, cx);
+        let (contents, _) = thread_view
+            .update(cx, |view, cx| view.resolve_message_contents(&editor, cx))
             .await
             .expect("pending selections must resolve after retry");
         let [
@@ -10200,8 +10202,10 @@ pub(crate) mod tests {
             assert!(active.read(cx).thread.read(cx).entries().is_empty());
         });
 
-        let (contents, _) = message_editor(&conversation_view, cx)
-            .update(cx, |editor, cx| editor.contents(true, cx))
+        let editor = message_editor(&conversation_view, cx);
+        let thread_view = active_thread(&conversation_view, cx);
+        let (contents, _) = thread_view
+            .update(cx, |view, cx| view.resolve_message_contents(&editor, cx))
             .await
             .expect("pending selection must resolve after authentication");
         let [acp_v2::ContentBlock::Resource(selection)] = contents.as_slice() else {
@@ -17925,10 +17929,9 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
 
-        let text =
-            message_editor(&conversation_view, cx).read_with(cx, |editor, cx| editor.text(cx));
-        assert!(text.contains("notes.txt"), "missing the file: {text}");
-        assert!(text.contains("folder"), "missing the folder: {text}");
+        let added =
+            conversation_view.read_with(cx, |view, cx| view.context_chips.read(cx).added_count());
+        assert_eq!(added, 2, "the file and the folder");
         project.read_with(cx, |project, cx| {
             assert_eq!(project.visible_worktrees(cx).count(), 0);
         });
@@ -18261,14 +18264,86 @@ pub(crate) mod tests {
 
         message_editor.read_with(cx, |editor, cx| {
             let text = editor.text(cx);
-            let expected_txt = String::from("Can you review this snippet selection ");
-
-            assert_eq!(text, expected_txt);
-        })
+            assert_eq!(text, "Can you review this snippet ");
+        });
+        conversation_view.read_with(cx, |view, cx| {
+            assert_eq!(view.context_chips.read(cx).added_count(), 1);
+        });
     }
 
     #[gpui::test]
-    async fn test_editor_selection_is_sent_once(cx: &mut TestAppContext) {
+    async fn test_files_are_added_above_the_message_and_read_when_sent(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Response".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let (project, fs) = conversation_view.read_with(cx, |view, cx| {
+            (view.project.clone(), view.project.read(cx).fs().clone())
+        });
+        let fs = fs.as_fake();
+        fs.insert_tree(
+            util::path!("/added"),
+            json!({ "one.txt": "old", "folder": { "two.txt": "two" } }),
+        )
+        .await;
+        let (worktree, _) = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(util::path!("/added"), true, cx)
+            })
+            .await
+            .expect("worktree");
+        cx.run_until_parked();
+        let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
+        let paths = ["one.txt", "folder"]
+            .map(|path| ProjectPath {
+                worktree_id,
+                path: util::rel_path::rel_path(path).into(),
+            })
+            .to_vec();
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.insert_dragged_files(paths.clone(), Vec::new(), window, cx);
+            view.insert_dragged_files(paths, Vec::new(), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("added-context-chip").is_some());
+        let thread_view = active_thread(&conversation_view, cx);
+        thread_view.read_with(cx, |view, cx| {
+            assert_eq!(view.message_editor.read(cx).text(cx), "");
+            assert!(!view.is_message_empty(cx), "files can be sent without text");
+        });
+
+        fs.insert_file(util::path!("/added/one.txt"), b"new".to_vec())
+            .await;
+        cx.run_until_parked();
+        thread_view.update_in(cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+
+        thread_view.read_with(cx, |view, cx| {
+            let thread = view.thread.read(cx);
+            let message = thread
+                .entries()
+                .iter()
+                .find_map(|entry| entry.user_message())
+                .expect("the message should have been sent");
+            let blocks = message.content.source_blocks();
+            assert!(format!("{blocks:?}").contains("new"), "{blocks:?}");
+            assert_eq!(
+                blocks
+                    .iter()
+                    .filter(|block| !matches!(block, acp_v2::ContentBlock::Text(_)))
+                    .count(),
+                2
+            );
+        });
+        assert!(cx.debug_bounds("added-context-chip").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_only_added_context_is_sent(cx: &mut TestAppContext) {
         init_test(cx);
 
         fn send_and_count_selections(
@@ -18349,21 +18424,75 @@ pub(crate) mod tests {
             .expect("the workspace should be open");
         cx.run_until_parked();
 
+        let suggests = |cx: &mut VisualTestContext| {
+            conversation_view.read_with(cx, |view, cx| {
+                view.context_chips.read(cx).suggests_selection(cx)
+            })
+        };
+        let add_selection = |cx: &mut VisualTestContext| {
+            let workspace = workspace.upgrade().expect("the workspace should be open");
+            conversation_view.update_in(cx, |view, window, cx| {
+                let selection = workspace
+                    .update(cx, |workspace, cx| {
+                        AgentContextSource::from_active(workspace, cx)?
+                            .read_selection(workspace, false, cx)
+                    })
+                    .expect("something is selected");
+                view.insert_selection(selection, window, cx);
+            });
+            cx.run_until_parked();
+        };
+
+        // A selection is only offered.
         select(&editor, 8..15, cx);
+        assert!(suggests(cx));
         assert_eq!(
             send_and_count_selections("first", &connection, &thread_view, cx),
-            1
-        );
-        assert_eq!(
-            send_and_count_selections("second", &connection, &thread_view, cx),
             0
         );
 
-        select(&editor, 4..5, cx);
+        // Several can be added, but not the same one twice. Each is sent once.
+        add_selection(cx);
+        add_selection(cx);
+        assert!(!suggests(cx));
+        select(&editor, 0..5, cx);
+        assert!(suggests(cx));
+        add_selection(cx);
+        assert_eq!(
+            send_and_count_selections("second", &connection, &thread_view, cx),
+            2
+        );
         assert_eq!(
             send_and_count_selections("third", &connection, &thread_view, cx),
+            0
+        );
+        assert!(!suggests(cx), "it was just sent");
+
+        // A stray character isn't offered, but can still be added.
+        select(&editor, 4..5, cx);
+        assert!(!suggests(cx));
+        add_selection(cx);
+        assert_eq!(
+            send_and_count_selections("fourth", &connection, &thread_view, cx),
             1
         );
+
+        // Neither is a match of the find bar.
+        select(&editor, 8..10, cx);
+        assert!(suggests(cx));
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let found = snapshot.anchor_before(MultiBufferOffset(4))
+                ..snapshot.anchor_after(MultiBufferOffset(9));
+            editor.highlight_background(
+                editor::HighlightKey::BufferSearchHighlights,
+                &[found],
+                |_, theme| theme.colors().search_match_background,
+                cx,
+            );
+        });
+        select(&editor, 4..9, cx);
+        assert!(!suggests(cx));
     }
 
     #[gpui::test]

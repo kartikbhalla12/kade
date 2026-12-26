@@ -78,7 +78,7 @@ These assume the VS Code keymap plus the extras in [keymap.json](./keymap.json).
 | **Next / previous chat** | `⌃⌘]` / `⌃⌘[` |
 | **Next / previous project** | `⌃⌘⇧]` / `⌃⌘⇧[` |
 | Show or hide chat list | `⌥⌘J` |
-| Send selected code to chat | `⌘⇧.` |
+| Add selected code to the next message | `⌘⇧.` |
 | Side chat: open or close (in the chat) | `⌃⌥A` |
 | Allow once | `⌘Y` |
 | Allow always | `⌥⌘Y` |

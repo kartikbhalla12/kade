@@ -193,29 +193,6 @@ impl MentionSet {
         self.mentions.values().map(|(uri, _)| uri.clone()).collect()
     }
 
-    /// Whether the message already has this selection, with the same content.
-    pub(crate) fn contains_selection(
-        &self,
-        selection_uri: &MentionUri,
-        selected_text: impl FnOnce() -> String,
-    ) -> bool {
-        let mut matching_tasks = self
-            .mentions
-            .values()
-            .filter(|(uri, _)| uri == selection_uri)
-            .map(|(_, task)| task)
-            .peekable();
-        if matching_tasks.peek().is_none() {
-            return false;
-        }
-        let selected_text = selected_text();
-        matching_tasks.any(|task| match task.clone().now_or_never() {
-            Some(Ok(Mention::Text { content, .. })) => content == selected_text,
-            Some(Ok(Mention::Link)) => true,
-            _ => false,
-        })
-    }
-
     pub fn mention_uri_for_crease(&self, crease_id: &CreaseId) -> Option<MentionUri> {
         self.mentions.get(crease_id).map(|(uri, _)| uri.clone())
     }
