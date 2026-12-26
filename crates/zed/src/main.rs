@@ -385,7 +385,7 @@ fn main() {
         }
     };
     if failed_single_instance_check {
-        println!("zed is already running");
+        println!("Kade is already running");
         return;
     }
 

@@ -207,7 +207,7 @@ Only the Dev channel changes, and nothing changes on the Mac.
   match the name of the binary.
 - The instance name is `Kade-Editor-Dev` and the app ID is `Kade.Kade`.
 - The installed program is `Kade.exe` and the command is `kade`, so that neither overwrites what an
-  installed Zed registers. This is an exception to keeping the `zed` command.
+  installed Zed registers.
 - The installer has its own ID, shows no Zed terms, and leaves `zed://` links to Zed. It is not
   signed.
 
@@ -347,6 +347,8 @@ Check:
   works.
 - **The DMG.** `script/bundle-mac` now also builds, signs and copies `kade-gh`.
 - **Messages** that said Zed say Kade.
+- **The `kade` command.** "Install CLI" now creates `/usr/local/bin/kade` instead of `zed`. An older `zed`
+  link made by Kade stays until it is deleted by hand.
 
 Build:
 
@@ -374,9 +376,9 @@ Decide:
   Claude Code update may break it.
 - The editor is called **Kade**, with a K whose arms curve like git branches (source files in
   `../kade-logo`). Only the Dev channel is renamed, because the other channel names refer to the real
-  Zed apps. The data folder, bundle identifier, crate names and `zed` command keep their names, so
-  existing data still loads and upstream still merges. "Zed Agent", "Zed Pro" and the Zed keymap also
-  keep theirs.
+  Zed apps. The data folder, bundle identifier, crate names and program file keep their names, so
+  existing data still loads and upstream still merges. The command to
+  type is `kade` everywhere. "Zed Agent", "Zed Pro" and the Zed keymap also keep theirs.
 - Removed: Zed sign-in, collaboration, Vim mode, the debugger UI, notebooks, SSH/WSL/dev container
   projects, every other completion provider, and the Cursor agent.
 - `crates/media_viewer` shows PDFs and videos with the system's own decoders, so it only works on macOS
