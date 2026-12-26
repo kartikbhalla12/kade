@@ -238,6 +238,27 @@ Still to do:
 - **Installer:** `script/bundle-windows.ps1` needs PowerShell 7 and Inno Setup 6, and was never run.
   `script/smoke-windows-installer.ps1` still expects Zed's names, but only runs in GitHub Actions.
 - **Trying by hand:** PDFs, videos, Spotify and `gh` in a real build.
+- **Check the last "zed" changes.** They were committed without compiling: `kade --uninstall` is gone,
+  "Install CLI" leaves `zed://` links alone, commands show as `kade:`, the settings files say Kade, and
+  the log on Windows is `Kade.log`. Run the tests of `command_palette`, `which_key`, `paths` and `cli`,
+  and `./script/clippy`.
+- **Import from Zed,** for both systems. The user saw a mockup.
+  - A Zed button on the welcome page, next to VS Code and Cursor (`basics_page.rs` in
+    `crates/onboarding`). It opens a list to choose from: settings, shortcuts, themes and snippets, and
+    extensions.
+  - Kade's own settings are backed up first. Logins are not copied, and Zed's files are only read.
+  - Zed's folders on Windows are `%APPDATA%\Zed` and `%LOCALAPPDATA%\Zed`. On the Mac the data folder is
+    already shared, so mostly the settings and shortcuts in `~/.config/zed` are left to import.
+- **Faster Claude start,** for both systems. The user saw a mockup.
+  - Show the message box right away. A message sent before Claude is ready waits and then goes out.
+    Today the chat only shows "Loading…" (`conversation_view.rs`).
+  - Start the adapter when a project opens, not when a chat opens (`AgentConnectionStore`).
+  - Do the preparation at the same time instead of step by step (`get_command` in
+    `agent_server_store.rs`): the environment through PowerShell takes 0.5 to 0.9 s.
+  - Measured once after starting Kade: 3.4 s until the adapter started and 7.8 s more until it started
+    Claude. Later starts of the adapter took about 1 to 1.5 s. Why the first one is slow is not known.
+  - Tried and not worth it: joining the adapter's 326 files into one with `esbuild` (0.3 s at most), and
+    Node's compile cache. Measure again after the changes above.
 
 `auto_update_helper` and `explorer_command` still look for `Zed.exe`. That is fine: Kade never updates
 itself, and its installer leaves out the Explorer menu. Change them before adding either.
@@ -349,6 +370,8 @@ Check:
 - **Messages** that said Zed say Kade.
 - **The `kade` command.** "Install CLI" now creates `/usr/local/bin/kade` instead of `zed`. An older `zed`
   link made by Kade stays until it is deleted by hand.
+- **`kade --uninstall`** is refused, because its script removed Zed and its data. "Install CLI" no
+  longer makes `zed://` links open in Kade. A Mac that already ran it can keep the old link setting.
 
 Build:
 
