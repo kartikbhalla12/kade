@@ -328,8 +328,10 @@ tried yet, so test each one with a small program before building on it.
 - **Videos:** built with `Windows.Media.Playback` (`video_windows.rs`). It hands over each frame, which
   becomes an image. 1080p at 60 frames a second kept up in a test. Larger videos are made smaller.
 
-Not decided yet: builds with GitHub Actions. Actions is turned off for the repository, and Zed's own
-workflows are still in `.github/workflows`, so nobody turns it on without asking the user.
+GitHub Actions: `build_kade.yml` builds the Windows installer and the Mac DMG, and runs a few checks, for
+tags that start with `build-`. "Run workflow" appears once the file is on `dev`. The files are attached
+to the run, unsigned. Zed's own workflows stay in `.github/workflows` for easier merging, but are turned
+off in the repository's settings. After merging from Zed, turn off new ones too.
 
 ### Setting up
 
