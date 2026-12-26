@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use futures::{AsyncReadExt as _, channel::mpsc::UnboundedSender, lock::Mutex};
 use gpui::{
-    SharedString,
+    BackgroundExecutor, SharedString,
     http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Request},
 };
 use rand::Rng as _;
@@ -28,6 +28,13 @@ const SCOPES: &str = "user-read-playback-state user-modify-playback-state \
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// Replaces a token before it ends, so that it doesn't end on the way to Spotify.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
+/// The pauses before trying again to move the music to another device. Spotify often answers with
+/// a server error when the music moves several times in a row.
+const MOVE_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(700),
+    Duration::from_millis(1500),
+    Duration::from_secs(3),
+];
 
 /// Spotify no longer accepts the saved login, so the user has to log in again.
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +65,16 @@ pub(crate) struct NeedsPremium;
 pub(crate) struct TooManyRequests {
     pub retry_after: Option<Duration>,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("Spotify has a problem right now (error {status}). Try again in a moment.")]
+pub(crate) struct ServerError {
+    pub status: u16,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Spotify can't reach this device anymore. Open Spotify on it and try again.")]
+pub(crate) struct DeviceGone;
 
 pub(crate) struct Pkce {
     pub verifier: String,
@@ -374,6 +391,31 @@ impl WebApi {
         Ok(())
     }
 
+    /// Goes on with the current song on another device, even if Spotify fails at first.
+    pub async fn move_to(&self, device_id: &str, executor: &BackgroundExecutor) -> Result<()> {
+        let play = Play::On(device_id.to_string().into());
+        for delay in MOVE_RETRY_DELAYS {
+            match self.play_on(&play, None).await {
+                Err(error) if error.is::<ServerError>() => {
+                    log::warn!("Spotify could not move the music, trying again: {error:#}");
+                }
+                moved => return moved,
+            }
+            executor.timer(delay).await;
+            // The music can have moved in spite of the error.
+            match self.usable_devices().await {
+                Ok(devices) => match devices.iter().find(|(id, _)| id.as_ref() == device_id) {
+                    Some((_, device)) if device.is_active => return Ok(()),
+                    Some(_) => {}
+                    None => return Err(DeviceGone.into()),
+                },
+                Err(error) if error.is::<ServerError>() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.play_on(&play, None).await
+    }
+
     /// Plays on any device if none is active.
     pub async fn play(&self, play: &Play) -> Result<()> {
         let played = self.play_on(play, None).await;
@@ -560,6 +602,12 @@ fn api_error(answer: &Answer) -> anyhow::Error {
             .and_then(|seconds| seconds.parse().ok())
             .map(Duration::from_secs);
         return TooManyRequests { retry_after }.into();
+    }
+    if (500..600).contains(&answer.status) {
+        return ServerError {
+            status: answer.status,
+        }
+        .into();
     }
     if details.message.is_empty() {
         anyhow::anyhow!("Spotify returned error {}", answer.status)
@@ -915,6 +963,83 @@ mod tests {
         let requests = requests.lock().expect("requests");
         assert!(requests[3].contains("/me/player/play?device_id=mac"));
         assert!(requests[3].contains(r#"{"context_uri":"spotify:playlist:1"}"#));
+    }
+
+    const TOKEN: (u16, &str) = (200, r#"{"access_token":"a","expires_in":3600}"#);
+    const SERVER_ERROR: (u16, &str) =
+        (500, r#"{"error":{"status":500,"message":"Server error."}}"#);
+    const PHONE_IS_IDLE: (u16, &str) = (
+        200,
+        r#"{"devices":[{"id":"phone","name":"Phone","type":"Smartphone","is_active":false,"is_restricted":false}]}"#,
+    );
+    const PHONE_IS_ACTIVE: (u16, &str) = (
+        200,
+        r#"{"devices":[{"id":"phone","name":"Phone","type":"Smartphone","is_active":true,"is_restricted":false}]}"#,
+    );
+
+    /// Returns how often Kade asked Spotify to move the music too.
+    fn move_to_phone(
+        answers: Vec<(u16, &'static str)>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Result<()>, usize) {
+        let (client, requests) = fake_client(answers);
+        let (api, _receiver) = api(client);
+        let executor = cx.executor();
+        let moving = cx
+            .executor()
+            .spawn(async move { api.move_to("phone", &executor).await });
+        for delay in MOVE_RETRY_DELAYS {
+            cx.run_until_parked();
+            cx.executor().advance_clock(delay);
+        }
+        cx.run_until_parked();
+        let moved = futures::FutureExt::now_or_never(moving).expect("should be done");
+        let moves = requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .filter(|request| request.starts_with("PUT https://api.spotify.com/v1/me/player "))
+            .count();
+        (moved, moves)
+    }
+
+    #[gpui::test]
+    fn test_moves_the_music_in_spite_of_server_errors(cx: &mut gpui::TestAppContext) {
+        let (moved, moves) = move_to_phone(
+            vec![
+                TOKEN,
+                SERVER_ERROR,
+                PHONE_IS_IDLE,
+                SERVER_ERROR,
+                (502, ""),
+                (204, ""),
+            ],
+            cx,
+        );
+        moved.expect("should move in the end");
+        assert_eq!(moves, 3);
+
+        let (moved, moves) = move_to_phone(vec![TOKEN, SERVER_ERROR, PHONE_IS_ACTIVE], cx);
+        moved.expect("has moved in spite of the error");
+        assert_eq!(moves, 1);
+    }
+
+    #[gpui::test]
+    fn test_stops_moving_the_music_when_it_is_no_use(cx: &mut gpui::TestAppContext) {
+        let (moved, moves) =
+            move_to_phone(vec![TOKEN, SERVER_ERROR, (200, r#"{"devices":[]}"#)], cx);
+        assert!(moved.expect_err("the phone is gone").is::<DeviceGone>());
+        assert_eq!(moves, 1);
+
+        let (moved, moves) = move_to_phone(vec![TOKEN, (429, "")], cx);
+        assert!(moved.expect_err("too many").is::<TooManyRequests>());
+        assert_eq!(moves, 1, "more requests would make it worse");
+
+        let failing = [SERVER_ERROR, PHONE_IS_IDLE].repeat(3);
+        let answers = [vec![TOKEN], failing, vec![SERVER_ERROR]].concat();
+        let (moved, moves) = move_to_phone(answers, cx);
+        assert!(moved.expect_err("Spotify is down").is::<ServerError>());
+        assert_eq!(moves, 4);
     }
 
     #[test]

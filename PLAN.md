@@ -339,7 +339,9 @@ Check:
 - **The build,** and the tests and `./script/clippy` of the crates that changed.
 - **PDFs and videos.** Their code moved to `pdf_mac.rs` and `video_mac.rs` in `crates/media_viewer`. It
   should work as before.
-- **Spotify.** The app is still controlled as before, but `player.rs` changed around it.
+- **Spotify.** The app is still controlled as before, but `player.rs` changed around it. Switch
+  devices five times in a row in the Devices tab: Kade now tries again when Spotify answers with a
+  server error.
 - **`gh` in a terminal and in a chat.** `which gh` should show Kade's own one. The shell's profile can
   put Homebrew in front of it, and then it has no effect. `~/.local/bin/gh` is no longer needed if it
   works.

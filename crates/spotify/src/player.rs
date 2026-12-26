@@ -376,8 +376,14 @@ impl Player {
 
     /// Plays on the device that is active, or else in Kade.
     pub fn play(&mut self, play: Play, api: WebApi, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let executor = cx.background_executor().clone();
         if !PLAYS_WITHOUT_APP {
-            return cx.background_spawn(async move { api.play(&play).await });
+            return cx.background_spawn(async move {
+                match &play {
+                    Play::On(device) => api.move_to(device, &executor).await,
+                    _ => api.play(&play).await,
+                }
+            });
         }
         self.error = None;
         self.start_web_player(cx);
@@ -386,7 +392,12 @@ impl Player {
             let played = cx
                 .background_spawn({
                     let (api, play) = (api.clone(), play.clone());
-                    async move { api.play_on(&play, None).await }
+                    async move {
+                        match &*play {
+                            Play::On(device) => api.move_to(device, &executor).await,
+                            _ => api.play_on(&play, None).await,
+                        }
+                    }
                 })
                 .await;
             match played {

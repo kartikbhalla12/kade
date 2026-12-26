@@ -289,7 +289,13 @@ impl PlayerPopover {
                             this.load_rows(CHANGE_DELAY, cx);
                         }
                     }
-                    Err(error) => this.action_error = Some(this.describe_error(error, cx)),
+                    Err(error) => {
+                        this.action_error = Some(this.describe_error(error, cx));
+                        // The device can be gone, or the music can have moved after all.
+                        if this.tab == Tab::Devices && this.search_field.read(cx).is_empty(cx) {
+                            this.load_rows(CHANGE_DELAY, cx);
+                        }
+                    }
                 }
                 cx.notify();
             })
