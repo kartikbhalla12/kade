@@ -78,7 +78,8 @@ These assume the VS Code keymap plus the extras in [keymap.json](./keymap.json).
 | **Next / previous chat** | `⌃⌘]` / `⌃⌘[` |
 | **Next / previous project** | `⌃⌘⇧]` / `⌃⌘⇧[` |
 | Show or hide chat list | `⌥⌘J` |
-| Send selected code to chat | `⌘⇧.` |
+| Add selected code to the next message | `⌘⇧.` |
+| Side chat: open or close (in the chat) | `⌃⌥A` |
 | Allow once | `⌘Y` |
 | Allow always | `⌥⌘Y` |
 | Reject | `⌥⌘Z` |
@@ -100,3 +101,35 @@ These assume the VS Code keymap plus the extras in [keymap.json](./keymap.json).
 | Commit (in Git panel) | `⌘Enter` |
 
 Different from VS Code: `⌘⇧B` opens the outline. Run a task with `⌘⇧R`.
+
+## Windows
+
+These are built in, so there is nothing to set up. Everything else follows Zed's keymap for Windows.
+
+| Action | Shortcut |
+|---|---|
+| Open the chat window, or move it back | `Alt+Shift+M` |
+| New chat | `Alt+Shift+N` |
+| Side chat: open or close (in the chat) | `Alt+Shift+S` |
+| Next / previous chat | `Alt+Shift+]` / `Alt+Shift+[` |
+| Next / previous project | `Alt+Shift+.` / `Alt+Shift+,` |
+| Attach files (in the message box) | `Ctrl+U` |
+| Jira | `Alt+Shift+J` |
+| Pull requests | `Alt+Shift+G` |
+| Spotify: open the player | `Ctrl+Alt+M` |
+| Spotify: play or pause | `Ctrl+Alt+P` |
+| Spotify: next / previous song | `Ctrl+Alt+]` / `Ctrl+Alt+[` |
+| PDF: zoom in, zoom out, reset | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` |
+| Video: play or pause | `Space` |
+| Stage selected lines | `Ctrl+K` then `Ctrl+Alt+S` |
+| Unstage selected lines | `Ctrl+K` then `Ctrl+N` |
+| Discard selected lines | `Ctrl+K` then `Ctrl+R` |
+| Push, pull, fetch, sync | `Ctrl+K`, then `G`, then `P`, `L`, `F` or `S` |
+| Branches, changes, history | `Ctrl+K`, then `G`, then `B`, `D` or `H` |
+| Search panel: filters / all files | `Ctrl+Shift+J` / `Ctrl+Shift+Enter` |
+| Search panel: replace / replace all | `Alt+Enter` / `Ctrl+Alt+Enter` |
+| Search panel: match case, whole word, regex | `Alt+C`, `Alt+W`, `Alt+R` |
+| Search results: close, open or hide a row | `←`, `→`, `Backspace` or `Delete` |
+| Find references | `Shift+F12` |
+| Go to type definition | `Ctrl+Alt+F12` |
+| Split the terminal | `Ctrl+\` |

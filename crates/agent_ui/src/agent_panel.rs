@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use zed_actions::{
     DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize,
     agent::{
-        AddSelectionToThread, ConflictContent, LogoutAgent, OpenSettings, ReauthenticateAgent,
-        ResetAgentZoom, ResetOnboarding, ResolveConflictedFilesWithAgent,
+        AddPathsToThread, AddSelectionToThread, ConflictContent, LogoutAgent, OpenSettings,
+        ReauthenticateAgent, ResetAgentZoom, ResetOnboarding, ResolveConflictedFilesWithAgent,
         ResolveConflictsWithAgent, ReviewBranchDiff, SelectAgent, StartThreadWithPrompt,
     },
     assistant::{
@@ -44,7 +44,7 @@ use crate::{
     AgentDiffPane, ConversationView, CopyThreadToClipboard, Follow, LoadThreadFromClipboard,
     NewTerminalThread, NewThread, OpenActiveThreadAsMarkdown, OpenAgentDiff, RenameSelectedThread,
     ResetFastModeWarnings, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleChatWindow,
-    ToggleNewThreadMenu, ToggleOptionsMenu,
+    ToggleNewThreadMenu, ToggleOptionsMenu, ToggleSideChat,
     conversation_view::{
         AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
     },
@@ -737,6 +737,24 @@ pub fn init(cx: &mut App) {
                                 cx,
                             );
                         });
+                    },
+                )
+                .register_action(
+                    |workspace: &mut Workspace, action: &AddPathsToThread, window, cx| {
+                        let project = workspace.project().read(cx);
+                        let paths = action
+                            .paths
+                            .iter()
+                            .filter_map(|path| project.project_path_for_absolute_path(path, cx))
+                            .collect::<Vec<_>>();
+                        if let Some(panel) = workspace.focus_panel::<AgentPanel>(window, cx) {
+                            // The panel can still be creating its first chat.
+                            panel.update(cx, |_, cx| {
+                                cx.defer_in(window, move |panel, window, cx| {
+                                    panel.handle_drop(paths, Vec::new(), window, cx);
+                                });
+                            });
+                        }
                     },
                 )
                 .register_action(
@@ -1988,7 +2006,7 @@ impl AgentPanel {
                 )
             }
         };
-        conversation_view.update(cx, |view, _| view.move_in(moved));
+        conversation_view.update(cx, |view, cx| view.move_in(moved, cx));
         conversation_view
     }
 
@@ -6621,6 +6639,32 @@ impl AgentPanel {
                 .active_thread_view(cx)
                 .and_then(|thread_view| ThreadView::render_prompts_menu(&thread_view, cx));
 
+            let side_chat_button = self
+                .active_conversation_view()
+                .filter(|conversation| conversation.read(cx).can_open_side_chat(cx))
+                .map(|conversation| {
+                    let is_open = conversation.read(cx).is_side_chat_open();
+                    let conversation = conversation.clone();
+                    let color = if is_open { Color::Accent } else { Color::Muted };
+                    Button::new("side-chat-button", "Side chat")
+                        .label_size(LabelSize::Small)
+                        .color(color)
+                        .toggle_state(is_open)
+                        .start_icon(Icon::new(IconName::Chat).size(IconSize::Small).color(color))
+                        .tooltip(|_, cx| {
+                            Tooltip::for_action(
+                                "Ask Without Interrupting Claude",
+                                &ToggleSideChat,
+                                cx,
+                            )
+                        })
+                        .on_click(move |_, window, cx| {
+                            conversation.update(cx, |conversation, cx| {
+                                conversation.toggle_side_chat(window, cx);
+                            });
+                        })
+                });
+
             base_container
                 .child(
                     h_flex()
@@ -6643,6 +6687,7 @@ impl AgentPanel {
                         .h_full()
                         .flex_none()
                         .gap_1()
+                        .children(side_chat_button)
                         .children(prompts_menu)
                         .children(sandbox_status)
                         .when(can_create_entries, |this| this.child(new_thread_menu))
@@ -9914,8 +9959,13 @@ mod tests {
             assert!(thread.thread.read(cx).entries().is_empty());
             thread.message_editor.clone()
         });
-        let (contents, _) = message_editor
-            .update(&mut cx, |editor, cx| editor.contents(true, cx))
+        let thread_view = conversation.read_with(&cx, |view, _| {
+            view.active_thread().cloned().expect("thread view")
+        });
+        let (contents, _) = thread_view
+            .update(&mut cx, |view, cx| {
+                view.resolve_message_contents(&message_editor, cx)
+            })
             .await
             .expect("selections must resolve");
         let selections = contents
@@ -10547,7 +10597,12 @@ mod tests {
             panel
         });
         open_thread_with_connection(&panel, StubAgentConnection::new(), &mut cx);
-        let thread_id = active_thread_id(&panel, &cx);
+        let conversation = panel.read_with(&cx, |panel, _| {
+            panel
+                .active_conversation_view()
+                .cloned()
+                .expect("conversation")
+        });
 
         let file_path = PathBuf::from("/project/file.txt");
         panel.update_in(&mut cx, |panel, window, cx| {
@@ -10580,14 +10635,8 @@ mod tests {
             "thread drop completion should not write to the active terminal"
         );
 
-        let expected_uri = MentionUri::File {
-            abs_path: file_path,
-        }
-        .to_uri()
-        .to_string();
-        let expected_text = format!("[@file.txt]({expected_uri}) ");
-        let actual_text = panel.read_with(&cx, |panel, cx| panel.editor_text(thread_id, cx));
-        assert_eq!(actual_text.as_deref(), Some(expected_text.as_str()));
+        let added = conversation.read_with(&cx, |view, cx| view.added_context_count(cx));
+        assert_eq!(added, 1, "the file belongs to the thread");
     }
 
     #[gpui::test]
