@@ -3,9 +3,6 @@ use smallvec::SmallVec;
 
 use crate::prelude::*;
 
-/// Both slots take this space even when empty, which keeps the label centered.
-const TAB_SLOT_SIZE: Pixels = px(16.);
-
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum TabCloseSide {
     Start,
@@ -89,7 +86,11 @@ impl ParentElement for Tab {
 
 impl RenderOnce for Tab {
     #[allow(refining_impl_trait)]
-    fn render(self, _: &mut Window, cx: &mut App) -> Stateful<Div> {
+    fn render(self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        // As large as the close button, whose size depends on the font size and the density.
+        // Otherwise its background would cover the label. Both slots take this space even when
+        // empty, which keeps the label centered.
+        let slot_size = IconSize::Small.square(window, cx);
         let (text_color, tab_bg) = if self.selected {
             (
                 cx.theme().colors().text,
@@ -106,13 +107,13 @@ impl RenderOnce for Tab {
         let (start_slot, end_slot) = {
             let start_slot = h_flex()
                 .flex_none()
-                .size(TAB_SLOT_SIZE)
+                .size(slot_size)
                 .justify_center()
                 .children(self.start_slot);
 
             let end_slot = h_flex()
                 .flex_none()
-                .size(TAB_SLOT_SIZE)
+                .size(slot_size)
                 .justify_center()
                 .children(self.end_slot);
 
@@ -132,6 +133,7 @@ impl RenderOnce for Tab {
                 h_flex()
                     .group("")
                     .relative()
+                    .gap_0p5()
                     .h(Tab::pill_height(cx))
                     .px(DynamicSpacing::Base02.px(cx))
                     .rounded_md()

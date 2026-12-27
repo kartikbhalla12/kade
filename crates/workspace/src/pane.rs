@@ -3078,6 +3078,7 @@ impl Pane {
             .child(
                 h_flex()
                     .id(("pane-tab-content", ix))
+                    .debug_selector(|| format!("TAB-CONTENT-{ix}"))
                     .gap_1()
                     .children(if let Some(icon) = icon {
                         Some(icon)
@@ -7259,6 +7260,39 @@ mod tests {
         cx.run_until_parked();
 
         assert_item_labels(&pane, ["A!", "B!", "D", "E", "C*", "F"], cx);
+    }
+
+    #[gpui::test]
+    async fn test_close_button_does_not_cover_the_tab_name(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        add_labeled_item(&pane, ".prettierrc", false, cx);
+
+        for density in [
+            settings::UiDensity::Compact,
+            settings::UiDensity::Default,
+            settings::UiDensity::Comfortable,
+        ] {
+            for font_size in [12., 16., 24.] {
+                cx.update_global(|store: &mut SettingsStore, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.theme.ui_density = Some(density);
+                        settings.theme.ui_font_size = Some(font_size.into());
+                    });
+                });
+                cx.run_until_parked();
+                let name = cx.debug_bounds("TAB-CONTENT-0").expect("tab name");
+                let close_button = cx.debug_bounds("ICON-Close").expect("close button");
+                assert!(
+                    name.right() < close_button.left(),
+                    "{density:?} {font_size}: {name:?} {close_button:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]

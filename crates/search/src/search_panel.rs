@@ -49,11 +49,15 @@ const RESULTS_BATCH_SIZE: usize = 64;
 /// Saving thousands of files at the same moment would run out of file handles.
 const SAVE_BATCH_SIZE: usize = 32;
 const ROW_HEIGHT: Pixels = px(26.);
-/// Room for the arrow in front of the search field.
-const FIELD_INDENT: Pixels = px(20.);
 const INDENT: Pixels = px(14.);
 /// Files with more matches start closed, so that one file doesn't hide the others.
 const MAX_MATCHES_SHOWN_AT_FIRST: usize = 10;
+
+/// Room for the arrow in front of the search field, and a gap so that its background doesn't
+/// touch the field.
+fn field_indent(window: &Window, cx: &App) -> Pixels {
+    IconSize::XSmall.square(window, cx) + px(2.)
+}
 
 actions!(
     search_panel,
@@ -1293,8 +1297,9 @@ impl SearchPanel {
             .pl_1()
             .pr_2()
             .child(
-                h_flex().flex_none().w(FIELD_INDENT).child(
+                h_flex().flex_none().w(field_indent(window, cx)).child(
                     IconButton::new("search-toggle-replace", icon)
+                        .shape(ui::IconButtonShape::Square)
                         .icon_size(IconSize::XSmall)
                         .icon_color(Color::Muted)
                         .aria_label(label)
@@ -1317,7 +1322,7 @@ impl SearchPanel {
     ) -> impl IntoElement {
         h_flex()
             .flex_none()
-            .pl(FIELD_INDENT + px(4.))
+            .pl(field_indent(window, cx) + px(4.))
             .pr_2()
             .child(self.render_field(editor, window, cx).children(button))
     }
@@ -1355,7 +1360,7 @@ impl SearchPanel {
             .child(self.render_lower_field(&self.exclude_editor, None, window, cx))
             .child(
                 v_flex()
-                    .pl(FIELD_INDENT + px(4.))
+                    .pl(field_indent(window, cx) + px(4.))
                     .pr_2()
                     .py_0p5()
                     .gap_1p5()

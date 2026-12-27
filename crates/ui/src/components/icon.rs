@@ -87,7 +87,7 @@ impl IconSize {
     /// The returned tuple contains:
     ///   1. The length of one side of the square
     ///   2. The padding of one side of the square
-    pub fn square_components(&self, window: &mut Window, cx: &mut App) -> (Pixels, Pixels) {
+    pub fn square_components(&self, window: &Window, cx: &App) -> (Pixels, Pixels) {
         let icon_size = self.rems() * window.rem_size();
         let padding = match self {
             IconSize::Indicator => DynamicSpacing::Base00.px(cx),
@@ -103,7 +103,7 @@ impl IconSize {
     }
 
     /// Returns the length of a side of the square that contains this [`IconSize`], with padding.
-    pub fn square(&self, window: &mut Window, cx: &mut App) -> Pixels {
+    pub fn square(&self, window: &Window, cx: &App) -> Pixels {
         let (icon_size, padding) = self.square_components(window, cx);
 
         icon_size + padding * 2.

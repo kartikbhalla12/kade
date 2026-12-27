@@ -168,6 +168,7 @@ impl SystemWindowTabs {
                 Color::Muted
             });
 
+        let close_button_size = IconSize::XSmall.square(window, cx);
         let tab = h_flex()
             .id(ix)
             .group("tab")
@@ -175,7 +176,8 @@ impl SystemWindowTabs {
             .overflow_hidden()
             .h(Tab::content_height(cx))
             .relative()
-            .px(DynamicSpacing::Base16.px(cx))
+            // Room for the close button, so that its background doesn't cover the title.
+            .px(close_button_size + px(6.))
             .justify_center()
             .border_l_1()
             .border_color(cx.theme().colors().border)
@@ -240,11 +242,10 @@ impl SystemWindowTabs {
             .map(|this| match show_close_button {
                 ShowCloseButton::Hidden => this,
                 _ => this.child(
-                    div()
+                    h_flex()
                         .absolute()
-                        .top_2()
-                        .w_4()
-                        .h_4()
+                        .top_0()
+                        .h_full()
                         .map(|this| match close_side {
                             ClosePosition::Left => this.left_1(),
                             ClosePosition::Right => this.right_1(),

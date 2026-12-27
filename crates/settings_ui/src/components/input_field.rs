@@ -227,6 +227,16 @@ impl RenderOnce for SettingsInputField {
 
         let theme_colors = cx.theme().colors();
 
+        let shows_text_buttons = !is_editor_empty && is_editor_focused;
+        let button_count = [
+            display_clear_button && shows_text_buttons,
+            display_confirm_button && shows_text_buttons,
+            self.action_slot.is_some(),
+        ]
+        .into_iter()
+        .filter(|is_shown| *is_shown)
+        .count();
+
         h_flex()
             .id(self.id.clone())
             .role(Role::TextInput)
@@ -263,6 +273,10 @@ impl RenderOnce for SettingsInputField {
             .relative()
             .py_1()
             .px_2()
+            // The buttons lie over the field, and must not cover the text.
+            .when(button_count > 0, |this| {
+                this.pr(rems_from_px(8. + 24. * button_count as f32))
+            })
             .h_8()
             .min_w_64()
             .rounded_md()
@@ -288,56 +302,49 @@ impl RenderOnce for SettingsInputField {
                     .invisible()
                     .when(is_editor_focused, |this| this.visible())
                     .group_hover("settings-input-field-editor", |this| this.visible())
-                    .when(
-                        display_clear_button && !is_editor_empty && is_editor_focused,
-                        |this| {
-                            this.child(
-                                IconButton::new("clear-button", IconName::Close)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(Color::Muted)
-                                    .aria_label("Clear")
-                                    .tooltip(Tooltip::text("Clear"))
-                                    .on_click(move |_, window, cx| {
-                                        let Some(editor) = weak_editor_for_clear.upgrade() else {
-                                            return;
-                                        };
+                    .when(display_clear_button && shows_text_buttons, |this| {
+                        this.child(
+                            IconButton::new("clear-button", IconName::Close)
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Muted)
+                                .aria_label("Clear")
+                                .tooltip(Tooltip::text("Clear"))
+                                .on_click(move |_, window, cx| {
+                                    let Some(editor) = weak_editor_for_clear.upgrade() else {
+                                        return;
+                                    };
+                                    editor.update(cx, |editor, cx| {
+                                        editor.set_text("", window, cx);
+                                    });
+                                }),
+                        )
+                    })
+                    .when(display_confirm_button && shows_text_buttons, |this| {
+                        this.child(
+                            IconButton::new("confirm-button", IconName::Check)
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Success)
+                                .aria_label("Confirm")
+                                .tooltip(Tooltip::text("Enter to Confirm"))
+                                .on_click(move |_, window, cx| {
+                                    let Some(confirm) = confirm_for_button.as_ref() else {
+                                        return;
+                                    };
+                                    let Some(editor) = weak_editor_for_button.upgrade() else {
+                                        return;
+                                    };
+                                    let new_value =
+                                        editor.read_with(cx, |editor, cx| editor.text(cx));
+                                    let new_value = (!new_value.is_empty()).then_some(new_value);
+                                    confirm(new_value, window, cx);
+                                    if clear_on_confirm_for_button {
                                         editor.update(cx, |editor, cx| {
                                             editor.set_text("", window, cx);
                                         });
-                                    }),
-                            )
-                        },
-                    )
-                    .when(
-                        display_confirm_button && !is_editor_empty && is_editor_focused,
-                        |this| {
-                            this.child(
-                                IconButton::new("confirm-button", IconName::Check)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(Color::Success)
-                                    .aria_label("Confirm")
-                                    .tooltip(Tooltip::text("Enter to Confirm"))
-                                    .on_click(move |_, window, cx| {
-                                        let Some(confirm) = confirm_for_button.as_ref() else {
-                                            return;
-                                        };
-                                        let Some(editor) = weak_editor_for_button.upgrade() else {
-                                            return;
-                                        };
-                                        let new_value =
-                                            editor.read_with(cx, |editor, cx| editor.text(cx));
-                                        let new_value =
-                                            (!new_value.is_empty()).then_some(new_value);
-                                        confirm(new_value, window, cx);
-                                        if clear_on_confirm_for_button {
-                                            editor.update(cx, |editor, cx| {
-                                                editor.set_text("", window, cx);
-                                            });
-                                        }
-                                    }),
-                            )
-                        },
-                    )
+                                    }
+                                }),
+                        )
+                    })
                     .when_some(self.action_slot, |this, action| this.child(action)),
             )
             .when_some(self.confirm, |this, confirm| {
