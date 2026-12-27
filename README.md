@@ -1,6 +1,3 @@
-> [!IMPORTANT]
-> Remove this line to confirm you've reviewed this PR before submitting.
-
 <p align="center">
   <img src="./docs/kade/logo.svg" width="128" alt="Kade logo">
 </p>
