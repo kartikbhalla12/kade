@@ -160,10 +160,10 @@ impl Account {
             let loading = cx.background_spawn(async move {
                 let rows = match tab {
                     Tab::Playlists => {
-                        return library::load(&api, Library::Playlists, known, progress).await;
+                        return library::load(&api, &Library::Playlists, known, progress).await;
                     }
                     Tab::LikedSongs => {
-                        return library::load(&api, Library::LikedSongs, known, progress).await;
+                        return library::load(&api, &Library::LikedSongs, known, progress).await;
                     }
                     Tab::UpNext => api.queue().await?,
                     Tab::Devices => api.devices().await?,

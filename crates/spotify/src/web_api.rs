@@ -76,6 +76,11 @@ pub(crate) struct ServerError {
 #[error("Spotify can't reach this device anymore. Open Spotify on it and try again.")]
 pub(crate) struct DeviceGone;
 
+/// Spotify gives apps only the songs of the user's own playlists, for example.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct Refused(String);
+
 pub(crate) struct Pkce {
     pub verifier: String,
     pub challenge: String,
@@ -274,7 +279,7 @@ impl WebApi {
         serde_json::from_slice(&body).context("Spotify's answer could not be read")
     }
 
-    pub async fn library_page(&self, library: Library, offset: usize) -> Result<LibraryPage> {
+    pub async fn library_page(&self, library: &Library, offset: usize) -> Result<LibraryPage> {
         let offset = offset.to_string();
         let limit = PAGE_SIZE.to_string();
         let query = [("limit", limit.as_str()), ("offset", offset.as_str())];
@@ -283,6 +288,7 @@ impl WebApi {
                 let page: Page<Playlist> = self.get("/me/playlists", &query).await?;
                 LibraryPage {
                     total: page.total,
+                    is_full: page.items.len() >= PAGE_SIZE,
                     is_last: page.next.is_none(),
                     rows: page.into_items().map(Playlist::into_row).collect(),
                 }
@@ -291,8 +297,23 @@ impl WebApi {
                 let page: Page<SavedSong> = self.get("/me/tracks", &query).await?;
                 LibraryPage {
                     total: page.total,
+                    is_full: page.items.len() >= PAGE_SIZE,
                     is_last: page.next.is_none(),
                     rows: song_rows(page.into_items().filter_map(|saved| saved.track)),
+                }
+            }
+            Library::PlaylistSongs(uri) => {
+                let id = uri
+                    .strip_prefix(PLAYLIST_URI_PREFIX)
+                    .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric()))
+                    .context("Spotify has no address for this playlist")?;
+                let path = format!("/playlists/{id}/items");
+                let page: Page<PlaylistItem> = self.get(&path, &query).await?;
+                LibraryPage {
+                    total: page.total,
+                    is_full: page.items.len() >= PAGE_SIZE,
+                    is_last: page.next.is_none(),
+                    rows: song_rows(page.into_items().filter_map(|item| item.item)),
                 }
             }
         })
@@ -374,6 +395,10 @@ impl WebApi {
         let (path, body) = match play {
             Play::On(device_id) => ("/me/player", json!({ "device_ids": [device_id] })),
             Play::All(uri) => ("/me/player/play", json!({ "context_uri": uri })),
+            Play::From { playlist, song } => (
+                "/me/player/play",
+                json!({ "context_uri": playlist, "offset": { "uri": song } }),
+            ),
             Play::Songs(uris) => ("/me/player/play", json!({ "uris": uris })),
             Play::Resume => match device_id {
                 Some(device_id) => (
@@ -447,17 +472,17 @@ impl WebApi {
         Ok(playback.into_track())
     }
 
-    /// `track` is the current state, because Spotify can't toggle anything.
+    /// `track` is the current state, because Spotify can't toggle between play and pause.
     pub async fn control(&self, command: Command, track: &Track) -> Result<()> {
         let (method, path, query) = match command {
             Command::PlayPause if track.is_playing => (Method::PUT, "pause", None),
             Command::PlayPause => return self.play_on(&Play::Resume, None).await,
             Command::Next => (Method::POST, "next", None),
             Command::Previous => (Method::POST, "previous", None),
-            Command::ToggleShuffle => (
+            Command::SetShuffle(is_shuffling) => (
                 Method::PUT,
                 "shuffle",
-                Some(("state", (!track.is_shuffling).to_string())),
+                Some(("state", is_shuffling.to_string())),
             ),
             Command::Seek(position) => (
                 Method::PUT,
@@ -609,21 +634,29 @@ fn api_error(answer: &Answer) -> anyhow::Error {
         }
         .into();
     }
-    if details.message.is_empty() {
-        anyhow::anyhow!("Spotify returned error {}", answer.status)
+    let message = if details.message.is_empty() {
+        format!("Spotify returned error {}", answer.status)
     } else {
-        anyhow::anyhow!("Spotify: {}", details.message)
+        format!("Spotify: {}", details.message)
+    };
+    if matches!(answer.status, 403 | 404) {
+        return Refused(message).into();
     }
+    anyhow::anyhow!(message)
 }
 
 /// The most that Spotify returns at once.
 pub(crate) const PAGE_SIZE: usize = 50;
 
-/// The lists that can be long, so they are loaded page by page and kept on disk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+const PLAYLIST_URI_PREFIX: &str = "spotify:playlist:";
+
+/// The lists that can be long, so they are loaded page by page.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Library {
     Playlists,
     LikedSongs,
+    /// The songs of the playlist with this address.
+    PlaylistSongs(SharedString),
 }
 
 #[derive(Debug)]
@@ -631,12 +664,19 @@ pub(crate) struct LibraryPage {
     pub rows: Vec<Row>,
     /// Counts items that are no longer available too, which have no row.
     pub total: usize,
+    /// Whether it has as many items as Spotify returns at once, so that more can follow.
+    pub is_full: bool,
     pub is_last: bool,
 }
 
 pub(crate) enum Play {
     /// A playlist or an artist.
     All(SharedString),
+    /// A playlist, starting with one of its songs.
+    From {
+        playlist: SharedString,
+        song: SharedString,
+    },
     /// The songs one after the other.
     Songs(Vec<SharedString>),
     /// Goes on with the current song on another device.
@@ -658,6 +698,16 @@ pub(crate) struct Row {
     pub detail: SharedString,
     pub cover_url: Option<SharedString>,
     pub action: RowAction,
+}
+
+impl Row {
+    /// The address of the playlist that this row is about.
+    pub fn playlist_uri(&self) -> Option<&SharedString> {
+        match &self.action {
+            RowAction::PlayAll(uri) if uri.starts_with(PLAYLIST_URI_PREFIX) => Some(uri),
+            _ => None,
+        }
+    }
 }
 
 fn song_rows(songs: impl IntoIterator<Item = Song>) -> Vec<Row> {
@@ -808,6 +858,11 @@ struct SavedSong {
 }
 
 #[derive(Deserialize)]
+struct PlaylistItem {
+    item: Option<Song>,
+}
+
+#[derive(Deserialize)]
 struct Queue {
     queue: Vec<Option<Song>>,
 }
@@ -932,12 +987,12 @@ mod tests {
     #[test]
     fn test_ended_login_is_recognized() {
         let (client, _) = fake_client(vec![(400, r#"{"error":"invalid_grant"}"#)]);
-        let error = block_on(api(client).0.library_page(Library::Playlists, 0))
+        let error = block_on(api(client).0.library_page(&Library::Playlists, 0))
             .expect_err("the login has ended");
         assert!(error.is::<LoginEnded>());
 
         let (client, _) = fake_client(vec![(503, "")]);
-        let error = block_on(api(client).0.library_page(Library::Playlists, 0))
+        let error = block_on(api(client).0.library_page(&Library::Playlists, 0))
             .expect_err("Spotify is down");
         assert!(!error.is::<LoginEnded>(), "an outage must not log out");
     }
@@ -1043,6 +1098,70 @@ mod tests {
     }
 
     #[test]
+    fn test_loads_all_liked_songs_when_spotify_counts_only_one_page() {
+        let page = |first: usize, count: usize| -> &'static str {
+            let items = (first..first + count)
+                .map(|ix| format!(r#"{{"track":{{"name":"Song","uri":"spotify:track:{ix}"}}}}"#))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(r#"{{"items":[{items}],"total":50,"next":null}}"#).leak()
+        };
+        let (client, requests) =
+            fake_client(vec![TOKEN, (200, page(0, PAGE_SIZE)), (200, page(50, 7))]);
+        let (api, _receiver) = api(client);
+        let (progress, _parts) = unbounded();
+        let list = block_on(crate::library::load(
+            &api,
+            &Library::LikedSongs,
+            None,
+            progress,
+        ))
+        .expect("should load");
+        assert_eq!((list.rows.len(), list.total), (57, 57));
+        assert!(requests.lock().expect("requests")[2].contains("offset=50"));
+    }
+
+    #[test]
+    fn test_opens_a_playlist_and_plays_from_one_of_its_songs() {
+        let (client, requests) = fake_client(vec![
+            TOKEN,
+            (
+                200,
+                r#"{"items":[
+                    {"item":{"name":"Song","uri":"spotify:track:1","artists":[{"name":"A"}]}},
+                    {"item":null}
+                ],"total":2,"next":null}"#,
+            ),
+            (204, ""),
+            (403, r#"{"error":{"status":403,"message":"Forbidden"}}"#),
+        ]);
+        let (api, _receiver) = api(client);
+        let library = Library::PlaylistSongs("spotify:playlist:abc1".into());
+        let page = block_on(api.library_page(&library, 0)).expect("the user's own playlist");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].title, "Song");
+
+        let play = Play::From {
+            playlist: "spotify:playlist:abc1".into(),
+            song: "spotify:track:1".into(),
+        };
+        block_on(api.play_on(&play, None)).expect("should play");
+        let error = block_on(api.library_page(&library, 0)).expect_err("someone else's playlist");
+        assert!(error.is::<Refused>());
+
+        for uri in ["spotify:playlist:../me", "spotify:artist:1"] {
+            let library = Library::PlaylistSongs(uri.into());
+            assert!(block_on(api.library_page(&library, 0)).is_err(), "{uri}");
+        }
+
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 4);
+        assert!(requests[1].contains("/v1/playlists/abc1/items?limit=50&offset=0"));
+        assert!(requests[2].contains(r#""context_uri":"spotify:playlist:abc1""#));
+        assert!(requests[2].contains(r#""offset":{"uri":"spotify:track:1"}"#));
+    }
+
+    #[test]
     fn test_reads_lists_with_gaps_and_episodes() {
         let page: Page<Playlist> = serde_json::from_str(
             r#"{"items":[null,
@@ -1101,7 +1220,7 @@ mod tests {
 
         for command in [
             Command::PlayPause,
-            Command::ToggleShuffle,
+            Command::SetShuffle(false),
             Command::Seek(Duration::from_secs(3)),
         ] {
             block_on(api.control(command, &track)).expect("should work");

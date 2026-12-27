@@ -123,9 +123,8 @@ pub(crate) fn ask(command: Option<Command>) -> Result<PlayerState> {
             Command::PlayPause => session.TryTogglePlayPauseAsync()?,
             Command::Next => session.TrySkipNextAsync()?,
             Command::Previous => session.TrySkipPreviousAsync()?,
-            Command::ToggleShuffle => {
-                let is_shuffling = is_shuffling(&session)?;
-                session.TryChangeShuffleActiveAsync(!is_shuffling)?
+            Command::SetShuffle(is_shuffling) => {
+                session.TryChangeShuffleActiveAsync(is_shuffling)?
             }
             Command::Seek(position) => session.TryChangePlaybackPositionAsync(
                 (position.as_secs_f64() * TICKS_PER_SECOND) as i64,

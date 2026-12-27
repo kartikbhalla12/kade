@@ -21,8 +21,8 @@ function run(argv) {
         case "seek":
             spotify.playerPosition = Number(argv[1]);
             break;
-        case "toggle_shuffle":
-            spotify.shuffling = !spotify.shuffling();
+        case "set_shuffle":
+            spotify.shuffling = argv[1] === "true";
             break;
     }
 

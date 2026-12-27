@@ -85,7 +85,7 @@ pub(crate) fn command_button(
         Command::PlayPause => Some(Box::new(PlayPause)),
         Command::Next => Some(Box::new(NextSong)),
         Command::Previous => Some(Box::new(PreviousSong)),
-        Command::ToggleShuffle | Command::Seek(_) => None,
+        Command::SetShuffle(_) | Command::Seek(_) => None,
     };
     IconButton::new(id, icon)
         .icon_size(IconSize::Small)

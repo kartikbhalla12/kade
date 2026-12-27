@@ -31,6 +31,8 @@ const CHANGE_DELAY: Duration = Duration::from_millis(700);
 const WATCHED_INTERVAL: Duration = Duration::from_secs(10);
 const PLAYING_INTERVAL: Duration = Duration::from_secs(30);
 const PAUSE_AFTER_LIMIT: Duration = Duration::from_secs(60);
+/// How long Spotify can still answer with the old shuffle state after it was changed.
+const SHUFFLE_DELAY: Duration = Duration::from_secs(3);
 const PLAYER_START_TIMEOUT: Duration = Duration::from_secs(15);
 /// What macOS answers when the user has not allowed Kade to control Spotify.
 #[cfg(not(target_os = "windows"))]
@@ -41,7 +43,8 @@ pub(crate) enum Command {
     PlayPause,
     Next,
     Previous,
-    ToggleShuffle,
+    /// Not a toggle, because Kade can know the state before Spotify reports it.
+    SetShuffle(bool),
     Seek(Duration),
 }
 
@@ -52,7 +55,9 @@ impl Command {
             Self::PlayPause => "play_pause",
             Self::Next => "next",
             Self::Previous => "previous",
-            Self::ToggleShuffle => "toggle_shuffle",
+            Self::SetShuffle(is_shuffling) => {
+                return vec!["set_shuffle".into(), is_shuffling.to_string()];
+            }
             Self::Seek(position) => {
                 return vec!["seek".into(), position.as_secs_f64().to_string()];
             }
@@ -126,6 +131,8 @@ pub(crate) struct Player {
     /// Then the own player reports every change.
     plays_here: bool,
     error: Option<SharedString>,
+    /// What the user chose, and when. Shown until Spotify reports the same.
+    chosen_shuffle: Option<(bool, Instant)>,
     /// Spotify wants no requests until then.
     quiet_until: Option<Instant>,
     refresh_task: Option<Task<()>>,
@@ -164,6 +171,7 @@ impl Player {
                 own_device: None,
                 plays_here: false,
                 error: None,
+                chosen_shuffle: None,
                 quiet_until: None,
                 _account_subscription: cx.observe(&account, |this, _, cx| this.account_changed(cx)),
                 account,
@@ -416,6 +424,10 @@ impl Player {
     }
 
     pub fn run(&mut self, command: Command, cx: &mut Context<Self>) {
+        if let Command::SetShuffle(is_shuffling) = command {
+            self.chosen_shuffle = Some((is_shuffling, Instant::now()));
+            self.set_state(self.state.clone(), cx);
+        }
         if let Some(api) = self.api(cx) {
             self.run_with_api(command, api, cx);
             return;
@@ -423,7 +435,14 @@ impl Player {
         // Not in `refresh_task`, where a change of song would cancel it.
         cx.spawn(async move |this, cx| {
             let result = ask_app(Some(command), cx).await;
-            this.update(cx, |this, cx| this.apply(result, cx)).ok();
+            this.update(cx, |this, cx| {
+                this.apply(result, cx);
+                if matches!(command, Command::SetShuffle(_)) {
+                    // Shows the truth in case Spotify has refused it.
+                    this.refresh(SHUFFLE_DELAY, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -446,9 +465,10 @@ impl Player {
                     return web_player.run("seek", Some(position.into()));
                 }
                 // Spotify's player has no function for this.
-                Command::ToggleShuffle => {}
+                Command::SetShuffle(_) => {}
             }
         }
+        let was_shuffling = !matches!(command, Command::SetShuffle(true));
         let task = match (command, track) {
             (_, Some(track)) if command != Command::PlayPause || track.is_playing => {
                 cx.background_spawn(async move { api.control(command, &track).await })
@@ -462,6 +482,12 @@ impl Player {
                 if let Err(error) = result {
                     log::error!("Spotify request failed: {error:#}");
                     this.error = Some(error.to_string().into());
+                    if matches!(command, Command::SetShuffle(_)) {
+                        this.chosen_shuffle = None;
+                        if let PlayerState::Active { track, .. } = &mut this.state {
+                            track.is_shuffling = was_shuffling;
+                        }
+                    }
                     this.account
                         .update(cx, |account, cx| account.handle_error(&error, cx));
                     cx.notify();
@@ -580,9 +606,24 @@ impl Player {
         }
     }
 
-    fn set_state(&mut self, state: PlayerState, cx: &mut Context<Self>) {
+    fn set_state(&mut self, mut state: PlayerState, cx: &mut Context<Self>) {
+        if let PlayerState::Active { track, .. } = &mut state {
+            keep_chosen_shuffle(track, &mut self.chosen_shuffle);
+        }
         self.state = state;
         cx.notify();
+    }
+}
+
+/// An answer that is older than the user's choice must not undo it.
+fn keep_chosen_shuffle(track: &mut Track, chosen: &mut Option<(bool, Instant)>) {
+    let Some((is_shuffling, chosen_at)) = *chosen else {
+        return;
+    };
+    if chosen_at.elapsed() < SHUFFLE_DELAY {
+        track.is_shuffling = is_shuffling;
+    } else {
+        *chosen = None;
     }
 }
 
@@ -710,6 +751,31 @@ mod tests {
             Command::Seek(Duration::from_millis(84_500)).arguments(),
             ["seek", "84.5"]
         );
+        assert_eq!(
+            Command::SetShuffle(true).arguments(),
+            ["set_shuffle", "true"]
+        );
+    }
+
+    #[test]
+    fn test_an_old_answer_does_not_undo_shuffle() {
+        let now = Instant::now();
+        let mut chosen = Some((true, now));
+        for _ in 0..2 {
+            let mut old_answer = playing_track();
+            keep_chosen_shuffle(&mut old_answer, &mut chosen);
+            assert!(old_answer.is_shuffling);
+        }
+
+        // By then, Spotify must have changed it.
+        let Some(long_ago) = now.checked_sub(SHUFFLE_DELAY) else {
+            return;
+        };
+        let mut chosen = Some((true, long_ago));
+        let mut answer = playing_track();
+        keep_chosen_shuffle(&mut answer, &mut chosen);
+        assert!(!answer.is_shuffling);
+        assert_eq!(chosen, None);
     }
 
     #[test]

@@ -17,6 +17,10 @@ pub(crate) struct LibraryList {
 impl LibraryList {
     /// Brings the list up to date from its first page alone, if songs were only added since.
     fn with_new_rows(&self, page: &LibraryPage) -> Option<Self> {
+        // A list of one full page may have been cut off there.
+        if page.is_full && self.total <= PAGE_SIZE {
+            return None;
+        }
         let added = page.total.checked_sub(self.total)?;
         let known = page.rows.get(added..)?;
         // Without a row that is in both, there is no telling where the old ones start.
@@ -44,7 +48,7 @@ impl LibraryList {
 /// Loads a whole list. Sends what it has after each page, because long lists take a while.
 pub(crate) async fn load(
     api: &WebApi,
-    library: Library,
+    library: &Library,
     known: Option<LibraryList>,
     progress: UnboundedSender<LibraryList>,
 ) -> Result<LibraryList> {
@@ -55,7 +59,7 @@ pub(crate) async fn load(
         // The covers of playlists have addresses that end within a day, so those are always
         // loaded again.
         if offset == 0
-            && library == Library::LikedSongs
+            && *library == Library::LikedSongs
             && let Some(updated) = known.as_ref().and_then(|known| known.with_new_rows(&page))
         {
             return Ok(updated);
@@ -64,9 +68,10 @@ pub(crate) async fn load(
         offset += PAGE_SIZE;
         let list = LibraryList {
             rows: Arc::new(rows.clone()),
-            total: page.total,
+            total: page.total.max(rows.len()),
         };
-        if page.is_last || offset >= page.total {
+        // Neither the total nor the address of the next page is trusted while the pages are full.
+        if !page.is_full && (page.is_last || offset >= page.total) {
             return Ok(list);
         }
         if progress.unbounded_send(list).is_err() {
@@ -139,6 +144,7 @@ mod tests {
         LibraryPage {
             rows: names.iter().map(|name| song(name)).collect(),
             total,
+            is_full: false,
             is_last: false,
         }
     }
@@ -168,6 +174,16 @@ mod tests {
         ] {
             assert_eq!(known.with_new_rows(&page), None);
         }
+    }
+
+    #[test]
+    fn test_a_list_that_was_cut_off_is_loaded_again() {
+        let names = (0..PAGE_SIZE).map(|ix| ix.to_string()).collect::<Vec<_>>();
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut full_page = page(&names, PAGE_SIZE);
+        full_page.is_full = true;
+        let known = list(&names, PAGE_SIZE);
+        assert_eq!(known.with_new_rows(&full_page), None);
     }
 
     #[test]
