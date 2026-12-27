@@ -1231,7 +1231,8 @@ impl GitHubClient {
     ) -> bool {
         let summary = &pull_request.summary;
         match &summary.head_owner {
-            Some(owner) if owner == &self.repository.owner => {
+            // The owner can be written differently in the address of the remote.
+            Some(owner) if owner.eq_ignore_ascii_case(&self.repository.owner) => {
                 branch == Some(summary.head_ref.as_ref())
             }
             owner => {
@@ -2468,6 +2469,10 @@ mod tests {
         pull_request.summary.head_owner = Some(client.repository().owner.clone());
         assert!(client.is_checked_out(&pull_request, branch, Some("other")));
         assert!(!client.is_checked_out(&pull_request, Some("main"), Some("other")));
+
+        let uppercase_owner = client.repository().owner.to_uppercase();
+        pull_request.summary.head_owner = Some(uppercase_owner.into());
+        assert!(client.is_checked_out(&pull_request, branch, Some("other")));
 
         pull_request.summary.head_owner = Some("someone-else".into());
         assert!(!client.is_checked_out(&pull_request, branch, Some("other")));

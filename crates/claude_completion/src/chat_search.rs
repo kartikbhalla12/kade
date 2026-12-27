@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     ops::Range,
     path::{Path, PathBuf},
     sync::{
@@ -9,6 +10,7 @@ use std::{
 
 use collections::{HashMap, HashSet};
 use gpui::{App, AppContext as _, SharedString, Task};
+use project::agent_server_store::CLAUDE_CONFIG_DIR_VARIABLE;
 use serde_json::Value;
 
 use crate::ClaudeAccount;
@@ -40,9 +42,17 @@ impl Drop for StopOnDrop {
 impl ClaudeAccount {
     /// Where Claude Code keeps the settings and chats of this account.
     pub(crate) fn config_folder(&self) -> PathBuf {
+        self.config_folder_with(std::env::var_os(CLAUDE_CONFIG_DIR_VARIABLE))
+    }
+
+    /// Claude Code inherits the variable when the account has no folder of its own.
+    fn config_folder_with(&self, inherited: Option<OsString>) -> PathBuf {
         match &self.config_dir {
             Some(config_dir) => PathBuf::from(config_dir),
-            None => paths::home_dir().join(".claude"),
+            None => inherited
+                .filter(|config_dir| !config_dir.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| paths::home_dir().join(".claude")),
         }
     }
 
@@ -322,6 +332,26 @@ mod tests {
         assert!(excerpt.starts_with('…') && excerpt.ends_with('…'));
         assert!(!excerpt.contains('\n'));
         assert!(excerpt.chars().count() < 200);
+    }
+
+    #[test]
+    fn test_folder_of_an_account() {
+        let account = |config_dir: Option<&str>| ClaudeAccount {
+            name: "Claude".into(),
+            config_dir: config_dir.map(Into::into),
+        };
+        let default = paths::home_dir().join(".claude");
+        assert_eq!(account(None).config_folder_with(None), default);
+        assert_eq!(account(None).config_folder_with(Some("".into())), default);
+        let inherited = Some("/inherited".into());
+        assert_eq!(
+            account(None).config_folder_with(inherited.clone()),
+            PathBuf::from("/inherited")
+        );
+        assert_eq!(
+            account(Some("/work")).config_folder_with(inherited),
+            PathBuf::from("/work")
+        );
     }
 
     #[test]

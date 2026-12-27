@@ -144,6 +144,8 @@ impl SideChat {
     fn handle_event(&mut self, event: SideChatEvent, cx: &mut Context<Self>) {
         if let SideChatEvent::Closed { .. } = &event {
             self.session = None;
+            // Nothing confirms the stop any more, and the next answer is not the stopped one.
+            self.is_stopping = false;
         }
         let Some(exchange) = self
             .exchanges
@@ -799,6 +801,11 @@ impl SideChat {
             state: AnswerState::Working,
         });
         cx.notify();
+    }
+
+    /// Like `stop`, which needs Claude to run.
+    pub(super) fn stop_for_test(&mut self) {
+        self.is_stopping = true;
     }
 
     pub(super) fn receive_for_test(&mut self, event: SideChatEvent, cx: &mut Context<Self>) {
