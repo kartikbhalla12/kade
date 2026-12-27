@@ -1,6 +1,6 @@
 use super::*;
 use crate::completion_provider::{AgentContextSelection, AgentContextSource};
-use crate::mention_set::selection_uri;
+use crate::mention_set::{is_raster_image_path, preview_image, selection_uri};
 use gpui::{EntityId, deferred};
 use markdown::FinishedSelection;
 use text::OffsetRangeExt as _;
@@ -442,6 +442,9 @@ struct ContextDescription {
     name: SharedString,
     details: String,
     tooltip: SharedString,
+    /// Opened with a click. Text of a terminal has nothing to open.
+    uri: Option<MentionUri>,
+    image: Option<ProjectPath>,
 }
 
 fn describe_context(
@@ -458,6 +461,8 @@ fn describe_context(
                 name: name.into(),
                 details,
                 tooltip: uri.tooltip_text().unwrap_or_else(|| "Selected text".into()),
+                uri: Some(uri),
+                image: None,
             })
         }
         AddedContext::TerminalText(text) => Some(ContextDescription {
@@ -468,21 +473,32 @@ fn describe_context(
                 count => format!("{count} lines"),
             },
             tooltip: "Text from a terminal".into(),
+            uri: None,
+            image: None,
         }),
         AddedContext::Path { path, .. } => {
             let abs_path = project.absolute_path(path, cx)?;
             let is_folder = project
                 .entry_for_path(path, cx)
                 .is_some_and(|entry| entry.is_dir());
+            let is_image = !is_folder && is_raster_image_path(&abs_path, cx);
             Some(ContextDescription {
                 icon: if is_folder {
                     IconName::Folder
+                } else if is_image {
+                    IconName::Image
                 } else {
                     IconName::File
                 },
                 name: abs_path.file_name()?.to_string_lossy().into_owned().into(),
                 details: String::new(),
                 tooltip: abs_path.to_string_lossy().into_owned().into(),
+                image: is_image.then(|| path.clone()),
+                uri: Some(if is_folder {
+                    MentionUri::Directory { abs_path }
+                } else {
+                    MentionUri::File { abs_path }
+                }),
             })
         }
     }
@@ -736,7 +752,7 @@ impl ThreadView {
                 .children(
                     added
                         .into_iter()
-                        .map(|(id, description)| Self::render_added_chip(id, description, cx)),
+                        .map(|(id, description)| self.render_added_chip(id, description, cx)),
                 )
                 .when(ids.len() >= ITEMS_TO_CLEAR_AT_ONCE, |this| {
                     this.child(
@@ -761,6 +777,7 @@ impl ThreadView {
     }
 
     fn render_added_chip(
+        &self,
         id: usize,
         description: ContextDescription,
         cx: &mut Context<Self>,
@@ -770,7 +787,12 @@ impl ThreadView {
             name,
             details,
             tooltip,
+            uri,
+            image,
         } = description;
+        let workspace = self.workspace.clone();
+        let image = image.zip(self.project.upgrade());
+        let label = name.clone();
         h_flex()
             .id(("added-context", id))
             .debug_selector(|| "added-context-chip".into())
@@ -787,7 +809,7 @@ impl ThreadView {
             .child(
                 div()
                     .min_w_0()
-                    .child(Label::new(name).size(LabelSize::Small).truncate()),
+                    .child(Label::new(name).size(LabelSize::Small).truncate_middle()),
             )
             .when(!details.is_empty(), |this| {
                 this.child(
@@ -805,10 +827,24 @@ impl ThreadView {
                     .icon_color(Color::Muted)
                     .aria_label("Remove from your message")
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        // The chip itself would open what was just removed.
+                        cx.stop_propagation();
                         this.remove_context(&[id], cx);
                     })),
             )
-            .tooltip(Tooltip::text(tooltip))
+            .map(|this| match image {
+                Some((path, project)) => this.hoverable_tooltip(move |_, cx| {
+                    preview_image(&project, path.clone(), label.clone(), cx)
+                }),
+                None => this.tooltip(Tooltip::text(tooltip)),
+            })
+            .when_some(uri, |this, uri| {
+                this.cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().colors().element_hover))
+                    .on_click(move |_, window, cx| {
+                        crate::ui::open_mention_uri(uri.clone(), &workspace, window, cx);
+                    })
+            })
             .into_any_element()
     }
 

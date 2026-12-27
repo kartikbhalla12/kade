@@ -95,9 +95,9 @@ impl RenderOnce for MentionCrease {
         let tooltip = self.tooltip;
         let image_preview = self.image_preview;
 
-        let button_height = DefiniteLength::Absolute(AbsoluteLength::Pixels(
-            px(window.line_height().into()) - px(1.),
-        ));
+        // Shorter than the line, so that chips on lines below each other don't touch.
+        let chip_height = (window.line_height() * 0.8).round();
+        let button_height = DefiniteLength::Absolute(AbsoluteLength::Pixels(chip_height));
 
         // The theme's element colors can be the same as the message bubble around the chip, so its
         // colors come from the text, which stands out from any background.
@@ -125,6 +125,7 @@ impl RenderOnce for MentionCrease {
                     .gap_1()
                     .font(buffer_font)
                     .text_size(font_size)
+                    .line_height(chip_height)
                     .child(
                         Icon::from_path(self.icon.clone())
                             .size(IconSize::XSmall)
@@ -172,7 +173,7 @@ impl RenderOnce for MentionCrease {
     }
 }
 
-fn open_mention_uri(
+pub(crate) fn open_mention_uri(
     mention_uri: MentionUri,
     workspace: &WeakEntity<Workspace>,
     window: &mut Window,

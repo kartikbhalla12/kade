@@ -1118,7 +1118,7 @@ fn image_format_from_external_content(format: image::ImageFormat) -> Option<Imag
 
 // Case-insensitive so that e.g. `foo.PNG` is recognized the same as `foo.png`.
 // SVG is excluded because it is handled separately.
-fn is_raster_image_path(path: &Path, cx: &App) -> bool {
+pub(crate) fn is_raster_image_path(path: &Path, cx: &App) -> bool {
     let Some(extension) = path.extension().and_then(OsStr::to_str) else {
         return false;
     };
@@ -1495,6 +1495,31 @@ struct ImageHover {
     label: SharedString,
     image: Option<Arc<Image>>,
     _task: Task<()>,
+}
+
+/// Shows an image of the project while the mouse is over something.
+pub(crate) fn preview_image(
+    project: &Entity<Project>,
+    path: ProjectPath,
+    label: SharedString,
+    cx: &mut App,
+) -> gpui::AnyView {
+    let image = project.update(cx, |project, cx| project.open_image(path, cx));
+    cx.new(|cx| ImageHover {
+        label,
+        image: None,
+        _task: cx.spawn(async move |this, cx| {
+            let Some(image) = image.await.log_err() else {
+                return;
+            };
+            this.update(cx, |this: &mut ImageHover, cx| {
+                this.image = Some(image.read(cx).image.clone());
+                cx.notify();
+            })
+            .ok();
+        }),
+    })
+    .into()
 }
 
 impl Render for ImageHover {

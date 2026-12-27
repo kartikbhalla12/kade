@@ -11658,6 +11658,19 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(rows, 2, "the space after the chip must not wrap");
+
+        let line_height = message_editor.update_in(cx, |message_editor, window, cx| {
+            message_editor.editor().update(cx, |editor, cx| {
+                editor
+                    .style(cx)
+                    .text
+                    .line_height_in_pixels(window.rem_size())
+            })
+        });
+        assert!(
+            line_height - chip.size.height >= px(3.),
+            "chips on lines below each other must not touch: {line_height:?}, {chip:?}"
+        );
     }
 
     #[gpui::test]
@@ -18421,7 +18434,7 @@ pub(crate) mod tests {
             .to_vec();
         conversation_view.update_in(cx, |view, window, cx| {
             view.insert_dragged_files(paths.clone(), Vec::new(), window, cx);
-            view.insert_dragged_files(paths, Vec::new(), window, cx);
+            view.insert_dragged_files(paths.clone(), Vec::new(), window, cx);
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("added-context-chip").is_some());
@@ -18455,6 +18468,23 @@ pub(crate) mod tests {
             );
         });
         assert!(cx.debug_bounds("added-context-chip").is_none());
+
+        // A click shows the file.
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.insert_dragged_files(paths[..1].to_vec(), Vec::new(), window, cx);
+        });
+        cx.run_until_parked();
+        let open_path = |cx: &mut VisualTestContext| {
+            conversation_view.read_with(cx, |view, cx| {
+                let workspace = view.workspace.upgrade()?;
+                workspace.read(cx).active_item(cx)?.project_path(cx)
+            })
+        };
+        assert_eq!(open_path(cx), None);
+        let chip = cx.debug_bounds("added-context-chip").expect("chip");
+        cx.simulate_click(chip.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(open_path(cx).as_ref(), paths.first());
     }
 
     #[gpui::test]
