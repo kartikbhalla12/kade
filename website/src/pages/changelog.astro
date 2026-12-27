@@ -1,6 +1,7 @@
 ---
 import { Marked } from "marked";
 import Base from "../layouts/Base.astro";
+import { breadcrumbs } from "../lib/structured";
 import { releases } from "../lib/releases";
 // The release notes also repeat how to install Kade, which the home page explains.
 const marked = new Marked();
@@ -22,7 +23,8 @@ const entries = releases.map((release) => ({
 }));
 const format = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 ---
-<Base title="What’s new in Kade" description="Every version of Kade and what changed in it.">
+<Base title={`Kade changelog: what’s new in ${entries[0].version}`} description={`What changed in Kade ${entries[0].version} and every version before it. Kade is a free code editor built around Claude Code, for macOS and Windows.`}
+  data={[breadcrumbs("Changelog", "/changelog")]}>
   <h1>Changelog</h1>
   <div class="row"><p>Kade doesn’t update itself. Download the newest version and install it over the old one. Your settings and chats stay.</p><a class="b" href="/#get">Get Kade {entries[0].version}</a></div>
   {entries.map((entry) => (

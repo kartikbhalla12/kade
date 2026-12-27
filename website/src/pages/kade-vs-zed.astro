@@ -1,0 +1,46 @@
+---
+import Guide from "../layouts/Guide.astro";
+const rows = [
+  ["Claude", "Built around Claude Code, with side chats, a chat window and search in all chats", "Works with many agents and models. Claude is one of them"],
+  ["Account", "Your Claude login. No Zed account", "Optional Zed account for its own AI and collaboration"],
+  ["Git", "Changes, commit graph, commits and file history in one panel. Buttons to stage single lines beside the line numbers", "A Git panel, which can group staged and unstaged changes too, and a separate Git graph"],
+  ["Pull requests and Jira", "Panels to read, review and edit them", "Mentions in commits link to the website"],
+  ["Search in a project", "A side panel, like in VS Code", "Results open together in an editor tab"],
+  ["Collaboration", "Removed", "Shared projects and calls"],
+  ["Remote projects", "Removed", "Over SSH"],
+  ["Vim mode, debugger, REPL", "Removed", "Included"],
+  ["Telemetry", "Always off", "Can be turned off"],
+  ["Systems", "macOS with Apple Silicon, 64-bit Windows", "macOS, Windows and Linux"],
+  ["Updates", "You install new versions yourself", "Updates itself"],
+  ["Made by", "One developer", "Zed Industries and its contributors"],
+];
+---
+<Guide path="/kade-vs-zed" short="Kade and Zed" heading="Kade and Zed: what’s different"
+  title="Kade vs Zed: a Zed fork built around Claude Code"
+  description="Kade is a fork of the Zed editor built around Claude Code. See what it adds, what it leaves out, and which of the two editors fits you.">
+  <p class="lead">Kade is a fork of <a href="https://zed.dev">Zed</a>. It keeps Zed’s fast editor, puts Claude Code at the center and leaves out what its author doesn’t need. Both are free and open source.</p>
+  <div class="table">
+    <table>
+      <thead><tr><th scope="col"><span class="hide">Feature</span></th><th scope="col">Kade</th><th scope="col">Zed</th></tr></thead>
+      <tbody>{rows.map(([name, kade, zed]) => <tr><th scope="row">{name}</th><td data-label="Kade">{kade}</td><td data-label="Zed">{zed}</td></tr>)}</tbody>
+    </table>
+  </div>
+
+  <h2>Choose Kade if</h2>
+  <ul>
+    <li>Claude Code is the assistant you use, and you want its chats, sub-agents and limits in the editor.</li>
+    <li>You like how VS Code handles Git, and want to <a href="/#git">stage single lines</a>.</li>
+    <li>You review pull requests or work from Jira issues every day.</li>
+    <li>You have <a href="/claude-code-accounts">more than one Claude account</a>.</li>
+  </ul>
+  <h2>Choose Zed if</h2>
+  <ul>
+    <li>You need Vim mode, the debugger, the REPL for notebooks, remote projects or collaboration.</li>
+    <li>You use Linux, or a Mac with an Intel processor.</li>
+    <li>You use other AI models, or want a company behind your editor.</li>
+  </ul>
+  <h2>Using both</h2>
+  <p>You can install them next to each other. Kade has its own settings. On a Mac, the two share their extensions and language tools.</p>
+  <p class="fine">Compared in December 2026. Zed changes quickly, so see <a href="https://zed.dev/docs">its documentation</a> for what it can do today. Kade is not affiliated with Zed Industries.</p>
+  <p><a class="b" href="/#get">Get Kade</a></p>
+</Guide>

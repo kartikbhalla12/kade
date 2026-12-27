@@ -9,6 +9,8 @@
 
 <p align="center">A fast, Claude-first code editor for macOS and Windows, built on <a href="https://github.com/zed-industries/zed">Zed</a>.</p>
 
+<p align="center"><a href="https://kade.kartikbhalla.dev">Website</a> · <a href="https://kade.kartikbhalla.dev/install">Install</a> · <a href="https://kade.kartikbhalla.dev/changelog">Changelog</a></p>
+
 ![Kade with a file open next to a Claude chat](./docs/kade/screenshot-chat.png)
 
 Kade is a personal fork of Zed. It keeps Zed's speed, makes Git work the way it does in VS Code, and puts Claude Code at the center. It uses your existing Claude login, so there is no API key and no Zed account.

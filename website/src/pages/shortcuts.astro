@@ -1,6 +1,7 @@
 ---
 import Base from "../layouts/Base.astro";
 import { groups } from "../lib/shortcuts";
+import { breadcrumbs } from "../lib/structured";
 import cheatSheet from "../../../docs/kade/shortcuts.pdf?url";
 const windows = groups.filter((group) => group.title === "Windows");
 const mac = groups.filter((group) => group.title !== "Windows");
@@ -9,7 +10,8 @@ const systems = [
   { id: "windows", title: "Windows", groups: windows },
 ];
 ---
-<Base title="Shortcuts in Kade" description="All of Kade's keyboard shortcuts for macOS and Windows, with a cheat sheet to print.">
+<Base title="Kade keyboard shortcuts for Mac and Windows" description="Every keyboard shortcut of the Kade code editor on macOS and Windows: VS Code keys, Claude chats, Git, Jira and Spotify. With a cheat sheet to print."
+  data={[breadcrumbs("Shortcuts", "/shortcuts")]}>
   <h1>Shortcuts</h1>
   <div class="row">
     <p>The shortcuts of VS Code, plus Kade’s own for chats, projects and Git. A dot marks the ones that are Kade’s own or differ from Zed.</p>

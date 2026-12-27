@@ -1,0 +1,42 @@
+---
+import Guide from "../layouts/Guide.astro";
+import { mac, windows, version, REPOSITORY } from "../lib/releases";
+const latest = `${REPOSITORY}/releases/latest`;
+---
+<Guide path="/install" short="Install" heading="Install Kade on Mac and Windows"
+  title={`Install Kade ${version} on Mac and Windows`}
+  description="How to download and install the Kade code editor on macOS and Windows, get past the security warnings, sign in to Claude, and update or remove it.">
+  <p class="lead">Kade is free. You need a Claude account, and a Mac with Apple Silicon or a PC with 64-bit Windows 10 or 11.</p>
+
+  <h2 id="mac">macOS</h2>
+  <p>Needs macOS 12 or later and an Apple chip (M1 or newer).</p>
+  <ol>
+    <li><a href={mac?.url ?? latest}>Download Kade {version} for Mac</a>{mac && ` (${mac.size})`}, open the file and drag Kade to Applications.</li>
+    <li>Open Kade. macOS blocks it, because it isn’t signed with a paid Apple developer account.</li>
+    <li>Go to <b>System Settings → Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>.</li>
+  </ol>
+  <p>You do this once for each version. If macOS says that Kade is damaged, run this in Terminal and open it again:</p>
+  <pre tabindex="0"><code>xattr -dr com.apple.quarantine /Applications/Kade.app</code></pre>
+
+  <h2 id="windows">Windows</h2>
+  {windows ? (
+    <ol>
+      <li><a href={windows.url}>Download Kade {version} for Windows</a> ({windows.size}) and run the installer.</li>
+      <li>If Windows shows “Windows protected your PC”, click <b>More info</b>, then <b>Run anyway</b>. The installer isn’t signed with a paid certificate.</li>
+    </ol>
+  ) : <p>The first Windows version comes with the next release.</p>}
+  <p>iPhone photos (HEIC) and AVIF photos may need extensions from the Microsoft Store. Kade tells you which.</p>
+
+  <h2 id="first-start">First start</h2>
+  <ul>
+    <li><b>Claude:</b> Kade uses the login you already have. If you aren’t signed in, the first chat offers it.</li>
+    <li><b>Claude Code:</b> <a href="https://code.claude.com/docs">install it</a> too, for completions, side chats and the usage display.</li>
+    <li><b>Pull requests:</b> install the <a href="https://cli.github.com">GitHub CLI</a> and sign in with <code>gh auth login</code>.</li>
+    <li><b>Jira:</b> works with Jira Cloud and an <a href="https://id.atlassian.com/manage-profile/security/api-tokens">Atlassian API token</a>.</li>
+    <li><b>Spotify:</b> search, playlists and Liked Songs need Premium and your own Client ID. The player lists the steps.</li>
+  </ul>
+
+  <h2 id="update">Update</h2>
+  <p>Kade doesn’t update itself. Download the newest version, quit Kade and install it over the old one. Your settings and chats stay. The <a href="/changelog">changelog</a> shows what’s new.</p>
+  <p>To check a download, compare it with <code>SHA256.txt</code> in the <a href={latest}>release on GitHub</a>.</p>
+</Guide>

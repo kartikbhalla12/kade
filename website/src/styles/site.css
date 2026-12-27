@@ -225,3 +225,40 @@ kbd { display: inline-block; font: 15px/24px system-ui, sans-serif; color: var(-
 }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* Guides */
+h1.smaller { font-size: clamp(38px, 5.2vw, 68px); line-height: 1.03; max-width: 1000px; }
+.prose { max-width: 760px; padding: 36px 0 20px; color: var(--soft); }
+.prose h2 { font-size: 32px; line-height: 40px; letter-spacing: -.025em; color: var(--ink); margin: 64px 0 14px; }
+.prose p, .prose ul, .prose ol, .prose pre, .table { margin-top: 18px; }
+.prose ul, .prose ol { padding-left: 22px; list-style: disc; }
+.prose ol { list-style: decimal; }
+.prose li { padding: 0 0 8px 4px; }
+.prose li::marker { color: #8b8fa1; }
+.prose b { color: var(--ink); font-weight: 600; }
+.prose a:not(.b), .more a { text-decoration: underline; text-decoration-color: #6c7086; text-underline-offset: 3px; }
+.prose a:not(.b):hover, .more a:hover { color: #fff; }
+.prose .b { margin-top: 22px; }
+.prose .fine { font-size: 15px; line-height: 24px; color: var(--faint); }
+.prose pre { background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; overflow-x: auto; }
+.prose pre code { background: none; padding: 0; font-size: 15px; line-height: 24px; overflow-wrap: normal; color: var(--ink); }
+.table { margin-top: 40px; }
+table { width: 100%; border-collapse: collapse; font-size: 16px; line-height: 24px; text-align: left; }
+th, td { border-top: 1px solid var(--line); padding: 14px 24px 14px 0; vertical-align: top; }
+thead th { border-top: 0; color: var(--ink); font-size: 18px; }
+th { color: var(--ink); font-weight: 600; }
+tbody th { width: 27%; }
+td { width: 36%; }
+.more { margin-top: 28px; }
+
+@media (max-width: 700px) {
+  .prose { padding-top: 24px; }
+  .prose h2 { font-size: 27px; line-height: 34px; margin-top: 52px; }
+  .prose pre { padding: 14px 16px; border-radius: 6px; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table, tbody, tr, tbody th, td { display: block; width: 100%; }
+  tr { border-top: 1px solid var(--line); padding: 16px 0; }
+  tbody th, td { border: 0; padding: 0; }
+  td { display: grid; grid-template-columns: 56px 1fr; margin-top: 6px; }
+  td::before { content: attr(data-label); color: var(--faint); }
+}

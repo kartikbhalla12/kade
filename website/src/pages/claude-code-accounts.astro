@@ -1,0 +1,47 @@
+---
+import Guide from "../layouts/Guide.astro";
+const settings = `{
+  "agent_servers": {
+    "Claude Work": {
+      "type": "custom",
+      "command": "npx",
+      "args": ["-y", "@agentclientprotocol/claude-agent-acp@latest"],
+      "env": { "CLAUDE_CONFIG_DIR": "/Users/you/.claude-work" }
+    }
+  }
+}`;
+---
+<Guide path="/claude-code-accounts" short="Claude accounts" heading="Use several Claude Code accounts, one for each project"
+  title="Use several Claude Code accounts, one per project | Kade"
+  description="Keep a work and a personal Claude Code login on one computer: with CLAUDE_CONFIG_DIR in the terminal, or per project in the Kade editor.">
+  <p class="lead">Claude Code uses one login at a time. If you have one for work and one for yourself, you can keep both on the same computer, without signing out and in again.</p>
+
+  <h2>In the terminal</h2>
+  <p>Claude Code keeps its login, settings and chat history in a folder. The variable <code>CLAUDE_CONFIG_DIR</code> tells it which one to use, so each account can have its own:</p>
+  <pre tabindex="0"><code>CLAUDE_CONFIG_DIR=~/.claude-work claude auth login
+CLAUDE_CONFIG_DIR=~/.claude-work claude</code></pre>
+  <p>An alias saves the typing. You still have to remember which one belongs to which project, and a chat started with one account can’t be found with the other.</p>
+
+  <h2>In Kade</h2>
+  <p><a href="/">Kade</a> is a free code editor built around Claude Code. It remembers the account of each project:</p>
+  <ol>
+    <li>Click the Claude icon in the status bar and choose <b>Add Another Claude Account…</b></li>
+    <li>Type a name, such as Work.</li>
+    <li>Sign in on Claude’s own page. Kade never sees your password.</li>
+  </ol>
+  <p>The first time you open a project, Kade asks which account it should use. New chats, completions and commit messages in that project then use it. The login you already had stays as it is.</p>
+  <ul>
+    <li><b>Change it later:</b> click the Claude icon again. The menu also shows how much of each account’s limit is used.</li>
+    <li><b>Only for one chat:</b> pick another account from the <b>+</b> menu of the chat.</li>
+    <li><b>Older chats:</b> they stay on the account they began with.</li>
+  </ul>
+
+  <h2>Use a folder you already have</h2>
+  <p>If you set up <code>CLAUDE_CONFIG_DIR</code> before, add that folder to Kade’s settings. They are in <code>~/.config/zed-fork/settings.json</code> on a Mac, and in <code>%APPDATA%\Kade</code> on Windows:</p>
+  <pre tabindex="0"><code>{settings}</code></pre>
+  <p>The name is what you see in the menus. Leave <code>CLAUDE_CONFIG_DIR</code> out for the login that the <code>claude</code> command normally uses. Don’t set it to <code>~/.claude</code>: on a Mac, Claude Code treats that as a different login and asks you to sign in again.</p>
+
+  <h2>GitHub accounts too</h2>
+  <p>Kade does the same for GitHub. Each project can have its own account, and the <code>gh</code> command in Kade’s terminals and chats uses it.</p>
+  <p><a class="b" href="/#get">Get Kade</a></p>
+</Guide>

@@ -1,0 +1,10 @@
+---
+import Base from "./Base.astro";
+import { article, breadcrumbs } from "../lib/structured";
+interface Props { title: string; heading: string; short: string; description: string; path: string }
+const { title, heading, short, description, path } = Astro.props;
+---
+<Base title={title} description={description} data={[article(heading, description, path), breadcrumbs(short, path)]}>
+  <h1 class="smaller">{heading}</h1>
+  <div class="prose"><slot /></div>
+</Base>
