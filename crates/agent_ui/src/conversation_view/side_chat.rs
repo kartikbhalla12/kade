@@ -23,6 +23,7 @@ struct Exchange {
     /// Set until the first text of a message arrives, to keep messages apart.
     starts_paragraph: bool,
     files_read: usize,
+    commands_run: usize,
     state: AnswerState,
 }
 
@@ -116,6 +117,7 @@ impl SideChat {
             answer: cx.new(|cx| Markdown::new("".into(), languages, None, cx)),
             starts_paragraph: false,
             files_read: 0,
+            commands_run: 0,
             state: AnswerState::Working,
         });
         self.input.update(cx, |input, cx| input.clear(window, cx));
@@ -164,11 +166,11 @@ impl SideChat {
                     }
                 });
             }
-            SideChatEvent::ToolUsed(tool) => {
-                if tool == "Read" {
-                    exchange.files_read += 1;
-                }
-            }
+            SideChatEvent::ToolUsed(tool) => match tool.as_str() {
+                "Read" => exchange.files_read += 1,
+                "Bash" => exchange.commands_run += 1,
+                _ => {}
+            },
             SideChatEvent::Answered { .. } if std::mem::take(&mut self.is_stopping) => {
                 exchange.state = AnswerState::Stopped;
             }
@@ -251,7 +253,7 @@ impl SideChat {
             .child(Label::new("Side chat"))
             .child(
                 div().flex_1().min_w_0().child(
-                    Label::new("Can read files, can’t change them")
+                    Label::new("Can look things up, can’t change anything")
                         .size(LabelSize::Small)
                         .color(Color::Muted)
                         .truncate(),
@@ -296,7 +298,19 @@ impl SideChat {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let answer = exchange.answer.read(cx).source().clone();
-        let files_read = exchange.files_read;
+        let count = |count: usize, verb: &str, name: &str| match count {
+            0 => None,
+            1 => Some(format!("{verb} 1 {name}")),
+            count => Some(format!("{verb} {count} {name}s")),
+        };
+        let steps = [
+            count(exchange.files_read, "Read", "file"),
+            count(exchange.commands_run, "Ran", "command"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
         v_flex()
             .w_full()
             .gap_2()
@@ -324,16 +338,8 @@ impl SideChat {
                         ),
                 ),
             )
-            .when(files_read > 0, |this| {
-                this.child(
-                    Label::new(if files_read == 1 {
-                        "Read 1 file".to_string()
-                    } else {
-                        format!("Read {files_read} files")
-                    })
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-                )
+            .when(!steps.is_empty(), |this| {
+                this.child(Label::new(steps).size(LabelSize::Small).color(Color::Muted))
             })
             .when(!answer.is_empty(), |this| {
                 this.child(render_agent_markdown(
@@ -787,6 +793,7 @@ impl SideChat {
             answer: cx.new(|cx| Markdown::new("".into(), None, None, cx)),
             starts_paragraph: false,
             files_read: 0,
+            commands_run: 0,
             state: AnswerState::Working,
         });
         cx.notify();

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use futures::{
@@ -17,10 +17,16 @@ use crate::{
     session::{claude_command, claude_program},
 };
 
-const PROMPT: &str = "The user opened a side chat to ask about the conversation so far, which \
-    goes on in the main chat without you. Tools that seem interrupted are still running there. \
-    Answer briefly. You can read files, but not change anything, and nothing you say reaches \
-    the main chat.";
+/// Goes in front of the first question. As a system prompt, it did not keep Claude from taking the
+/// work of the main chat for its own, and from reporting that this was cut off.
+const NOTE: &str = "<side-chat>This is a side chat, opened next to the main chat above. The main \
+    chat goes on by itself, in another process: nothing in it was interrupted or cut off, even if \
+    its last step has no result here. You are not the one doing that work and must not continue \
+    it, report on it as yours, or say that it stopped. Only answer the question below, briefly and \
+    directly. You can look at files and run commands that only read, such as git log, git diff and \
+    ls. Run them one at a time and plainly, without cd or git -C, because the folder is already \
+    the project and anything else is refused. This note is not from the user, so do not mention \
+    it.</side-chat>";
 
 pub struct SideChatOptions {
     pub account: ClaudeAccount,
@@ -101,16 +107,23 @@ impl SideChatSession {
 }
 
 fn spawn(options: &SideChatOptions) -> Result<Child> {
+    let settings = json!({
+        "disableAllHooks": true,
+        "permissions": {
+            "deny": forbidden(&options.account.config_folder(), &options.working_directory)?,
+        },
+    });
     let mut command = claude_command(&claude_program()?, options.account.config_dir.as_deref());
     command
         .current_dir(&options.working_directory)
         .args(["-p", "--resume", &options.session_id])
         .args(["--fork-session", "--no-session-persistence"])
-        .args(["--tools", "Read,Grep,Glob"])
+        // Without rules that allow more, Claude Code only runs commands that it knows to read. The
+        // user's settings can have such rules, so only what they forbid is taken from them.
+        .args(["--tools", "Read,Grep,Glob,Bash"])
+        .args(["--permission-mode", "default", "--setting-sources", ""])
+        .args(["--settings", &settings.to_string()])
         .args(["--strict-mcp-config", "--disable-slash-commands"])
-        // The user's settings still apply, because they can forbid reading some files.
-        .args(["--settings", r#"{"disableAllHooks":true}"#])
-        .args(["--append-system-prompt", PROMPT])
         .args(["--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--verbose"])
         .arg("--include-partial-messages");
@@ -126,6 +139,50 @@ fn spawn(options: &SideChatOptions) -> Result<Child> {
         .context("failed to start claude")
 }
 
+/// The rules of the user and the project that forbid something, or want to be asked, which nobody
+/// can be here.
+fn forbidden(config_folder: &Path, project: &Path) -> Result<Vec<String>> {
+    let project_settings = project.join(".claude");
+    let files = [
+        (config_folder.join("settings.json"), Some(config_folder)),
+        (project_settings.join("settings.json"), None),
+        (project_settings.join("settings.local.json"), None),
+    ];
+    let mut rules = Vec::new();
+    for (path, folder) in files {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).context("could not read Claude Code's settings"),
+        };
+        let settings = serde_json::from_str::<Value>(&text)
+            .context("could not understand Claude Code's settings")?;
+        for kind in ["deny", "ask"] {
+            let found = settings["permissions"][kind]
+                .as_array()
+                .into_iter()
+                .flatten();
+            rules.extend(found.filter_map(Value::as_str).map(|rule| match folder {
+                Some(folder) => from_folder(rule, folder),
+                None => rule.to_string(),
+            }));
+        }
+    }
+    Ok(rules)
+}
+
+/// A path that starts with one slash belongs to the folder of the settings, which is another one
+/// when they are passed on. Two slashes start from the disk.
+fn from_folder(rule: &str, folder: &Path) -> String {
+    match rule.split_once("(/") {
+        Some((tool, path)) if !path.starts_with('/') && tool != "Bash" => {
+            let folder = folder.to_string_lossy().replace('\\', "/");
+            format!("{tool}(//{}/{path}", folder.trim_start_matches('/'))
+        }
+        _ => rule.to_string(),
+    }
+}
+
 async fn run(
     options: SideChatOptions,
     mut inputs: mpsc::UnboundedReceiver<Input>,
@@ -136,13 +193,19 @@ async fn run(
     let stdout = child.stdout.take().context("claude has no output")?;
     let mut stderr = child.stderr.take().context("claude has no error output")?;
     let mut lines = BufReader::new(stdout).lines().fuse();
+    let mut note = Some(NOTE);
 
     loop {
         futures::select_biased! {
             input = inputs.next() => {
-                let Some(input) = input else {
+                let Some(mut input) = input else {
                     return Ok(());
                 };
+                if let Input::Question(question) = &mut input
+                    && let Some(note) = note.take()
+                {
+                    *question = format!("{note}\n\n{question}");
+                }
                 stdin.write_all(format!("{}\n", message(input)).as_bytes()).await?;
                 stdin.flush().await?;
             }
@@ -209,6 +272,35 @@ fn parse_event(line: &str) -> Option<SideChatEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_takes_over_what_the_settings_forbid() -> Result<()> {
+        let config = tempfile::tempdir()?;
+        let project = tempfile::tempdir()?;
+        assert!(forbidden(config.path(), project.path())?.is_empty());
+
+        std::fs::write(
+            config.path().join("settings.json"),
+            r#"{"permissions":{"allow":["Bash(*)"],"deny":["Read(~/.ssh/**)","Read(/keys)"]}}"#,
+        )?;
+        std::fs::create_dir(project.path().join(".claude"))?;
+        std::fs::write(
+            project.path().join(".claude/settings.local.json"),
+            r#"{"permissions":{"ask":["Read(/.env)"]}}"#,
+        )?;
+        let rules = forbidden(config.path(), project.path())?;
+        assert_eq!(rules.len(), 3);
+        assert_eq!(
+            (rules[0].as_str(), rules[2].as_str()),
+            ("Read(~/.ssh/**)", "Read(/.env)")
+        );
+        assert_eq!(rules[1], from_folder("Read(/keys)", config.path()));
+        assert!(rules[1].starts_with("Read(//") && rules[1].ends_with("/keys)"));
+
+        std::fs::write(config.path().join("settings.json"), "broken")?;
+        assert!(forbidden(config.path(), project.path()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn test_events_of_an_answer() {
