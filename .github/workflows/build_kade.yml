@@ -1,5 +1,6 @@
 # Builds the Kade installer for Windows and the DMG for Macs with an Apple chip.
 # Runs for tags that start with "build-", or by hand once this file is on the default branch.
+# Tags that start with "build-windows-" leave out the DMG.
 name: Build Kade
 
 on:
@@ -71,6 +72,7 @@ jobs:
 
   mac:
     name: Mac DMG
+    if: ${{ !startsWith(github.ref_name, 'build-windows-') }}
     runs-on: macos-26
     timeout-minutes: 350
     steps:
