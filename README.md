@@ -18,8 +18,12 @@ Kade is a personal fork of Zed. It keeps Zed's speed, makes Git work the way it 
 ### Claude
 
 - **Chats:** finished work folds into one line, edits show as cards, and any message can be copied, edited or forked into a new chat.
+- **Quick start:** the message box is there right away. A message you send while Claude still starts waits and goes out by itself.
+- **Side chat:** ask about a running chat without interrupting it. It knows the chat, can look things up, and can't change anything.
 - **Sub-agents:** each one has its own row, and its work opens beside the chat.
-- **Chat list:** each project shows its newest chats, including those started in the terminal.
+- **You choose the context:** the open file and the selected lines are offered, and only sent if you add them. Add as many files, folders and lines as you like, and click one to open it.
+- **Chat list:** each project shows its newest chats, including those started in the terminal. Its search also finds what you and Claude wrote.
+- **Chat window:** move the chats to a window of their own, for a second monitor.
 - **Accounts:** works with one Claude login out of the box. With several, choose one for each project. The status bar shows how much of the limit is left.
 - **Completions and commit messages** come from Claude too.
 
@@ -28,21 +32,44 @@ Kade is a personal fork of Zed. It keeps Zed's speed, makes Git work the way it 
 ### Git
 
 - Staged and unstaged changes in separate groups, down to single lines.
+- Stage and restore buttons beside the line numbers, so they never cover the code.
 - A commit graph, a commits view and file history inside the Git panel.
 - The history of a file or of the selected lines, one revision at a time.
 - Checkout, branch, cherry-pick, revert and reset from any commit.
+- Commit and push, or commit and sync, in one click.
+- Images in commits show as images.
+- A GitHub account for each project. `gh` in Kade's terminals and chats uses it too.
 
 ![The Git panel with staged changes and the commit graph](./docs/kade/screenshot-git.png)
 
-### Everything else
+### Pull requests and Jira
 
-- PDFs, videos and phone photos open in a tab.
-- The Kade Mocha Dark theme and a flat layout.
-- Telemetry, collaboration, remote projects, Vim mode, the debugger UI and notebooks are removed.
+- **Pull requests:** read, comment, review, approve and merge them, apply suggestions and check out the branch. Claude can review one, or fix what a comment asks for.
+- **Jira:** search and filter issues, edit their fields, change their status and comment. Photos, videos and audio play inside the issue. "Work on This with Claude" starts a chat about it.
+- Jira keys in commit messages open the issue.
+
+To write a new pull request or issue, Kade opens the browser.
+
+### Search
+
+- A search panel like VS Code's, with files to include and exclude, and replace for one match, one file or everything.
+
+### Files and music
+
+- PDFs, videos, audio files and phone photos (HEIC and AVIF) open in a tab.
+- **Spotify in the status bar:** play, pause, skip and shuffle. After a login with Spotify Premium, also search, playlists, Liked Songs, what is up next and your devices. On Windows, Kade can play the music without the Spotify app.
+
+### Look
+
+- The Kade Mocha Dark theme, a flat layout and one set of thin icons.
+
+### Removed
+
+- Telemetry, collaboration, remote projects, Vim mode, the debugger UI and notebooks.
 
 ## Shortcuts
 
-Kade can use VS Code's shortcuts, plus a few of its own for chats, projects and Git. See [all shortcuts and how to set them up](./docs/kade/shortcuts.md), or print the [one-page PDF](./docs/kade/shortcuts.pdf).
+Kade can use VS Code's shortcuts, plus a few of its own for chats, projects and Git, which are built in. See [all shortcuts](./docs/kade/shortcuts.md), or print the [one-page PDF](./docs/kade/shortcuts.pdf).
 
 [![Kade shortcuts cheat sheet](./docs/kade/shortcuts.png)](./docs/kade/shortcuts.pdf)
 

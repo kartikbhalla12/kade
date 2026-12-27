@@ -120,11 +120,11 @@ removing Zed's own agent.
   the outline panel's list of its results. When Zed changes that file, a merge says it was deleted
   here: keep it deleted.
 - **Inline assist:** see "Inline assist" below. Needs a mockup and a yes first.
-- **Search inside past chats:** possible after all. The adapter can't do it, but the chats are files
-  (`<account's folder>/projects/*/*.jsonl`). A simple script searched 874 chats (836 MB) in 0.9 to 3.7 s on
-  one thread. The search field of the chat list would show title matches at once, and below them chats
-  with a match in the text, each with the line it was found in. Only messages, not tool output. The format
-  is Claude Code's own and can change.
+- **Search inside past chats:** built, waiting for the user to try it. The search field of the chat list also
+  finds what the user and Claude wrote, from three letters on, in the projects of the list. Titles show at
+  once. A result opens the find bar at the last place in the chat. It reads Claude Code's own files
+  (`claude_completion/src/chat_search.rs`), whose format can change, so a result that is missing can mean
+  that. Not searched: output of tools, chats of Zed's own agent.
 - **Remove Zed's own agent:** see "Removing Zed's own agent" below.
 
 ### Inline assist
@@ -188,7 +188,7 @@ The model is the Claude desktop app. Kade is only a wrapper around Claude Code, 
 - **Context** (`context_chips.rs`): nothing is sent unless the user adds it. The selection, terminal text
   and the open file are only offered, except for stray characters and matches of the find bar. Added lines,
   files and folders are in a row above the message box and go with the next message. Files are read when it
-  is sent. `@` mentions and pasted images stay in the text. Added items are lost when Kade restarts.
+  is sent. A click on an added item opens it, and images show a preview. `@` mentions and pasted images stay in the text. Added items are lost when Kade restarts.
 - **Escape** (`stop_confirmation.rs`): only a second press within 3 seconds stops the agent.
 - **Sub-agents** (`subagent_strip.rs`, `subagent_side_view.rs`): a row each above the message box, and
   their work opens beside the chat from 900 pixels wide, otherwise in its place.
@@ -385,7 +385,7 @@ tried yet, so test each one with a small program before building on it.
   becomes an image. 1080p at 60 frames a second kept up in a test. Larger videos are made smaller.
 
 GitHub Actions: `build_kade.yml` builds the Windows installer and the Mac DMG, and runs a few checks, for
-tags that start with `build-`. "Run workflow" appears once the file is on `dev`. The files are attached
+tags that start with `build-`. Tags that start with `build-windows-` leave out the DMG, because free Mac runners are often not available. "Run workflow" appears once the file is on `dev`. The files are attached
 to the run, unsigned. Zed's own workflows stay in `.github/workflows` for easier merging, but are turned
 off in the repository's settings. After merging from Zed, turn off new ones too.
 
@@ -434,6 +434,11 @@ Check:
 
 Build:
 
+- **Spotify player fixes.** Shuffle shows at once what was clicked, and an older answer from Spotify
+  doesn't undo it for 3 seconds. Liked Songs stopped at 50: a full page now always asks for the next one.
+  The lists have a scrollbar. A click on a playlist opens its songs (mockup 35), and a click on a song
+  plays the playlist from there. Spotify gives apps only the songs of the user's own playlists. Tested with
+  made-up answers only, not with a real account.
 - **Spotify without the app.** The first test worked: in a hidden WKWebView, opened with
   `loadHTMLString` and an `https` base address, Spotify's player starts, finds FairPlay and asks for the
   login. Whether a song plays needs the user's Premium login, with the test in
@@ -443,8 +448,12 @@ Build:
 - **Side chat,** for both systems: built, waiting for the user to try it. Not tried on Windows. The view is
   `conversation_view/side_chat.rs`, the connection `claude_completion/src/side_chat.rs`.
   - It runs the user's `claude` on a copy of the chat that is never saved (`--resume --fork-session
-    --no-session-persistence`), with only the tools Read, Grep and Glob, and without hooks. One process
-    answers all questions, so follow-ups work. The settings still apply, because they can forbid files.
+    --no-session-persistence`), without hooks. One process answers all questions, so follow-ups work.
+  - It has Read, Grep, Glob and Bash. Claude Code itself refuses commands that change something, as long
+    as no rule allows them. So the user's settings are not loaded (`--setting-sources ""`), and only what
+    they forbid is passed on (`forbidden`). Tried: seven ways to write were all refused.
+  - A note in front of the first question says that the main chat goes on. As a system prompt it did not
+    help: Claude said that its work was cut off.
   - It knows the chat as it was at the first question. Clearing it takes a new copy.
   - Only one question at a time. Stop waits until Claude confirms, or the next question could get the old
     answer.
@@ -468,7 +477,16 @@ waiting for the user to try them. Not tried on Windows.
 - **Attached files in sent messages.** The chip (`mention_crease.rs`) takes its colours from the text,
   because theme colours can be the same as the bubble. A long name is shortened in the middle
   (`fit_to_editor` in `FoldPlaceholder`), and the preview of an image shows the full name. The gap below
-  a long name came from the space after it, which wrapped to a line of its own.
+  a long name came from the space after it, which wrapped to a line of its own. The chip is shorter
+  than its line, so that chips below each other have space between them.
+- **Buttons no longer cover the text beside them.** Icon buttons grow with the font size and the density,
+  so a space for one must never be a fixed number of pixels: use `IconSize::square`. Fixed in tabs, the
+  arrow of the search panel, macOS window tabs and the text fields in the settings.
+- **Stage and Restore no longer cover the code** (mockup 34, option A, like VS Code). In diff views, `+`
+  and `↶` are in a strip beside the line numbers (`gutter_button_count` in `DiffHunkRenderer`), and a
+  staged change shows a tick there, or `−` with the mouse on it. In a normal file, an expanded change has
+  a bar above it with the same buttons (`sync_diff_hunk_bars` in `editor/src/git.rs`). A staged change
+  must be unstaged before it can be restored. The agent's Keep and Reject still float in its diff tab.
 - In One Light the message bubble has the same colour as the panel, so it can't be seen. Not fixed.
 
 ## Decisions
@@ -487,6 +505,9 @@ waiting for the user to try them. Not tried on Windows.
   type is `kade` everywhere. "Zed Agent", "Zed Pro" and the Zed keymap also keep theirs.
 - Removed: Zed sign-in, collaboration, Vim mode, the debugger UI, notebooks, SSH/WSL/dev container
   projects, every other completion provider, and the Cursor agent.
+- Audio files (MP3, WAV, M4A, AAC, FLAC) play in a tab and in Jira issues, through the same player as
+  videos (`AudioDetails` in `media_viewer/src/video.rs`). Tried on the Mac in tabs, not in Jira and not on
+  Windows. A waveform was left out for now.
 - `crates/media_viewer` shows PDFs and videos with the system's own decoders, so it only works on macOS
   and Windows, and only for formats that the system supports.
   HEIC and AVIF photos are converted in `project/src/image_store.rs` and use the image viewer.
