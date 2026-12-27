@@ -1,0 +1,70 @@
+---
+import Base from "../layouts/Base.astro";
+import { groups } from "../lib/shortcuts";
+import cheatSheet from "../../../docs/kade/shortcuts.pdf?url";
+const windows = groups.filter((group) => group.title === "Windows");
+const mac = groups.filter((group) => group.title !== "Windows");
+const systems = [
+  { id: "mac", title: "macOS", groups: mac },
+  { id: "windows", title: "Windows", groups: windows },
+];
+---
+<Base title="Shortcuts in Kade" description="All of Kade's keyboard shortcuts for macOS and Windows, with a cheat sheet to print.">
+  <h1>Shortcuts</h1>
+  <div class="row">
+    <p>The shortcuts of VS Code, plus Kade’s own for chats, projects and Git. A dot marks the ones that are Kade’s own or differ from Zed.</p>
+    <a class="alt" href={cheatSheet}>Print the Mac cheat sheet (PDF)</a>
+  </div>
+  <div class="find" hidden>
+    <label for="filter">Find a shortcut</label>
+    <input id="filter" type="search" placeholder="stage, chat, F12…" autocomplete="off" />
+    <p id="found" role="status"></p>
+  </div>
+  {systems.map((system) => (
+    <section class="system" id={system.id}>
+      <h2>{system.title}</h2>
+      {system.id === "mac"
+        ? <p class="soft">These assume VS Code’s keymap. To use it, add <code>"base_keymap": "VSCode"</code> to <code>~/.config/zed-fork/settings.json</code>.</p>
+        : <p class="soft">Kade’s own shortcuts on Windows. They are built in, and everything else follows Zed’s keymap for Windows.</p>}
+      <div class="groups">
+        {system.groups.map((group) => (
+          <div class="group">
+            {system.groups.length > 1 && <h3>{group.title.replace("⌘K, then G, then…", "press ⌘K, then G, then the key")}</h3>}
+            <dl>
+              {group.shortcuts.map((shortcut) => (
+                <div><dt>{shortcut.action.split(" ").slice(0, -1).join(" ")}{" "}<span class="last">{shortcut.action.split(" ").at(-1)}{shortcut.own && <span class="own" title="Kade’s own"><span class="hide"> (Kade’s own)</span></span>}</span></dt><dd set:html={shortcut.keys} /></div>
+              ))}
+            </dl>
+          </div>
+        ))}
+      </div>
+    </section>
+  ))}
+  <script>
+    const box = document.querySelector<HTMLElement>(".find")!;
+    const input = document.querySelector<HTMLInputElement>("#filter")!;
+    const found = document.querySelector<HTMLElement>("#found")!;
+    box.hidden = false;
+    input.addEventListener("input", () => {
+      const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+      let count = 0;
+      for (const system of document.querySelectorAll<HTMLElement>(".system")) {
+        let inSystem = 0;
+        for (const group of system.querySelectorAll<HTMLElement>(".group")) {
+          const title = group.querySelector("h3")?.textContent ?? "";
+          let inGroup = 0;
+          for (const row of group.querySelectorAll<HTMLElement>("dl > div")) {
+            const text = `${title} ${row.textContent}`.toLowerCase();
+            row.hidden = !words.every((word) => text.includes(word));
+            if (!row.hidden) inGroup++;
+          }
+          group.hidden = inGroup === 0;
+          inSystem += inGroup;
+        }
+        system.hidden = inSystem === 0;
+        count += inSystem;
+      }
+      found.textContent = words.length === 0 ? "" : count === 0 ? "Nothing found" : `${count} found`;
+    });
+  </script>
+</Base>

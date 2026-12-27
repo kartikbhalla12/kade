@@ -1,0 +1,66 @@
+---
+import "../styles/site.css";
+import font from "../assets/host-grotesk.woff2?url";
+import Logo from "../components/Logo.astro";
+import { REPOSITORY } from "../lib/releases";
+interface Props { title: string; description: string; home?: boolean; noindex?: boolean }
+const { title, description, home = false, noindex = false } = Astro.props;
+const path = Astro.url.pathname.replace(/(\/index)?\.html$/, "").replace(/\/$/, "");
+const canonical = new URL(path || "/", Astro.site);
+const current = (href: string) => (path === href ? "page" : undefined);
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={canonical} />}
+    <meta name="theme-color" content="#09090f" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preload" href={font} as="font" type="font/woff2" crossorigin />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Kade" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={new URL("/og.png", Astro.site)} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Kade, a fast code editor built around Claude Code and Git" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="w">
+      <a class="home" href="/" aria-label="Kade home"><Logo /></a>
+      <nav aria-label="Main">
+        <a class="section" href="/#claude">Claude</a>
+        <a class="section" href="/#git">Git</a>
+        <a class="section" href="/#work">Pull requests and Jira</a>
+        <a href="/shortcuts" aria-current={current("/shortcuts")}>Shortcuts</a>
+        <a href="/changelog" aria-current={current("/changelog")}>Changelog</a>
+        <a href={REPOSITORY}>GitHub</a>
+      </nav>
+    </header>
+    <main id="main" class={home ? "landing" : "w page"}><slot /></main>
+    <footer>
+      <div class="w">
+        <p>
+          Kade is built on <a href="https://zed.dev">Zed</a> by Zed Industries and its contributors. It is not affiliated with
+          or endorsed by Zed Industries, Anthropic, GitHub, Atlassian or Spotify. Their names and logos belong to them.
+        </p>
+        <nav aria-label="Footer">
+          <a href="/#get">Download</a>
+          <a href="/shortcuts">Shortcuts</a>
+          <a href="/changelog">Changelog</a>
+          <a href={REPOSITORY}>GitHub</a>
+          <a href={`${REPOSITORY}/blob/dev/LICENSE-GPL`}>License</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

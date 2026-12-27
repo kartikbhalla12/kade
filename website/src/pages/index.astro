@@ -1,0 +1,167 @@
+---
+import Base from "../layouts/Base.astro";
+import Shot from "../components/Shot.astro";
+import Features from "../components/Features.astro";
+import Labels from "../components/Labels.astro";
+import { mac, windows, version, REPOSITORY } from "../lib/releases";
+import hero from "../assets/hero.webp";
+import heroPhone from "../assets/hero-phone.webp";
+import sidechat from "../assets/sidechat.webp";
+import sidechatPhone from "../assets/sidechat-phone.webp";
+import chatsearch from "../assets/chatsearch.webp";
+import stage from "../assets/stage.webp";
+import stagePhone from "../assets/stage-phone.webp";
+import panel from "../assets/panel.webp";
+import review from "../assets/review.webp";
+import reviewPhone from "../assets/review-phone.webp";
+import jira from "../assets/jira.webp";
+import jiraPhone from "../assets/jira-phone.webp";
+import search from "../assets/search.webp";
+import replace from "../assets/replace.webp";
+import spotify from "../assets/spotify.webp";
+const latest = `${REPOSITORY}/releases/latest`;
+---
+<Base home title="Kade: a code editor built around Claude Code and Git"
+  description="Kade is a free, open source fork of Zed with Claude Code chats, a VS Code style Git panel, pull requests and Jira. It uses the Claude login you already have.">
+  <div class="w">
+    <h1>A fast code editor built around Claude Code and&nbsp;Git</h1>
+    <div class="row">
+      <p>Kade is a free, open source fork of Zed. It uses the Claude login you already have, so there is no API key and no Zed account.</p>
+      <div class="buttons">
+        <a class="alt" href="#windows">{windows ? "Get it for Windows" : "Windows: coming soon"}</a>
+        <a class="b" href="#get">Download for Mac</a>
+      </div>
+    </div>
+    <Features />
+    <figure><Shot image={hero} phone={heroPhone} alt="Kade with a file open on the left, a Claude chat with its edits in the middle and the chat list on the right" eager /><Labels /></figure>
+    <ol class="key" id="clean">
+      <li><b>Folded work</b>What Claude finished takes one line.</li>
+      <li><b>Edits as cards</b>See the change, then open the file.</li>
+      <li><b>Your context</b>The open file is only sent if you add it.</li>
+      <li><b>Claude limit</b>How much is used, and when it resets.</li>
+      <li><b>Chat list</b>With chats you started in the terminal.</li>
+    </ol>
+  </div>
+
+  <section class="w" id="claude">
+    <div class="head"><h2>Ask about the work while Claude does&nbsp;it</h2><p class="lead">A side chat knows the running chat and can read your files. It can’t change anything, and it doesn’t interrupt.</p></div>
+    <Shot image={sidechat} phone={sidechatPhone} alt="A side chat with two questions and answers next to a running chat" />
+    <div class="two after">
+      <dl>
+        <div><dt>Sub-agents</dt><dd>Each one has its own row. Click it to follow the work beside the chat.</dd></div>
+        <div><dt>Search in chats</dt><dd>Finds what you and Claude wrote, and opens the chat at that message.</dd></div>
+        <div id="popout"><dt>Second monitor</dt><dd>Move the chats to a window of their own. Files you click open in the other one.</dd></div>
+        <div><dt>Edit and fork</dt><dd>Change an earlier message, or continue from it in a new chat.</dd></div>
+        <div id="accounts"><dt>Several accounts</dt><dd>One Claude login for work, one for home. Each project remembers its own.</dd></div>
+        <div><dt>While you type</dt><dd>Completions and commit messages come from Claude too.</dd></div>
+      </dl>
+      <Shot image={chatsearch} alt="The chat list, searched for the word discount, with matches in titles and messages" />
+    </div>
+  </section>
+
+  <section class="w two" id="git">
+    <div>
+      <h2>Stage one line, not the whole file</h2>
+      <p class="lead below">The buttons to stage and restore sit beside the line numbers, so they never cover the code you are reading.</p>
+      <Shot image={stage} phone={stagePhone} alt="A changed line with its stage and restore buttons to the left of the line number" />
+      <dl class="after-small">
+        <div><dt>Two groups</dt><dd>Staged and unstaged changes stay apart, as in VS Code.</dd></div>
+        <div><dt>Commit graph</dt><dd>Check out, branch, cherry-pick, revert or reset from any commit.</dd></div>
+        <div><dt>Line history</dt><dd>Select a few lines and step through every revision of them.</dd></div>
+        <div><dt>GitHub accounts</dt><dd>One for each project. The gh command uses it too.</dd></div>
+      </dl>
+    </div>
+    <Shot image={panel} alt="The Git panel with staged and unstaged changes, the commit graph and the history of a file" />
+  </section>
+
+  <section id="work">
+    <div class="w head"><h2>Review pull requests next to the code</h2><p class="lead">Read, comment, approve and merge without a browser tab. If a comment asks for a fix, hand it to Claude.</p></div>
+    <div class="band"><Shot plain image={review} phone={reviewPhone} alt="The changed files of a pull request, with the menu to comment, approve or request changes" /></div>
+    <div class="w cols3">
+      <div><h3>Apply suggestions</h3><p>One click puts a reviewer’s suggestion into the file.</p></div>
+      <div><h3>Review with Claude</h3><p>Get a first read of the changes before you start.</p></div>
+      <div><h3>Check out the branch</h3><p>Run it, with the review still open in its tab.</p></div>
+    </div>
+  </section>
+
+  <section class="jira">
+    <div>
+      <h2>Start from the Jira issue</h2>
+      <p class="lead below-small">“Work on This with Claude” opens a chat that already knows the issue.</p>
+      <p class="soft">Search and filter issues, edit their fields, change the status and comment. Photos, videos and audio play inside the issue, and Jira keys in commit messages open it.</p>
+    </div>
+    <Shot image={jira} phone={jiraPhone} alt="A Jira issue open in Kade, with its description, subtasks and attachments" />
+  </section>
+
+  <section class="w search" id="search">
+    <div>
+      <h2>Search that stays open</h2>
+      <p class="lead below-small">Results sit in a panel, so you can go through them while you edit.</p>
+      <p class="soft">Choose which files to include or leave out, <code>node_modules</code> too. Replace one match, one file or everything, and see each change first.</p>
+    </div>
+    <Shot image={search} alt="The search panel, limited to changed files in the src folder" />
+    <Shot image={replace} alt="The search panel previewing a replacement in two files" />
+  </section>
+
+  <section class="w small" id="spotify">
+    <Shot image={spotify} alt="The Spotify player with playlists" />
+    <div>
+      <h2>Fewer reasons to leave the window</h2>
+      <dl class="after-small">
+        <div><dt>Spotify</dt><dd>Play, pause and skip from the status bar. With Premium, also search, playlists, Liked Songs and devices.</dd></div>
+        <div><dt>PDFs and video</dt><dd>They open in a tab, like any other file. So do audio files.</dd></div>
+        <div><dt>Phone photos</dt><dd>HEIC and AVIF open too. Windows may need an extension from the Microsoft Store for them.</dd></div>
+        <div><dt>VS Code shortcuts</dt><dd>Keep the ones you know. Kade adds a few for chats, projects and Git. <a href="/shortcuts">See them all</a></dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="w"><p class="out"><b>What Kade leaves out of Zed:</b> telemetry, collaboration, remote projects, Vim mode, the debugger and notebooks. If you need those, <b>Zed is the better choice.</b></p></section>
+
+  <section class="w faq">
+    <h2>Questions</h2>
+    <dl>
+      <div><dt>What does it cost?</dt><dd>Kade is free. You need a Claude account.</dd></div>
+      <div><dt>What else do I need?</dt><dd><a href="https://code.claude.com/docs">Claude Code</a> for completions and side chats, and the <a href="https://cli.github.com">GitHub CLI</a> for pull requests. Jira needs an API token from Atlassian, and the full Spotify player needs Premium and your own Client ID. Kade shows the steps.</dd></div>
+      <div><dt>Can I keep Zed installed?</dt><dd>Yes. Kade has its own settings. On a Mac, the two share their extensions and language tools.</dd></div>
+      <div><dt>Does Kade track me?</dt><dd>No. Kade sends no usage data and no crash reports. What you send to Claude goes to Anthropic, as it does in Claude Code.</dd></div>
+      <div><dt>Can I create pull requests?</dt><dd>Kade opens the browser for new pull requests and Jira issues. You can also ask Claude to do it.</dd></div>
+      <div><dt>Does it update itself?</dt><dd>No. New versions appear in the <a href="/changelog">changelog</a>, and you install them over the old one.</dd></div>
+      <div><dt>Can I read the code?</dt><dd>Yes, it’s <a href={REPOSITORY}>on GitHub</a>, mostly under the GPL like Zed.</dd></div>
+    </dl>
+  </section>
+
+  <section class="w" id="get">
+    <h2>Get Kade</h2>
+    <div class="get">
+      <div id="mac">
+        <h3>macOS</h3>
+        <p>For Macs with Apple Silicon and macOS 12 or later</p>
+        <a class="b" href={mac?.url ?? latest}>Download for Mac</a>
+        <p class="note">Version {version}{mac && `, ${mac.size}`}</p>
+        <ol>
+          <li>Open the file and drag Kade to Applications.</li>
+          <li>Open Kade. macOS blocks it, because it isn’t signed with a paid Apple developer account.</li>
+          <li>Go to System Settings, then Privacy &amp; Security, and click Open Anyway.</li>
+        </ol>
+        <p class="note">If macOS says that Kade is damaged, run this in Terminal and open it again: <code>xattr -dr com.apple.quarantine /Applications/Kade.app</code></p>
+      </div>
+      <div id="windows">
+        <h3>Windows</h3>
+        <p>For 64-bit Windows 10 and 11</p>
+        {windows ? (
+          <a class="b" href={windows.url}>Download for Windows</a>
+          <p class="note">Version {version}, {windows.size}</p>
+          <ol>
+            <li>Run the installer.</li>
+            <li>Windows can show a warning, because the installer isn’t signed with a paid certificate.</li>
+            <li>Click More info, then Run anyway.</li>
+          </ol>
+        ) : (
+          <span class="b off">Coming soon</span>
+          <p class="note">The first Windows version comes with the next release. <a href={`${REPOSITORY}/releases`}>Watch the releases on GitHub</a> to hear about it.</p>
+        )}
+      </div>
+    </div>
+  </section>
+</Base>

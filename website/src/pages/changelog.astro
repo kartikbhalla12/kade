@@ -1,0 +1,34 @@
+---
+import { Marked } from "marked";
+import Base from "../layouts/Base.astro";
+import { releases } from "../lib/releases";
+// The release notes also repeat how to install Kade, which the home page explains.
+const marked = new Marked();
+const entries = releases.map((release) => ({
+  ...release,
+  version: release.tag_name.replace(/^v/, ""),
+  date: new Date(release.published_at),
+  html: marked.parse(
+    release.body
+      .replace(/\r/g, "")
+      .split(/^(?=## )/m)
+      .filter((section) => !/^## (Before you start|Install|License)/.test(section))
+      .join("")
+      .replace(/^## New\s*$/m, "")
+      .replace(/^## /gm, "### ")
+      .replace(/^!\[.*\]\(.*\)\s*$/gm, "")
+      .replace(/^Kade doesn't update itself\..*$/m, ""),
+  ) as string,
+}));
+const format = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+---
+<Base title="What’s new in Kade" description="Every version of Kade and what changed in it.">
+  <h1>Changelog</h1>
+  <div class="row"><p>Kade doesn’t update itself. Download the newest version and install it over the old one. Your settings and chats stay.</p><a class="b" href="/#get">Get Kade {entries[0].version}</a></div>
+  {entries.map((entry) => (
+    <article class="release" id={entry.tag_name}>
+      <header><h2>{entry.version}</h2><time datetime={entry.published_at}>{format.format(entry.date)}</time><a href={entry.html_url}>On GitHub</a></header>
+      <div class="notes" set:html={entry.html} />
+    </article>
+  ))}
+</Base>
