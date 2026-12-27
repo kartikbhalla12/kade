@@ -7,6 +7,7 @@ use buffer_diff::DiffHunkStatus;
 use editor::{
     DiffHunkRenderer, Editor, EditorEvent, SplittableEditor,
     actions::{GoToHunk, GoToPreviousHunk},
+    diff_hunk_button,
 };
 use git::{StageAll, StageAndNext};
 use gpui::{
@@ -57,8 +58,7 @@ impl DiffHunkRenderer for UnstagedDiffHunkRenderer {
         let controls = h_flex()
             .gap_0p5()
             .child(
-                Button::new(("stage", row as u64), "Stage")
-                    .size(ButtonSize::Compact)
+                diff_hunk_button(("stage", row as u64), IconName::Plus)
                     .alpha(if status.is_pending() { 0.66 } else { 1.0 })
                     .tooltip(Tooltip::text("Stage Hunk"))
                     .on_click({
@@ -76,8 +76,7 @@ impl DiffHunkRenderer for UnstagedDiffHunkRenderer {
                     }),
             )
             .child(
-                Button::new(("restore", row as u64), "Restore")
-                    .size(ButtonSize::Compact)
+                diff_hunk_button(("restore", row as u64), IconName::Undo)
                     .tooltip(Tooltip::text("Restore Hunk"))
                     .on_click({
                         let editor = editor.clone();
@@ -101,6 +100,17 @@ impl DiffHunkRenderer for UnstagedDiffHunkRenderer {
             )
             .into_any_element();
         Some(controls)
+    }
+
+    fn gutter_button_count(&self, _editor: &Editor, cx: &App) -> usize {
+        if ProjectSettings::get_global(cx)
+            .git
+            .show_stage_restore_buttons
+        {
+            2
+        } else {
+            0
+        }
     }
 
     fn render_hunk_as_staged(&self, _status: &DiffHunkStatus, _cx: &App) -> bool {

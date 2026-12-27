@@ -5703,8 +5703,9 @@ async fn test_newline_below_with_cursor_on_deleted_hunk(cx: &mut TestAppContext)
     cx.update_editor(|editor, window, cx| {
         editor.change_selections(Default::default(), window, cx, |s| {
             s.select_display_ranges([
-                DisplayPoint::new(DisplayRow(1), 0)..DisplayPoint::new(DisplayRow(1), 0),
-                DisplayPoint::new(DisplayRow(3), 3)..DisplayPoint::new(DisplayRow(3), 3),
+                // The bar of the hunk is in row 1.
+                DisplayPoint::new(DisplayRow(2), 0)..DisplayPoint::new(DisplayRow(2), 0),
+                DisplayPoint::new(DisplayRow(4), 3)..DisplayPoint::new(DisplayRow(4), 3),
             ]);
         });
     });
@@ -5728,8 +5729,8 @@ async fn test_newline_below_with_cursor_on_deleted_hunk(cx: &mut TestAppContext)
     assert_eq!(
         cursors,
         vec![
-            DisplayPoint::new(DisplayRow(1), 0),
-            DisplayPoint::new(DisplayRow(4), 0),
+            DisplayPoint::new(DisplayRow(2), 0),
+            DisplayPoint::new(DisplayRow(5), 0),
         ],
     );
 }
@@ -17029,13 +17030,16 @@ async fn test_fold_function_bodies(cx: &mut TestAppContext) {
         .unindent(),
     );
 
+    // Each hunk has its bar in the row above.
     let expected_display_text = "
         impl A {
+
             // this is an uncommitted comment
 
             fn b() {
                 ⋯
             }
+
 
             // this is another uncommitted comment
 
@@ -33680,7 +33684,7 @@ async fn test_edits_around_expanded_insertion_hunks(
     );
 
     cx.update_editor(|editor, window, cx| {
-        editor.select_up_by_lines(&SelectUpByLines { lines: 5 }, window, cx);
+        editor.select_up_by_lines(&SelectUpByLines { lines: 6 }, window, cx);
         editor.delete_line(&DeleteLine, window, cx);
     });
     executor.run_until_parked();
@@ -33777,7 +33781,7 @@ async fn test_staging_selected_modified_and_deleted_lines(cx: &mut TestAppContex
     cx.run_until_parked();
     cx.update_editor(|editor, window, cx| {
         let snapshot = editor.snapshot(window, cx);
-        assert_eq!(snapshot.text(), "a\nb\nc\nd\ne\nf\n");
+        assert_eq!(snapshot.buffer_snapshot().text(), "a\nb\nc\nd\ne\nf\n");
         editor.change_selections(Default::default(), window, cx, |selections| {
             selections.select_ranges([Point::new(4, 0)..Point::new(4, 1)]);
         });
@@ -35565,6 +35569,29 @@ async fn test_display_diff_hunks(cx: &mut TestAppContext) {
     );
 }
 
+/// Controls that aren't icon buttons float over the text.
+struct FloatingTestControls;
+
+impl DiffHunkRenderer for FloatingTestControls {
+    fn render_hunk_controls(
+        &self,
+        _row: u32,
+        _status: &DiffHunkStatus,
+        _hunk_range: Range<Anchor>,
+        _is_created_file: bool,
+        _editor: &Entity<Editor>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<AnyElement> {
+        Some(div().w(px(50.)).h(px(10.)).into_any_element())
+    }
+}
+
+fn show_floating_diff_hunk_controls(editor: &mut Editor, cx: &mut Context<Editor>) {
+    editor.set_diff_hunk_renderer(Some(Arc::new(FloatingTestControls)), cx);
+    editor.set_expand_all_diff_hunks(cx);
+}
+
 fn diff_hunk_controls_rows(cx: &mut EditorTestContext) -> Vec<DisplayRow> {
     cx.update_editor(|editor, _, _| {
         let map = editor.last_position_map.as_ref().expect("editor was drawn");
@@ -35587,8 +35614,8 @@ async fn test_diff_hunk_controls_avoid_cursor_row(cx: &mut TestAppContext) {
     cx.set_index_text("before\nafter\n");
     cx.set_state("before\nˇadded one\nadded two\nafter\n");
     cx.run_until_parked();
-    cx.update_editor(|editor, window, cx| {
-        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+    cx.update_editor(|editor, _, cx| {
+        show_floating_diff_hunk_controls(editor, cx);
     });
     cx.run_until_parked();
 
@@ -35623,8 +35650,8 @@ async fn test_diff_hunk_controls_avoid_older_cursor_row(cx: &mut TestAppContext)
     // The newest cursor is on the hunk's first row, an older one on the row above.
     cx.set_state("ˇbefore\nˇadded one\nadded two\nafter\n");
     cx.run_until_parked();
-    cx.update_editor(|editor, window, cx| {
-        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+    cx.update_editor(|editor, _, cx| {
+        show_floating_diff_hunk_controls(editor, cx);
     });
     cx.run_until_parked();
 
@@ -35639,8 +35666,8 @@ async fn test_diff_hunk_controls_avoid_followed_cursor_row(cx: &mut TestAppConte
     cx.set_index_text("before\nafter\n");
     cx.set_state("before\nˇadded one\nadded two\nafter\n");
     cx.run_until_parked();
-    cx.update_editor(|editor, window, cx| {
-        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+    cx.update_editor(|editor, _, cx| {
+        show_floating_diff_hunk_controls(editor, cx);
         // While following, the editor's cursor mirrors the leader's and isn't a local one.
         editor.leader_id = Some(CollaboratorId::Agent);
     });
@@ -35661,8 +35688,8 @@ async fn test_diff_hunk_controls_go_below_hunk(cx: &mut TestAppContext) {
     cx.set_head_text("after\nmiddle\nold\n");
     cx.set_index_text("after\nmiddle\nold\n");
     cx.set_state("ˇadded\nafter\nmiddle\nnew\n");
-    cx.update_editor(|editor, window, cx| {
-        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+    cx.update_editor(|editor, _, cx| {
+        show_floating_diff_hunk_controls(editor, cx);
     });
     cx.run_until_parked();
 
@@ -35679,9 +35706,9 @@ async fn test_diff_hunk_controls_hide_over_cursor(cx: &mut TestAppContext) {
     cx.set_index_text("after\nold\n");
     let added_line = "word ".repeat(80);
     cx.set_state(&format!("ˇ{added_line}\nafter\nnew\n"));
-    cx.update_editor(|editor, window, cx| {
+    cx.update_editor(|editor, _, cx| {
         editor.set_soft_wrap_mode(language_settings::SoftWrap::None, cx);
-        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+        show_floating_diff_hunk_controls(editor, cx);
     });
     cx.run_until_parked();
 
@@ -35763,8 +35790,8 @@ async fn test_diff_hunk_controls_skip_block_at_viewport_bottom(cx: &mut TestAppC
         .collect::<String>();
     cx.set_state(&format!("ˇ{added_lines}after\n"));
     cx.run_until_parked();
-    cx.update_editor(|editor, window, cx| {
-        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+    cx.update_editor(|editor, _, cx| {
+        show_floating_diff_hunk_controls(editor, cx);
         let snapshot = editor.buffer.read(cx).snapshot(cx);
         editor.insert_blocks(
             [BlockProperties {
@@ -35801,9 +35828,9 @@ async fn test_diff_hunk_controls_stay_above_horizontal_scrollbar(cx: &mut TestAp
         .map(|ix| format!("added {ix} {}\n", "word ".repeat(80)))
         .collect::<String>();
     cx.set_state(&format!("ˇ{added_lines}after\n"));
-    cx.update_editor(|editor, window, cx| {
+    cx.update_editor(|editor, _, cx| {
         editor.set_soft_wrap_mode(language_settings::SoftWrap::None, cx);
-        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+        show_floating_diff_hunk_controls(editor, cx);
     });
     cx.run_until_parked();
 
@@ -35867,7 +35894,7 @@ async fn test_diff_hunk_controls_with_block_at_viewport_top(cx: &mut TestAppCont
     cx.set_state(&format!("{added_lines}after\n"));
     cx.run_until_parked();
     let block_row = cx.update_editor(|editor, window, cx| {
-        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+        show_floating_diff_hunk_controls(editor, cx);
         let snapshot = editor.buffer.read(cx).snapshot(cx);
         editor.insert_blocks(
             [BlockProperties {
@@ -35920,7 +35947,7 @@ async fn test_diff_hunk_controls_skip_previous_hunk_row(cx: &mut TestAppContext)
             window,
             cx,
         );
-        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+        show_floating_diff_hunk_controls(editor, cx);
     });
     cx.run_until_parked();
 
@@ -35955,29 +35982,114 @@ async fn test_diff_hunk_controls_skip_block_under_sticky_header(cx: &mut TestApp
     );
 }
 
+#[gpui::test]
+async fn test_diff_hunk_buttons_beside_line_numbers(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text("before\nold\nafter\n");
+    cx.set_index_text("before\nold\nafter\n");
+    cx.set_state("ˇbefore\nnew\nafter\n");
+    cx.run_until_parked();
+    let width_without_buttons = cx.update_editor(|editor, _, _| {
+        let map = editor.last_position_map.as_ref().expect("editor was drawn");
+        map.gutter_hitbox.size.width
+    });
+    cx.update_editor(|editor, _, cx| editor.set_expand_all_diff_hunks(cx));
+    cx.run_until_parked();
+
+    let layout = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, _| {
+            let map = editor.last_position_map.as_ref().expect("editor was drawn");
+            let row_height = map.line_height;
+            (
+                map.gutter_hitbox.bounds,
+                row_height,
+                map.diff_hunk_control_bounds.clone(),
+            )
+        })
+    };
+    let (gutter, line_height, controls) = layout(&mut cx);
+    assert!(gutter.size.width > width_without_buttons);
+    assert!(controls.is_empty(), "the mouse and cursor are elsewhere");
+
+    // Over the line number of the added line, the second row of the hunk.
+    cx.simulate_mouse_move(
+        gutter.origin + gpui::point(gutter.size.width - px(20.), line_height * 2.5),
+        None,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let (_, _, controls) = layout(&mut cx);
+    let [(row, buttons)] = controls.as_slice() else {
+        panic!("expected the buttons of the hunk, got {controls:?}");
+    };
+    assert_eq!(*row, DisplayRow(1));
+    assert_eq!(buttons.top(), gutter.top() + line_height);
+    assert!(gutter.left() < buttons.left() && buttons.right() < gutter.right());
+
+    let stage = buttons.origin + gpui::point(buttons.size.width / 4., line_height / 2.);
+    cx.simulate_click(stage, Modifiers::none());
+    cx.run_until_parked();
+    let is_staged = cx.update_editor(|editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        snapshot
+            .buffer_snapshot()
+            .diff_hunks()
+            .all(|hunk| !hunk.status().has_secondary_hunk())
+    });
+    assert!(is_staged, "the first button stages the hunk");
+}
+
+#[gpui::test]
+async fn test_diff_hunk_bar_above_expanded_hunk(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text("one\ntwo\nthree\nfour\nfive\n");
+    cx.set_index_text("one\ntwo\nthree\nfour\nfive\n");
+    // A changed line and a deleted one.
+    cx.set_state("ˇone\nTWO\nthree\nfive\n");
+    cx.run_until_parked();
+    let bar_rows = |cx: &mut EditorTestContext| {
+        cx.run_until_parked();
+        cx.update_editor(|editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            snapshot
+                .blocks_in_range(DisplayRow(0)..DisplayRow(20))
+                .map(|(row, _)| row)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(bar_rows(&mut cx), []);
+
+    cx.update_editor(|editor, window, cx| {
+        editor.expand_all_diff_hunks(&ExpandAllDiffHunks, window, cx);
+    });
+    // one, bar, -two, +TWO, three, bar, -four, five
+    assert_eq!(bar_rows(&mut cx), [DisplayRow(1), DisplayRow(5)]);
+    assert!(cx.debug_bounds("diff-hunk-bar").is_some());
+    cx.update_editor(|editor, _, _| {
+        let map = editor.last_position_map.as_ref().expect("editor was drawn");
+        assert!(map.diff_hunk_control_bounds.is_empty());
+    });
+
+    // The bar follows its hunk, and goes away with it.
+    cx.update_editor(|editor, window, cx| editor.handle_input("zero\n", window, cx));
+    assert_eq!(bar_rows(&mut cx), [DisplayRow(2), DisplayRow(6)]);
+    cx.set_head_text("zero\none\nTWO\nthree\nfour\nfive\n");
+    cx.set_index_text("zero\none\nTWO\nthree\nfour\nfive\n");
+    assert_eq!(bar_rows(&mut cx), [DisplayRow(4)]);
+    cx.update_editor(|editor, window, cx| {
+        editor.collapse_all_diff_hunks(&CollapseAllDiffHunks, window, cx);
+    });
+    assert_eq!(bar_rows(&mut cx), []);
+}
+
 /// Scrolls a block inside a tall hunk to just under the sticky file header, and returns
 /// whether each drawn controls element overlaps a block row.
 async fn controls_overlapping_block_under_sticky_header(
     cx: &mut TestAppContext,
     block_height: u32,
 ) -> Vec<bool> {
-    struct TestControls;
-
-    impl DiffHunkRenderer for TestControls {
-        fn render_hunk_controls(
-            &self,
-            _row: u32,
-            _status: &DiffHunkStatus,
-            _hunk_range: Range<Anchor>,
-            _is_created_file: bool,
-            _editor: &Entity<Editor>,
-            _window: &mut Window,
-            _cx: &mut App,
-        ) -> Option<AnyElement> {
-            Some(div().w(px(50.)).h(px(10.)).into_any_element())
-        }
-    }
-
     let added_lines = (0..30)
         .map(|ix| format!("added {ix}\n"))
         .collect::<String>();
@@ -36007,14 +36119,14 @@ async fn controls_overlapping_block_under_sticky_header(
     cx.simulate_resize(size(px(1000.), 10. * line_height));
 
     let block_row = editor.update_in(cx, |editor, window, cx| {
-        editor.set_diff_hunk_renderer(Some(Arc::new(TestControls)), cx);
+        editor.set_diff_hunk_renderer(Some(Arc::new(FloatingTestControls)), cx);
         let diff = cx.new(|cx| {
             BufferDiff::new_with_base_text("before\nafter\n", &buffer.read(cx).text_snapshot(), cx)
         });
         editor
             .buffer
             .update(cx, |buffer, cx| buffer.add_diff(diff, cx));
-        editor.expand_all_diff_hunks(&Default::default(), window, cx);
+        editor.set_expand_all_diff_hunks(cx);
 
         let snapshot = editor.buffer.read(cx).snapshot(cx);
         editor.insert_blocks(
@@ -46920,8 +47032,8 @@ async fn test_sticky_scroll_with_expanded_deleted_diff_hunks(
     //   row 5: -    let e = 5;   (deleted)
     //   row 6: }
     //
-    // fn foo() spans display rows 0-6. Scrolling into the deleted region
-    // (rows 1-5) should still show fn foo() as a sticky header.
+    // fn foo() spans display rows 0-7, with the bar of the hunk in row 1. Scrolling into the
+    // deleted region (rows 2-6) should still show fn foo() as a sticky header.
 
     let fn_foo = Point { row: 0, column: 0 };
 
@@ -46952,9 +47064,9 @@ async fn test_sticky_scroll_with_expanded_deleted_diff_hunks(
     assert_eq!(sticky_headers(3.0), vec![(fn_foo, 0.0)]);
     assert_eq!(sticky_headers(4.0), vec![(fn_foo, 0.0)]);
     assert_eq!(sticky_headers(5.0), vec![(fn_foo, 0.0)]);
-    assert_eq!(sticky_headers(5.5), vec![(fn_foo, -0.5)]);
+    assert_eq!(sticky_headers(6.5), vec![(fn_foo, -0.5)]);
     // Past the closing brace: no more sticky header.
-    assert_eq!(sticky_headers(6.0), vec![]);
+    assert_eq!(sticky_headers(7.0), vec![]);
 }
 
 #[gpui::test]

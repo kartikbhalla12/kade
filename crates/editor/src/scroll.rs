@@ -290,6 +290,23 @@ impl ScrollManager {
         self.ongoing.filter(delta, touch_phase);
     }
 
+    /// Keeps the start of the view in place when a block of one row is added above (or removed
+    /// from above) the buffer row that it starts with. The new block would be out of view.
+    pub(crate) fn adjust_for_block_above_top_row(
+        &mut self,
+        is_added: bool,
+        cx: &mut Context<Editor>,
+    ) {
+        self.anchor.update(cx, |anchor, _| {
+            let offset = &mut anchor.scroll_anchor.offset.y;
+            if is_added && (0.0..1.0).contains(offset) {
+                *offset -= 1.;
+            } else if !is_added && (-1.0..0.0).contains(offset) {
+                *offset += 1.;
+            }
+        });
+    }
+
     pub fn scroll_position(
         &self,
         snapshot: &DisplaySnapshot,

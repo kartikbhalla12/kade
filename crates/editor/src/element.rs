@@ -2837,7 +2837,9 @@ impl EditorElement {
             + gutter_dimensions
                 .git_blame_entries_width
                 .unwrap_or_default();
-        let available_width = gutter_dimensions.left_padding - git_gutter_width;
+        let available_width = gutter_dimensions.left_padding
+            - gutter_dimensions.diff_hunk_controls_width
+            - git_gutter_width;
 
         buffer_rows
             .iter()
@@ -4828,12 +4830,39 @@ impl EditorElement {
         }
     }
 
+    /// The space beside the line numbers for the buttons of a hunk.
+    fn diff_hunk_controls_width(
+        &self,
+        snapshot: &EditorSnapshot,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Pixels {
+        const PADDING: Pixels = px(4.);
+        const GAP: Pixels = px(2.);
+
+        let editor = self.editor.read(cx);
+        if !snapshot.show_gutter
+            || !snapshot.buffer_snapshot().all_diff_hunks_expanded()
+            || (editor.read_only(cx) && editor.diff_hunk_renderer.is_none())
+        {
+            return Pixels::ZERO;
+        }
+        let button_count = editor.diff_hunk_renderer().gutter_button_count(editor, cx);
+        if button_count == 0 {
+            return Pixels::ZERO;
+        }
+        let button_width = IconSize::Small.square(window, cx);
+        (button_width + GAP) * button_count as f32 + PADDING
+    }
+
     fn layout_diff_hunk_controls(
         &self,
         snapshot: &EditorSnapshot,
         row_range: Range<DisplayRow>,
         row_infos: &[RowInfo],
         text_hitbox: &Hitbox,
+        gutter_hitbox: &Hitbox,
+        gutter_dimensions: GutterDimensions,
         newest_cursor_row: Option<DisplayRow>,
         own_cursor_bounds: &[(DisplayRow, Bounds<Pixels>)],
         line_height: Pixels,
@@ -4847,6 +4876,10 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (Vec<AnyElement>, Vec<(DisplayRow, Bounds<Pixels>)>) {
+        if !snapshot.buffer_snapshot().all_diff_hunks_expanded() {
+            return (Vec::new(), Vec::new());
+        }
+
         let diff_hunk_renderer = editor.read(cx).diff_hunk_renderer();
         let hovered_diff_hunk_row = editor.read(cx).hovered_diff_hunk_row;
         let pixels_per_row = ScrollPixelOffset::from(line_height);
@@ -4929,6 +4962,39 @@ impl EditorElement {
                     ) else {
                         continue;
                     };
+
+                    let gutter_controls_width = gutter_dimensions.diff_hunk_controls_width;
+                    if gutter_controls_width > Pixels::ZERO {
+                        let hunk_end = display_row_range.end.as_f64();
+                        let mut top = display_row_range
+                            .start
+                            .as_f64()
+                            .max(visible_rows.start)
+                            .min(hunk_end - 1.);
+                        while top < hunk_end && snapshot.is_block_line(DisplayRow(top as u32)) {
+                            top = top.floor() + 1.;
+                        }
+                        if top >= hunk_end {
+                            continue;
+                        }
+                        let origin = gutter_hitbox.origin
+                            + point(
+                                gutter_dimensions.left_padding - gutter_controls_width,
+                                (top * pixels_per_row - scroll_pixel_position.y).into(),
+                            );
+                        let mut element = h_flex()
+                            .h(line_height)
+                            .w(gutter_controls_width)
+                            .justify_center()
+                            .block_mouse_except_scroll()
+                            .child(hunk_controls)
+                            .into_any_element();
+                        let size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
+                        element.prepaint_at(origin, window, cx);
+                        control_bounds.push((display_row_range.start, Bounds::new(origin, size)));
+                        controls.push(element);
+                        continue;
+                    }
 
                     let previous_hunk_end = display_hunks
                         .iter()
@@ -5609,10 +5675,13 @@ impl EditorElement {
                     (row.as_f64() - layout.position_map.scroll_position.y)
                         * ScrollPixelOffset::from(line_height),
                 );
-            let origin = point(
-                text_bounds.right() - layout.right_margin - tick_size - px(10.),
-                top + (line_height - tick_size) / 2.,
-            );
+            let left = match &layout.diff_hunk_controls_strip {
+                Some(strip) => {
+                    layout.gutter_hitbox.left() + (strip.start + strip.end - tick_size) / 2.
+                }
+                None => text_bounds.right() - layout.right_margin - tick_size - px(10.),
+            };
+            let origin = point(left, top + (line_height - tick_size) / 2.);
             window
                 .paint_svg(
                     Bounds::new(origin, size(tick_size, tick_size)),
@@ -6079,7 +6148,10 @@ impl EditorElement {
                 self.paint_inline_diagnostics(layout, window, cx);
                 self.paint_inline_blame(layout, window, cx);
                 self.paint_inline_code_actions(layout, window, cx);
-                self.paint_diff_hunk_controls(layout, window, cx);
+                if layout.diff_hunk_controls_strip.is_none() {
+                    self.paint_staged_ticks(layout, window, cx);
+                    self.paint_diff_hunk_controls(layout, window, cx);
+                }
                 window.with_element_namespace("crease_trailers", |window| {
                     for trailer in layout.crease_trailers.iter_mut().flatten() {
                         trailer.element.paint(window, cx);
@@ -6836,7 +6908,6 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.paint_staged_ticks(layout, window, cx);
         for mut diff_hunk_control in layout.diff_hunk_controls.drain(..) {
             diff_hunk_control.paint(window, cx);
         }
@@ -8861,8 +8932,11 @@ impl Element for EditorElement {
                         .unwrap_or(em_advance);
                     let glyph_grid_cell = size(em_advance, line_height);
 
-                    let gutter_dimensions =
-                        snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
+                    let gutter_dimensions = snapshot
+                        .gutter_dimensions(font_id, font_size, style, window, cx)
+                        .with_diff_hunk_controls(
+                            self.diff_hunk_controls_width(&snapshot, window, cx),
+                        );
                     let text_width = bounds.size.width - gutter_dimensions.width;
 
                     let settings = EditorSettings::get_global(cx);
@@ -10036,7 +10110,9 @@ impl Element for EditorElement {
                         + gutter_dimensions
                             .git_blame_entries_width
                             .unwrap_or_default();
-                    let available_width = gutter_dimensions.left_padding - git_gutter_width;
+                    let available_width = gutter_dimensions.left_padding
+                        - gutter_dimensions.diff_hunk_controls_width
+                        - git_gutter_width;
 
                     let max_line_number_length = self
                         .editor
@@ -10246,6 +10322,8 @@ impl Element for EditorElement {
                                 start_row..end_row,
                                 &row_infos,
                                 &text_hitbox,
+                                &gutter_hitbox,
+                                gutter_dimensions,
                                 current_selection_head,
                                 &own_cursor_bounds,
                                 line_height,
@@ -10331,6 +10409,12 @@ impl Element for EditorElement {
                         selections,
                         edit_prediction_popover,
                         diff_hunk_controls,
+                        diff_hunk_controls_strip: (gutter_dimensions.diff_hunk_controls_width
+                            > Pixels::ZERO)
+                            .then(|| {
+                                let end = gutter_dimensions.left_padding;
+                                end - gutter_dimensions.diff_hunk_controls_width..end
+                            }),
                         mouse_context_menu,
                         test_indicators,
                         bookmarks,
@@ -10431,6 +10515,10 @@ impl Element for EditorElement {
                         if layout.gutter_hitbox.size.width > Pixels::ZERO {
                             self.paint_gutter_highlights(layout, window, cx);
                             self.paint_gutter_indicators(layout, window, cx);
+                            if layout.diff_hunk_controls_strip.is_some() {
+                                self.paint_staged_ticks(layout, window, cx);
+                                self.paint_diff_hunk_controls(layout, window, cx);
+                            }
                         }
 
                         if !layout.blocks.is_empty() {
@@ -10550,6 +10638,8 @@ pub struct EditorLayout {
     crease_toggles: Vec<Option<AnyElement>>,
     expand_toggles: Vec<Option<(AnyElement, gpui::Point<Pixels>)>>,
     diff_hunk_controls: Vec<AnyElement>,
+    /// The space beside the line numbers for the buttons of a hunk.
+    diff_hunk_controls_strip: Option<Range<Pixels>>,
     crease_trailers: Vec<Option<CreaseTrailerLayout>>,
     edit_prediction_popover: Option<AnyElement>,
     mouse_context_menu: Option<AnyElement>,
@@ -12122,6 +12212,7 @@ mod tests {
             width: px(30.0),
             margin: Pixels::ZERO,
             git_blame_entries_width: None,
+            diff_hunk_controls_width: Pixels::ZERO,
         };
         const EMPTY_ROW_INFO: RowInfo = RowInfo {
             buffer_id: None,

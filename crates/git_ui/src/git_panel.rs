@@ -16674,8 +16674,12 @@ mod tests {
         } else {
             "Ctrl-G Ctrl-G"
         };
-        // On Windows, Fetch also has a shortcut that works everywhere.
-        let fetch_shortcut = cfg!(target_os = "windows").then_some("Ctrl-K G F");
+        // On macOS and Windows, Fetch also has a shortcut that works everywhere.
+        let fetch_shortcut = if cfg!(target_os = "macos") {
+            Some("Command-K G F")
+        } else {
+            cfg!(target_os = "windows").then_some("Ctrl-K G F")
+        };
         let first_frame = click_remote_dropdown(cx);
         assert_menu_shortcut(&first_frame, "Fetch", fetch_shortcut);
         assert_menu_shortcut(&first_frame, "Fetch From", Some(fetch_from_shortcut));

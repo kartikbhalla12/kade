@@ -56,7 +56,7 @@ impl EditorElement {
 
         let hovered_diff_hunk_row = if let Some(control_row) = hovered_diff_control {
             Some(control_row)
-        } else if text_hovered {
+        } else if text_hovered || gutter_hovered {
             let current_row = valid_point.row();
             position_map.display_hunks.iter().find_map(|(hunk, _)| {
                 if let DisplayDiffHunk::Unfolded {

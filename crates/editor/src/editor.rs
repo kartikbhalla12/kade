@@ -114,7 +114,8 @@ pub use element::{
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
 pub use git::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, DiffReviewHandler, HiddenDiffHunkRenderer,
-    HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
+    HiddenUnstagedDiffHunkRenderer, diff_hunk_button, render_diff_hunk_controls,
+    set_blame_renderer,
 };
 pub(crate) use git::{DiffHunkKey, StoredReviewComment};
 use git::{DiffReviewDragState, DiffReviewOverlay, InlineBlamePopover};
@@ -1175,6 +1176,7 @@ pub struct Editor {
     language_detection_task: Task<()>,
     load_diff_task: Option<Shared<Task<()>>>,
     diff_hunk_renderer: Option<Arc<dyn DiffHunkRenderer>>,
+    diff_hunk_bars: Vec<(CustomBlockId, Anchor)>,
     diff_hunk_action_target: Option<WeakEntity<Editor>>,
     selection_mark_mode: bool,
     toggle_fold_multiple_buffers: Task<()>,
@@ -1289,6 +1291,8 @@ pub struct GutterDimensions {
     pub width: Pixels,
     pub margin: Pixels,
     pub git_blame_entries_width: Option<Pixels>,
+    /// The part of `left_padding` right before the line numbers with the buttons of a hunk.
+    pub diff_hunk_controls_width: Pixels,
 }
 
 impl GutterDimensions {
@@ -1302,6 +1306,14 @@ impl GutterDimensions {
     fn default_gutter_margin(font_id: FontId, font_size: Pixels, cx: &App) -> Pixels {
         -cx.text_system().descent(font_id, font_size)
     }
+
+    pub(crate) fn with_diff_hunk_controls(mut self, width: Pixels) -> Self {
+        self.left_padding += width;
+        self.width += width;
+        self.diff_hunk_controls_width = width;
+        self
+    }
+
     /// The full width of the space taken up by the gutter.
     pub fn full_width(&self) -> Pixels {
         self.margin + self.width
@@ -1909,6 +1921,7 @@ impl Editor {
         if let Some(bookmarks_tab_state) = self.bookmarks_tab_state.clone() {
             clone.set_bookmarks_tab_state(bookmarks_tab_state, cx);
         }
+        clone.sync_diff_hunk_bars(cx);
         clone
     }
 
@@ -2571,6 +2584,7 @@ impl Editor {
             text_style_refinement: None,
             load_diff_task: None,
             diff_hunk_renderer: None,
+            diff_hunk_bars: Vec::new(),
             diff_hunk_action_target: None,
             minimap: None,
             change_list: ChangeList::new(),
@@ -10123,6 +10137,9 @@ impl Editor {
 
                 // Clean up orphaned review comments after edits
                 self.cleanup_orphaned_review_comments(cx);
+                if self.has_diff_hunk_bars() {
+                    self.sync_diff_hunk_bars(cx);
+                }
 
                 if let Some(buffer) = edited_buffer {
                     if buffer.read(cx).file().is_none() {
@@ -10241,6 +10258,7 @@ impl Editor {
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
             }
             multi_buffer::Event::DiffHunksToggled => {
+                self.sync_diff_hunk_bars(cx);
                 self.refresh_runnables(None, window, cx);
             }
             multi_buffer::Event::LanguageChanged(buffer_id, is_fresh_language) => {
@@ -12594,6 +12612,7 @@ impl EditorSnapshot {
                 width: line_gutter_width + left_padding + right_padding,
                 margin: GutterDimensions::default_gutter_margin(font_id, font_size, cx),
                 git_blame_entries_width,
+                diff_hunk_controls_width: Pixels::ZERO,
             }
         } else if self.offset_content {
             GutterDimensions::default_with_margin(font_id, font_size, cx)

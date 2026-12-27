@@ -2383,6 +2383,10 @@ impl MultiBuffer {
         self.diffs.get(&buffer_id).map(|state| state.diff.clone())
     }
 
+    pub fn diffs(&self) -> impl Iterator<Item = &Entity<BufferDiff>> {
+        self.diffs.values().map(|state| &state.diff)
+    }
+
     pub fn expand_diff_hunks(&mut self, ranges: Vec<Range<Anchor>>, cx: &mut Context<Self>) {
         self.expand_or_collapse_diff_hunks(ranges, true, cx);
     }

@@ -169,6 +169,16 @@ impl DiffHunkRenderer for SplitLhsDiffHunkRenderer {
         renderer.render_hunk_controls(row, status, hunk_range, is_created_file, editor, window, cx)
     }
 
+    fn gutter_button_count(&self, _editor: &Editor, cx: &App) -> usize {
+        let Some(splittable) = self.splittable.upgrade() else {
+            return 0;
+        };
+        let rhs_editor = splittable.read(cx).rhs_editor.read(cx);
+        rhs_editor
+            .diff_hunk_renderer()
+            .gutter_button_count(rhs_editor, cx)
+    }
+
     fn render_hunk_as_staged(&self, status: &DiffHunkStatus, cx: &App) -> bool {
         let Some(splittable) = self.splittable.upgrade() else {
             return false;
@@ -2395,6 +2405,12 @@ mod tests {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.editor.diff_view_style = Some(style);
+                    // The space for the buttons depends on the font size, and lines wrap at a
+                    // fixed width here.
+                    settings
+                        .git
+                        .get_or_insert_default()
+                        .show_stage_restore_buttons = Some(false);
                 });
             });
             theme_settings::init(theme::LoadThemes::JustBase, cx);

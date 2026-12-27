@@ -54,6 +54,13 @@ pub trait DiffHunkRenderer {
         cx: &mut App,
     ) -> Option<AnyElement>;
 
+    /// The most icon buttons a hunk can have, for editors that always show every hunk expanded.
+    /// They get this much space beside the line numbers. With none, the controls float over the
+    /// end of the hunk's first line.
+    fn gutter_button_count(&self, _editor: &Editor, _cx: &App) -> usize {
+        0
+    }
+
     fn render_hunk_as_staged(&self, status: &DiffHunkStatus, _cx: &App) -> bool {
         !status.has_secondary_hunk()
     }
@@ -77,6 +84,26 @@ impl DiffHunkRenderer for DefaultDiffHunkRenderer {
         cx: &mut App,
     ) -> Option<AnyElement> {
         render_diff_hunk_controls(row, status, hunk_range, is_created_file, editor, window, cx)
+    }
+
+    fn gutter_button_count(&self, editor: &Editor, cx: &App) -> usize {
+        if !ProjectSettings::get_global(cx)
+            .git
+            .show_stage_restore_buttons
+        {
+            return 0;
+        }
+        editor
+            .buffer()
+            .read(cx)
+            .diffs()
+            .filter_map(|diff| diff.read(cx).operations())
+            .map(|operations| {
+                let stages = operations.supports_staging() || operations.supports_unstaging();
+                usize::from(stages) + usize::from(operations.supports_restore())
+            })
+            .max()
+            .unwrap_or(0)
     }
 }
 
@@ -587,6 +614,97 @@ impl Editor {
         });
     }
 
+    /// Puts a bar with the hunk's buttons above each expanded hunk. Editors that always show every
+    /// hunk expanded have the buttons beside the line numbers instead.
+    pub(super) fn sync_diff_hunk_bars(&mut self, cx: &mut Context<Self>) {
+        let shows_bars =
+            self.mode.is_full() && (self.diff_hunk_renderer.is_some() || !self.read_only(cx));
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let mut new_bars = BTreeMap::new();
+        if shows_bars && !snapshot.all_diff_hunks_expanded() {
+            // Conflicts have their own buttons.
+            let conflicts = self
+                .highlighted_rows::<ConflictsOuter>(cx)
+                .map(|(range, _)| range.to_point(&snapshot))
+                .collect::<Vec<_>>();
+            for hunk in snapshot.diff_hunks() {
+                let row = hunk.row_range.start;
+                let start = Point::new(row.0, 0);
+                let is_expanded = !hunk.row_range.is_empty()
+                    && snapshot
+                        .row_infos(row)
+                        .next()
+                        .is_some_and(|row_info| row_info.diff_status.is_some());
+                let is_conflict = conflicts
+                    .iter()
+                    .any(|range| range.start <= start && start <= range.end);
+                if is_expanded && !is_conflict {
+                    new_bars.insert(row, snapshot.anchor_after(start));
+                }
+            }
+        }
+
+        if new_bars.is_empty() && self.diff_hunk_bars.is_empty() {
+            return;
+        }
+
+        let top_anchor = self
+            .scroll_manager
+            .native_anchor(&self.display_snapshot(cx), cx);
+        let top_row = MultiBufferRow(top_anchor.top_row(&snapshot));
+        let mut removes_top_bar = false;
+        let mut removed_blocks = HashSet::default();
+        self.diff_hunk_bars.retain(|(block_id, anchor)| {
+            let row = MultiBufferRow(anchor.to_point(&snapshot).row);
+            let is_kept = new_bars.remove(&row).is_some();
+            if !is_kept {
+                removed_blocks.insert(*block_id);
+                removes_top_bar |= row == top_row;
+            }
+            is_kept
+        });
+        if !removed_blocks.is_empty() {
+            self.remove_blocks(removed_blocks, None, cx);
+            if removes_top_bar {
+                self.scroll_manager
+                    .adjust_for_block_above_top_row(false, cx);
+            }
+        }
+        if new_bars.is_empty() {
+            return;
+        }
+
+        if new_bars.contains_key(&top_row) {
+            self.scroll_manager.adjust_for_block_above_top_row(true, cx);
+        }
+        let editor = cx.weak_entity();
+        let anchors = new_bars.into_values().collect::<Vec<_>>();
+        let blocks = anchors
+            .iter()
+            .map(|anchor| {
+                let editor = editor.clone();
+                let anchor = *anchor;
+                BlockProperties {
+                    placement: BlockPlacement::Above(anchor),
+                    height: Some(1),
+                    style: BlockStyle::Sticky,
+                    render: Arc::new(move |cx| {
+                        render_diff_hunk_bar(&editor, anchor, cx)
+                            .unwrap_or_else(|| gpui::Empty.into_any_element())
+                    }),
+                    priority: 0,
+                }
+            })
+            .collect::<Vec<_>>();
+        let block_ids = self.insert_blocks(blocks, None, cx);
+        self.diff_hunk_bars
+            .extend(block_ids.into_iter().zip(anchors));
+    }
+
+    pub(super) fn has_diff_hunk_bars(&self) -> bool {
+        !self.diff_hunk_bars.is_empty()
+    }
+
     pub fn diff_hunk_renderer(&self) -> Arc<dyn DiffHunkRenderer> {
         self.diff_hunk_renderer
             .clone()
@@ -621,6 +739,7 @@ impl Editor {
             }
         }
 
+        self.sync_diff_hunk_bars(cx);
         cx.notify();
     }
 
@@ -3283,6 +3402,75 @@ pub fn set_blame_renderer(renderer: impl BlameRenderer + 'static, cx: &mut App) 
     cx.set_global(GlobalBlameRenderer(Arc::new(renderer)));
 }
 
+/// A button for the controls of a hunk.
+pub fn diff_hunk_button(id: impl Into<ElementId>, icon: IconName) -> IconButton {
+    IconButton::new(id, icon)
+        .size(ButtonSize::Compact)
+        .shape(IconButtonShape::Square)
+        .icon_size(IconSize::Small)
+}
+
+fn render_diff_hunk_bar(
+    editor: &WeakEntity<Editor>,
+    anchor: Anchor,
+    cx: &mut BlockContext,
+) -> Option<AnyElement> {
+    let editor = editor.upgrade()?;
+    let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+    let row = MultiBufferRow(anchor.to_point(&snapshot).row);
+    let mut count = 0;
+    let mut current = None;
+    for hunk in snapshot.diff_hunks() {
+        count += 1;
+        if hunk.row_range.start == row {
+            current = Some((count, hunk));
+        }
+    }
+    let (number, hunk) = current?;
+
+    let renderer = editor.read(cx).diff_hunk_renderer();
+    let controls = renderer.render_hunk_controls(
+        number,
+        &hunk.status(),
+        hunk.multi_buffer_range.clone(),
+        hunk.is_created_file(),
+        &editor,
+        cx.window,
+        cx.app,
+    );
+    let colors = cx.theme().colors();
+    let bar = h_flex()
+        .id(("diff-hunk-bar", number as usize))
+        .debug_selector(|| "diff-hunk-bar".into())
+        .h(cx.line_height)
+        .w_full()
+        .pl_3p5()
+        .pr(cx.margins.right + px(10.))
+        .gap_0p5()
+        .border_t_1()
+        .border_color(colors.version_control_modified.opacity(0.5))
+        .bg(colors.panel_background)
+        .cursor_default()
+        .block_mouse_except_scroll()
+        .child(
+            Label::new(format!("Change {number} of {count}"))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+        .child(div().flex_1())
+        .children(controls)
+        .child(
+            diff_hunk_button("close-hunk", IconName::Close)
+                .tooltip(Tooltip::text("Close"))
+                .on_click(move |_, _, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.toggle_single_diff_hunk(hunk.multi_buffer_range.clone(), cx);
+                    });
+                }),
+        );
+    Some(bar.into_any_element())
+}
+
 pub fn render_diff_hunk_controls(
     row: u32,
     status: &DiffHunkStatus,
@@ -3312,7 +3500,9 @@ pub fn render_diff_hunk_controls(
     let show_stage_or_unstage = show_stage_restore
         && ((status.has_secondary_hunk() && supports_staging)
             || (!status.has_secondary_hunk() && supports_unstaging));
-    let show_restore = show_stage_restore && supports_restore;
+    // A staged hunk has to be unstaged first, like in VS Code.
+    let is_staged = !status.has_secondary_hunk() && supports_unstaging;
+    let show_restore = show_stage_restore && supports_restore && !is_staged;
     let show_hunk_navigation = !editor.read(cx).buffer().read(cx).all_diff_hunks_expanded();
 
     if !show_stage_or_unstage && !show_restore && !show_hunk_navigation {
@@ -3323,8 +3513,7 @@ pub fn render_diff_hunk_controls(
         .gap_0p5()
         .when(show_stage_or_unstage, |el| {
             el.child(if status.has_secondary_hunk() {
-                Button::new(("stage", row as u64), "Stage")
-                    .size(ButtonSize::Compact)
+                diff_hunk_button(("stage", row as u64), IconName::Plus)
                     .alpha(if status.is_pending() { 0.66 } else { 1.0 })
                     .tooltip({
                         let focus_handle = editor.focus_handle(cx);
@@ -3351,8 +3540,7 @@ pub fn render_diff_hunk_controls(
                         }
                     })
             } else {
-                Button::new(("unstage", row as u64), "Unstage")
-                    .size(ButtonSize::Compact)
+                diff_hunk_button(("unstage", row as u64), IconName::Dash)
                     .alpha(if status.is_pending() { 0.66 } else { 1.0 })
                     .tooltip({
                         let focus_handle = editor.focus_handle(cx);
@@ -3382,8 +3570,7 @@ pub fn render_diff_hunk_controls(
         })
         .when(show_restore, |el| {
             el.child(
-                Button::new(("restore", row as u64), "Restore")
-                    .size(ButtonSize::Compact)
+                diff_hunk_button(("restore", row as u64), IconName::Undo)
                     .tooltip({
                         let focus_handle = editor.focus_handle(cx);
                         move |_window, cx| {
@@ -3409,43 +3596,11 @@ pub fn render_diff_hunk_controls(
             )
         })
         .when(show_hunk_navigation, |el| {
-            el.child(
-                IconButton::new(("next-hunk", row as u64), IconName::ArrowDown)
-                    .size(ButtonSize::Compact)
-                    .shape(IconButtonShape::Square)
-                    .icon_size(IconSize::Small)
-                    // .disabled(!has_multiple_hunks)
-                    .tooltip({
-                        let focus_handle = editor.focus_handle(cx);
-                        move |_window, cx| {
-                            Tooltip::for_action_in("Next Hunk", &GoToHunk, &focus_handle, cx)
-                        }
-                    })
-                    .on_click({
-                        let editor = editor.clone();
-                        move |_event, window, cx| {
-                            editor.update(cx, |editor, cx| {
-                                let snapshot = editor.snapshot(window, cx);
-                                let position = hunk_range.end.to_point(&snapshot.buffer_snapshot());
-                                editor.go_to_hunk_before_or_after_position(
-                                    &snapshot,
-                                    position,
-                                    Direction::Next,
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                                editor.expand_selected_diff_hunks(cx);
-                            });
-                        }
-                    }),
-            )
+            el.when(show_stage_or_unstage || show_restore, |el| {
+                el.child(ui::Divider::vertical().mx_1())
+            })
             .child(
-                IconButton::new(("prev-hunk", row as u64), IconName::ArrowUp)
-                    .size(ButtonSize::Compact)
-                    .shape(IconButtonShape::Square)
-                    .icon_size(IconSize::Small)
-                    // .disabled(!has_multiple_hunks)
+                diff_hunk_button(("prev-hunk", row as u64), IconName::ArrowUp)
                     .tooltip({
                         let focus_handle = editor.focus_handle(cx);
                         move |_window, cx| {
@@ -3467,6 +3622,33 @@ pub fn render_diff_hunk_controls(
                                     &snapshot,
                                     point,
                                     Direction::Prev,
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                                editor.expand_selected_diff_hunks(cx);
+                            });
+                        }
+                    }),
+            )
+            .child(
+                diff_hunk_button(("next-hunk", row as u64), IconName::ArrowDown)
+                    .tooltip({
+                        let focus_handle = editor.focus_handle(cx);
+                        move |_window, cx| {
+                            Tooltip::for_action_in("Next Hunk", &GoToHunk, &focus_handle, cx)
+                        }
+                    })
+                    .on_click({
+                        let editor = editor.clone();
+                        move |_event, window, cx| {
+                            editor.update(cx, |editor, cx| {
+                                let snapshot = editor.snapshot(window, cx);
+                                let position = hunk_range.end.to_point(&snapshot.buffer_snapshot());
+                                editor.go_to_hunk_before_or_after_position(
+                                    &snapshot,
+                                    position,
+                                    Direction::Next,
                                     true,
                                     window,
                                     cx,
