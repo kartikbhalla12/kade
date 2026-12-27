@@ -342,13 +342,15 @@ impl SideChat {
                 this.child(Label::new(steps).size(LabelSize::Small).color(Color::Muted))
             })
             .when(!answer.is_empty(), |this| {
-                this.child(render_agent_markdown(
+                // Markdown takes its text size from its parent, and its line height doesn't
+                // follow that size, so this has to match the messages of the main chat.
+                this.child(v_flex().w_full().text_ui(cx).child(render_agent_markdown(
                     exchange.answer.clone(),
                     MarkdownStyle::themed(MarkdownFont::Agent, window, cx),
                     &conversation.workspace,
                     &conversation.code_span_resolver,
                     cx,
-                ))
+                )))
             })
             .map(|this| match &exchange.state {
                 AnswerState::Working => this.child(
