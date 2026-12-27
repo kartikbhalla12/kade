@@ -8621,6 +8621,18 @@ impl ThreadView {
         true
     }
 
+    /// Opens the find bar at the last place of this text.
+    pub(crate) fn find_last(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.thread_search_visible {
+            self.toggle_search(&crate::ToggleSearch, window, cx);
+        }
+        if let Some(search_bar) = &self.thread_search_bar {
+            search_bar.update(cx, |search_bar, cx| {
+                search_bar.find_last(query, window, cx);
+            });
+        }
+    }
+
     pub(crate) fn toggle_search(
         &mut self,
         _: &crate::ToggleSearch,

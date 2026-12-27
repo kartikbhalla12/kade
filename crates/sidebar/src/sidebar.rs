@@ -1,5 +1,6 @@
 mod chat_list;
 mod chat_window;
+mod message_search;
 mod thread_switcher;
 
 pub use chat_window::{ChatWindow, ChatWindowButton};
@@ -368,6 +369,7 @@ struct ThreadEntry {
     highlight_positions: Vec<usize>,
     worktrees: Vec<ThreadItemWorktreeInfo>,
     diff_stats: DiffStats,
+    message_match: Option<claude_completion::ChatMatch>,
     /// Started outside of Kade and not opened here yet, so it has no stored metadata.
     is_from_terminal: bool,
 }
@@ -567,6 +569,8 @@ struct SidebarContents {
     /// The heading above each entry. Headings are not entries, so that the keyboard
     /// selection never stops on one.
     date_headings: Vec<Option<DateGroup>>,
+    /// The chats of all projects, only known while something is searched.
+    searchable_sessions: Vec<String>,
     has_open_projects: bool,
 }
 
@@ -589,6 +593,7 @@ enum EntryShape {
         thread_id: ThreadId,
         date_heading: Option<DateGroup>,
         has_second_line: bool,
+        message_match: Option<SharedString>,
     },
     Terminal {
         terminal_id: TerminalId,
@@ -1023,6 +1028,7 @@ pub struct Sidebar {
     rename_editor: Entity<Editor>,
     list_state: ListState,
     contents: SidebarContents,
+    message_search: message_search::MessageSearch,
     /// The index of the list item that currently has the keyboard focus
     ///
     /// Note: This is NOT the same as the active item.
@@ -1154,6 +1160,7 @@ impl Sidebar {
                 if !query.is_empty() {
                     this.selection.take();
                 }
+                this.search_messages(&query, cx);
                 this.schedule_update_entries(!query.is_empty(), cx);
             }
         })
@@ -1229,6 +1236,7 @@ impl Sidebar {
             rename_editor,
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)),
             contents: SidebarContents::default(),
+            message_search: Default::default(),
             selection: None,
             active_entry: None,
             hovered_thread_index: None,
@@ -1750,6 +1758,7 @@ impl Sidebar {
         let old_statuses = &self.live_thread_statuses;
 
         let mut entries = Vec::new();
+        let mut searchable_sessions = Vec::new();
         let mut notified_threads = previous.notified_threads;
         let mut notified_terminals: HashSet<TerminalId> = HashSet::new();
         let mut new_live_statuses: HashMap<acp::SessionId, (AgentThreadStatus, ThreadId)> =
@@ -1974,6 +1983,7 @@ impl Sidebar {
                             highlight_positions: Vec::new(),
                             worktrees,
                             diff_stats: DiffStats::default(),
+                            message_match: None,
                             is_from_terminal: false,
                         })
                     };
@@ -2224,6 +2234,11 @@ impl Sidebar {
                         if let Some(positions) = fuzzy_match_positions(&query, title.as_ref()) {
                             thread.highlight_positions = positions;
                         }
+                        if let Some(session_id) = &thread.metadata.session_id {
+                            searchable_sessions.push(session_id.0.to_string());
+                            thread.message_match =
+                                self.message_search.get(&session_id.0, &query).cloned();
+                        }
                         for worktree in &mut thread.worktrees {
                             let Some(name) = worktree.worktree_name.as_ref() else {
                                 continue;
@@ -2236,6 +2251,7 @@ impl Sidebar {
                     }
                     if workspace_matched
                         || !thread.highlight_positions.is_empty()
+                        || thread.message_match.is_some()
                         || worktree_matched
                     {
                         matched_threads.push(thread);
@@ -2383,6 +2399,7 @@ impl Sidebar {
             notified_terminals,
             project_header_indices,
             date_headings,
+            searchable_sessions,
             has_open_projects,
         };
     }
@@ -2718,6 +2735,10 @@ impl Sidebar {
                     thread_id: thread.metadata.thread_id,
                     date_heading: self.contents.date_heading(ix),
                     has_second_line: thread.has_second_line(),
+                    message_match: thread
+                        .message_match
+                        .as_ref()
+                        .map(|found| found.excerpt.clone()),
                 },
                 ListEntry::Terminal(terminal) => EntryShape::Terminal {
                     terminal_id: terminal.metadata.terminal_id,
@@ -4505,6 +4526,9 @@ impl Sidebar {
             }
             ListEntry::Thread(thread) => {
                 let thread = thread.clone();
+                if thread.message_match.is_some() {
+                    self.find_match_when_open(thread.metadata.thread_id, cx);
+                }
                 let metadata = thread.metadata.clone();
                 if thread.is_from_terminal {
                     self.store_terminal_chat(metadata.clone(), cx);
@@ -7200,6 +7224,9 @@ impl Sidebar {
             .without_icon()
             .status(thread.status)
             .when(is_draft, |this| this.detail("Draft"))
+            .when_some(thread.message_match.as_ref(), |this, found| {
+                this.footer(message_search::render_match(found, cx))
+            })
             .worktrees(worktrees)
             .timestamp(timestamp)
             .timestamp_beside_title()
@@ -7336,8 +7363,12 @@ impl Sidebar {
             })
             .on_click({
                 let thread_workspace = thread_workspace.clone();
+                let has_message_match = thread.message_match.is_some();
                 cx.listener(move |this, _, window, cx| {
                     this.selection = None;
+                    if has_message_match {
+                        this.find_match_when_open(metadata.thread_id, cx);
+                    }
                     if is_from_terminal {
                         this.store_terminal_chat(metadata.clone(), cx);
                     }
@@ -8209,7 +8240,11 @@ impl Sidebar {
     fn render_no_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_query = self.has_filter_query(cx);
         let message = if has_query {
-            "No chats match your search."
+            if self.message_search.is_searching() {
+                ""
+            } else {
+                "No chats found, in titles or messages"
+            }
         } else {
             "No chats yet"
         };
@@ -9079,6 +9114,9 @@ impl Render for Sidebar {
                         }
                     }),
                 SidebarView::Archive(archive_view) => this.child(archive_view.clone()),
+            })
+            .when(matches!(self.view, SidebarView::ThreadList), |this| {
+                this.children(self.render_search_summary())
             })
             .map(|this| {
                 let show_acp = self.should_render_acp_import_onboarding(cx);

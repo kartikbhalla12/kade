@@ -110,6 +110,7 @@ pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis
 
 mod agent_update;
 mod attach_files;
+mod chat_finder;
 mod context_chips;
 pub(crate) mod elicitation;
 mod message_queue;
@@ -121,6 +122,7 @@ mod subagent_side_view;
 mod subagent_strip;
 mod thread_search_bar;
 mod thread_view;
+pub use chat_finder::find_when_open;
 pub use message_queue::*;
 pub use thread_view::*;
 
@@ -1759,6 +1761,7 @@ impl ConversationView {
                             this.saved_submissions.extend(recovery.submissions);
                         }
                         this.deliver_starting_message(window, cx);
+                        this.find_searched_text(window, cx);
                     }
                     Err(err) => {
                         this.handle_load_error(
@@ -11495,6 +11498,41 @@ pub(crate) mod tests {
                 .any(|entry| entry.user_message().is_some())
         });
         assert!(sent);
+    }
+
+    #[gpui::test]
+    async fn test_opens_a_chat_at_the_last_place_of_the_searched_text(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new();
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("Rounding is needed, so I added rounding.".into()),
+        )]);
+        let (conversation_view, cx) =
+            setup_full_size_conversation_and_send(connection, "Is rounding needed?", cx).await;
+        let find = |thread_id: ThreadId, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| find_when_open(thread_id, "rounding".into(), cx));
+            conversation_view.update_in(cx, |view, window, cx| {
+                view.find_searched_text(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let thread_view = active_thread(&conversation_view, cx);
+
+        find(ThreadId::new(), cx);
+        thread_view.read_with(cx, |view, _| {
+            assert!(!view.thread_search_visible, "that was for another chat");
+        });
+
+        find(
+            conversation_view.read_with(cx, |view, _| view.thread_id),
+            cx,
+        );
+        thread_view.read_with(cx, |view, cx| {
+            assert!(view.thread_search_visible);
+            let search_bar = view.thread_search_bar.as_ref().expect("find bar").read(cx);
+            assert_eq!(search_bar.match_count(), 3);
+            assert_eq!(search_bar.active_match_index(), Some(2));
+        });
     }
 
     #[gpui::test]

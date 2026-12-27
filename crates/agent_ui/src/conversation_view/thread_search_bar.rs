@@ -147,6 +147,8 @@ pub struct ThreadSearchBar {
     entry_view_state: Entity<EntryViewState>,
     on_activate_match: Arc<dyn Fn(usize, &mut Window, &mut App)>,
     is_active: bool,
+    /// Whether the next search goes to its last match instead of the first.
+    starts_at_last: bool,
     _update_matches_task: Option<Task<()>>,
     _search_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -225,11 +227,20 @@ impl ThreadSearchBar {
             entry_view_state,
             on_activate_match,
             is_active: false,
+            starts_at_last: false,
             _update_matches_task: None,
             _search_task: None,
             _subscriptions: vec![editor_subscription, thread_subscription],
             patch_buffer_subscriptions: HashMap::default(),
         }
+    }
+
+    pub(super) fn find_last(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.query_editor.update(cx, |editor, cx| {
+            editor.set_text(query, window, cx);
+        });
+        self.starts_at_last = true;
+        self.update_matches(window, cx);
     }
 
     pub fn focus_and_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -580,11 +591,19 @@ impl ThreadSearchBar {
         }
 
         if !self.matches.is_empty() {
+            let starts_at_last = std::mem::take(&mut self.starts_at_last);
             let preserved_ix = previous_active_key
                 .as_ref()
+                .filter(|_| !starts_at_last)
                 .and_then(|key| self.matches.iter().position(|m| &m.key() == key));
             let active_match_ix = preserved_ix
-                .or_else(|| previous_active_match_ix.filter(|ix| *ix < self.matches.len()))
+                .or_else(|| {
+                    if starts_at_last {
+                        self.matches.len().checked_sub(1)
+                    } else {
+                        previous_active_match_ix.filter(|ix| *ix < self.matches.len())
+                    }
+                })
                 .unwrap_or(0);
             let scroll_to_match = preserved_ix.is_none();
             self.activate_match(active_match_ix, scroll_to_match, window, cx);

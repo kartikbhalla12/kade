@@ -58,6 +58,7 @@ pub struct ThreadItem {
     timestamp: SharedString,
     timestamp_beside_title: bool,
     detail: Option<SharedString>,
+    footer: Option<AnyElement>,
     notified: bool,
     status: AgentThreadStatus,
     selected: bool,
@@ -94,6 +95,7 @@ impl ThreadItem {
             timestamp: "".into(),
             timestamp_beside_title: false,
             detail: None,
+            footer: None,
             notified: false,
             status: AgentThreadStatus::default(),
             selected: false,
@@ -121,6 +123,12 @@ impl ThreadItem {
     /// Shows the timestamp at the end of the title line instead of on the second line.
     pub fn timestamp_beside_title(mut self) -> Self {
         self.timestamp_beside_title = true;
+        self
+    }
+
+    /// Shown below everything else.
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
         self
     }
 
@@ -544,6 +552,7 @@ impl RenderOnce for ThreadItem {
                         })
                     }),
             )
+            .children(self.footer)
             .when(has_metadata, |this| {
                 this.child(
                     h_flex()

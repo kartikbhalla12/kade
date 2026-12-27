@@ -1,3 +1,4 @@
+mod chat_search;
 mod login;
 mod session;
 mod side_chat;
@@ -5,6 +6,7 @@ mod side_chat;
 use std::{ops::Range, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result, anyhow};
+pub use chat_search::{ChatMatch, MIN_SEARCH_CHARACTERS, search_chats};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use collections::{BTreeMap, HashMap};
 use db::kvp::KeyValueStore;

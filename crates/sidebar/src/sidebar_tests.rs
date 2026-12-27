@@ -2507,6 +2507,7 @@ async fn test_neighboring_activatable_entry_stays_within_project(cx: &mut TestAp
             highlight_positions: Vec::new(),
             worktrees: Vec::new(),
             diff_stats: DiffStats::default(),
+            message_match: None,
             is_from_terminal: false,
         }))
     };
@@ -2598,6 +2599,7 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                message_match: None,
                 is_from_terminal: false,
             })),
             // Active thread with Running status
@@ -2626,6 +2628,7 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                message_match: None,
                 is_from_terminal: false,
             })),
             // Active thread with Error status
@@ -2654,6 +2657,7 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                message_match: None,
                 is_from_terminal: false,
             })),
             // Thread with WaitingForConfirmation status, not active
@@ -2683,6 +2687,7 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                message_match: None,
                 is_from_terminal: false,
             })),
             // Background thread that completed (should show notification)
@@ -2712,6 +2717,7 @@ async fn test_visible_entries_as_strings(cx: &mut TestAppContext) {
                 highlight_positions: Vec::new(),
                 worktrees: Vec::new(),
                 diff_stats: DiffStats::default(),
+                message_match: None,
                 is_from_terminal: false,
             })),
             // Collapsed project header
@@ -6223,6 +6229,68 @@ async fn test_search_narrows_visible_threads_to_matches(cx: &mut TestAppContext)
         visible_entries_as_strings(&sidebar, cx),
         Vec::<String>::new()
     );
+}
+
+#[gpui::test]
+async fn test_search_finds_chats_by_their_messages(cx: &mut TestAppContext) {
+    let project = init_test_project("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let sidebar = setup_sidebar(&multi_workspace, cx);
+    for (id, title, hour) in [("t-1", "Add a discount", 2), ("t-2", "Wrong rounding", 1)] {
+        save_thread_metadata(
+            acp::SessionId::new(Arc::from(id)),
+            Some(title.into()),
+            chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, hour, 0, 0).unwrap(),
+            None,
+            None,
+            &project,
+            cx,
+        );
+    }
+    cx.run_until_parked();
+
+    // Titles are found right away.
+    type_in_search(&sidebar, "rounding", cx);
+    assert_eq!(
+        visible_entries_as_strings(&sidebar, cx),
+        ["v [my-project]", "  Wrong rounding  <== selected"]
+    );
+    sidebar.update(cx, |sidebar, cx| {
+        assert!(sidebar.message_search.is_searching());
+        let mut searched = sidebar.contents.searchable_sessions.clone();
+        searched.sort();
+        assert_eq!(searched, ["t-1", "t-2"], "also chats that the list hides");
+        let matches = collections::HashMap::from_iter([(
+            "t-1".to_string(),
+            claude_completion::ChatMatch {
+                excerpt: "Is rounding needed?".into(),
+                found: 3..11,
+                is_from_user: true,
+                message_count: 2,
+            },
+        )]);
+        sidebar.show_message_matches(matches, cx);
+    });
+    assert_eq!(
+        visible_entries_as_strings(&sidebar, cx),
+        [
+            "v [my-project]",
+            "  Add a discount",
+            "  Wrong rounding  <== selected"
+        ]
+    );
+
+    // The messages found for one text say nothing about another.
+    type_in_search(&sidebar, "roundings", cx);
+    assert_eq!(
+        visible_entries_as_strings(&sidebar, cx),
+        Vec::<String>::new()
+    );
+    type_in_search(&sidebar, "ro", cx);
+    sidebar.read_with(cx, |sidebar, _| {
+        assert!(!sidebar.message_search.is_searching(), "too short");
+    });
 }
 
 #[gpui::test]

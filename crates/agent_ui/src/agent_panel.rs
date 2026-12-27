@@ -4911,6 +4911,14 @@ impl AgentPanel {
             });
         }
 
+        cx.defer_in(window, |this, window, cx| {
+            if let Some(conversation_view) = this.active_conversation_view().cloned() {
+                conversation_view.update(cx, |conversation_view, cx| {
+                    conversation_view.find_searched_text(window, cx);
+                });
+            }
+        });
+
         if let Some(store) = ThreadMetadataStore::try_global(cx) {
             store.update(cx, |store, cx| {
                 store.unarchive(thread_id, cx);

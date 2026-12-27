@@ -23,6 +23,8 @@ agent.workspace = true
 agent-client-protocol.workspace = true
 agent_settings.workspace = true
 agent_ui = { workspace = true, features = ["audio"] }
+claude_completion.workspace = true
+collections.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 db.workspace = true
