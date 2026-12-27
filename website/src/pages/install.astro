@@ -18,6 +18,12 @@ const latest = `${REPOSITORY}/releases/latest`;
   <p>You do this once for each version. If macOS says that Kade is damaged, run this in Terminal and open it again:</p>
   <pre tabindex="0"><code>xattr -dr com.apple.quarantine /Applications/Kade.app</code></pre>
 
+  <h3 id="homebrew">With Homebrew</h3>
+  <p>You can also install Kade with <a href="https://brew.sh">Homebrew</a>. macOS still blocks it the first time, so follow steps 2 and 3 above.</p>
+  <pre tabindex="0"><code>brew tap kartikbhalla12/kade
+brew trust --cask kartikbhalla12/kade/kade
+brew install --cask kade</code></pre>
+
   <h2 id="windows">Windows</h2>
   {windows ? (
     <ol>
@@ -37,6 +43,6 @@ const latest = `${REPOSITORY}/releases/latest`;
   </ul>
 
   <h2 id="update">Update</h2>
-  <p>Kade doesn’t update itself. Download the newest version, quit Kade and install it over the old one. Your settings and chats stay. The <a href="/changelog">changelog</a> shows what’s new.</p>
+  <p>Kade doesn’t update itself. Download the newest version, quit Kade and install it over the old one. Your settings and chats stay. If you used Homebrew, run <code>brew update</code> and <code>brew upgrade --cask kade</code> instead. The <a href="/changelog">changelog</a> shows what’s new.</p>
   <p>To check a download, compare it with <code>SHA256.txt</code> in the <a href={latest}>release on GitHub</a>.</p>
 </Guide>

@@ -87,6 +87,16 @@ Kade is free. It needs a Claude account, and a Mac with Apple Silicon or a PC wi
 
 You only do this once for each version. If macOS says that Kade is damaged, run `xattr -dr com.apple.quarantine /Applications/Kade.app` and open it again.
 
+Or install it with [Homebrew](https://brew.sh), then follow steps 2 and 3:
+
+```
+brew tap kartikbhalla12/kade
+brew trust --cask kartikbhalla12/kade/kade
+brew install --cask kade
+```
+
+To update, run `brew update` and `brew upgrade --cask kade`.
+
 ### Windows
 
 1. Download the installer, `Kade-x86_64.exe`, from the [latest release](https://github.com/kartikbhalla12/kade/releases/latest) and run it.
