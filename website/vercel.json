@@ -1,5 +1,5 @@
 {
   "cleanUrls": true,
   "trailingSlash": false,
-  "git": { "deploymentEnabled": { "**": false, "dev": true } }
+  "git": { "deploymentEnabled": { "**": false, "main": true } }
 }

@@ -1,5 +1,5 @@
 # Rebuilds kade.kartikbhalla.dev after a release, so that its downloads and changelog are current.
-# Commits to dev don't need this: Vercel builds them by itself.
+# Commits to main don't need this: Vercel builds them by itself.
 name: Deploy website
 
 on:
