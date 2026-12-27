@@ -1,0 +1,74 @@
+[
+  {
+    "tag_name": "v0.4.0",
+    "published_at": "2026-12-24T18:08:54Z",
+    "html_url": "https://github.com/kartikbhalla12/kade/releases/tag/v0.4.0",
+    "body": "Kade 0.4.0 has a new search panel, a separate window for your chats, Spotify in the status bar, and a calmer look.\n\n## New\n\n### Search\n\n- A panel that lists the files first, with the matches below each one: **Cmd-Shift-F**\n- Search in `node_modules` and other ignored files, only in changed files, or only in open files\n- Replace with a preview of every change: **Cmd-Shift-H**. Files that aren't open are saved right away, so commit your work before a large replace\n\nIt takes the place of the old search tab.\n\n### Chats\n\n- Move the chats to their own window, for example on a second screen. Running chats go on\n- Long messages between agents fold to one line, and commands in the background stay visible until they end\n- A simpler chat list, with a **Latest 5** button after you showed more\n\n### Spotify\n\n- See and control the song from the status bar. Click the song for the player\n- After connecting your account: search, playlists, Liked Songs, what is up next and devices\n\n### Git, pull requests and Jira\n\n- Diffs without boxes and outlines\n- Photos, videos and PDFs open from the Git panel, and commits show the images they changed\n- Issues and pull requests keep all their details in narrow tabs\n\n### Icons and shortcuts\n\n- New thin icons\n- **Ctrl-Option-J** opens Jira, **Ctrl-Option-P** pull requests and **Ctrl-Option-S** the Spotify player\n- **Ctrl-Option-M** plays or pauses, and **Ctrl-Option** with **.** or **,** goes to the next or previous song\n\n### Not there yet\n\n- Editing all search results on one page, which the old search tab could do\n- Videos and PDFs inside old commits\n- Jira boards and backlogs\n- WebM videos don't play in Kade. They open in Jira instead\n- Not tried on GitHub yet: approving, auto-merge, merge queues, merge commits and rebase merges. Check the result on the website the first time.\n\n## Before you start\n\n- A Mac with Apple Silicon (M1 or newer), and macOS 12 or later\n- A Claude account\n- [Claude Code](https://code.claude.com/docs), for completions and the usage display\n- Git, for the Git features\n- For pull requests, the [GitHub CLI](https://cli.github.com), `gh`, signed in to your account\n- For the Spotify player, the Spotify app. Search, playlists and Liked Songs also need Spotify Premium and your own Spotify Client ID. The player lists the steps\n- For Jira, a Jira Cloud account and an [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens)\n\n## Install or update\n\n1. Download **Kade-0.4.0-apple-silicon.dmg** below and open it.\n2. Quit Kade if it is open, and drag the new version to Applications.\n3. Open Kade. macOS blocks it, because it isn't signed with a paid Apple developer account.\n4. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.\n\nYou only do this once for each version. If macOS says that Kade is damaged, run this in Terminal and open it again:\n\n```\nxattr -dr com.apple.quarantine /Applications/Kade.app\n```\n\nYour settings and chats stay. Kade doesn't update itself. New versions will appear on this page.\n\n## License\n\nKade is free software under the GPL, version 3 or later. The source code of this version is the [v0.4.0 tag](https://github.com/kartikbhalla12/kade/tree/v0.4.0). All licenses are in the Licenses folder of the download. Kade is not affiliated with or endorsed by Zed Industries, Anthropic, GitHub, Atlassian or Spotify.\n\n",
+    "assets": [
+      {
+        "name": "Kade-0.4.0-apple-silicon.dmg",
+        "size": 112066024,
+        "browser_download_url": "https://github.com/kartikbhalla12/kade/releases/download/v0.4.0/Kade-0.4.0-apple-silicon.dmg"
+      },
+      {
+        "name": "SHA256.txt",
+        "size": 95,
+        "browser_download_url": "https://github.com/kartikbhalla12/kade/releases/download/v0.4.0/SHA256.txt"
+      }
+    ]
+  },
+  {
+    "tag_name": "v0.3.0",
+    "published_at": "2026-12-24T11:54:00Z",
+    "html_url": "https://github.com/kartikbhalla12/kade/releases/tag/v0.3.0",
+    "body": "Kade 0.3.0 plays Jira videos right away, shows photos and videos in full screen, and has a clearer chat list. It is also up to date with the latest Zed.\n\n## New\n\n### Jira photos and videos\n\n- Videos start playing without being downloaded first\n- Full screen for photos and videos: use the button or press F, or double-click a video. The arrow keys move through the attachments and Esc goes back\n- **Open in Tab** opens at once, and a video carries on from the same second\n\n### Chat list\n\n- Projects stand out, with their chats lined up below them\n- Clear icons show the state of each chat, such as a green tick when Claude has finished\n\n### From Zed\n\n- All changes from Zed up to 23 December 2026 ([61d4003](https://github.com/zed-industries/zed/commit/61d40031a8))\n\n### Not there yet\n\n- Creating pull requests and Jira issues still opens the browser\n- Jira boards and backlogs\n- WebM videos don't play in Kade. They open in Jira instead\n- Not tried on GitHub yet: approving, auto-merge, merge queues, merge commits and rebase merges. Check the result on the website the first time.\n\n## Before you start\n\n- A Mac with Apple Silicon (M1 or newer), and macOS 12 or later\n- A Claude account\n- [Claude Code](https://code.claude.com/docs), for completions and the usage display\n- Git, for the Git features\n- For pull requests, the [GitHub CLI](https://cli.github.com), `gh`, signed in to your account\n- For Jira, a Jira Cloud account and an [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens)\n\n## Install or update\n\n1. Download **Kade-0.3.0-apple-silicon.dmg** below and open it.\n2. Quit Kade if it is open, and drag the new version to Applications.\n3. Open Kade. macOS blocks it, because it isn't signed with a paid Apple developer account.\n4. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.\n\nYou only do this once for each version. If macOS says that Kade is damaged, run this in Terminal and open it again:\n\n```\nxattr -dr com.apple.quarantine /Applications/Kade.app\n```\n\nYour settings and chats stay. Kade doesn't update itself. New versions will appear on this page.\n\n## License\n\nKade is free software under the GPL, version 3 or later. The source code of this version is the [v0.3.0 tag](https://github.com/kartikbhalla12/kade/tree/v0.3.0). All licenses are in the Licenses folder of the download. Kade is not affiliated with or endorsed by Zed Industries, Anthropic, GitHub or Atlassian.\n",
+    "assets": [
+      {
+        "name": "Kade-0.3.0-apple-silicon.dmg",
+        "size": 111621448,
+        "browser_download_url": "https://github.com/kartikbhalla12/kade/releases/download/v0.3.0/Kade-0.3.0-apple-silicon.dmg"
+      },
+      {
+        "name": "SHA256.txt",
+        "size": 95,
+        "browser_download_url": "https://github.com/kartikbhalla12/kade/releases/download/v0.3.0/SHA256.txt"
+      }
+    ]
+  },
+  {
+    "tag_name": "v0.2.0",
+    "published_at": "2026-12-24T08:14:47Z",
+    "html_url": "https://github.com/kartikbhalla12/kade/releases/tag/v0.2.0",
+    "body": "Kade 0.2.0 brings GitHub pull requests and Jira into the editor.\n\n## New\n\n### Pull requests\n\n- A panel with the open pull requests of your project\n- Read the conversation, files, commits and checks in a tab\n- Comment on lines, reply, resolve and submit reviews\n- Merge, check out the branch and apply suggested changes\n\nIt uses the account that the [GitHub CLI](https://cli.github.com), `gh`, is signed in to.\n\n### Jira\n\n- A panel with your issues, the current sprint, your favourite filters and search\n- Change the status, details, description and comments of an issue\n- Images show inside the issue, and MP4 and MOV videos play there\n- Issue keys in commits and pull requests open the issue in Kade\n\nIt works with Jira Cloud. To connect, click the Jira icon at the bottom left and paste an [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens). The token is kept in the macOS Keychain.\n\n### Not there yet\n\n- Creating pull requests and issues still opens the browser\n- Jira boards and backlogs\n- Not tried on GitHub yet: approving, auto-merge, merge queues, merge commits and rebase merges. Check the result on the website the first time.\n\n## Before you start\n\n- A Mac with Apple Silicon (M1 or newer), and macOS 12 or later\n- A Claude account\n- [Claude Code](https://code.claude.com/docs), for completions and the usage display\n- Git, for the Git features\n\n## Install or update\n\n1. Download **Kade-0.2.0-apple-silicon.dmg** below and open it.\n2. Quit Kade if it is open, and drag the new version to Applications.\n3. Open Kade. macOS blocks it, because it isn't signed with a paid Apple developer account.\n4. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.\n\nYou only do this once for each version. If macOS says that Kade is damaged, run this in Terminal and open it again:\n\n```\nxattr -dr com.apple.quarantine /Applications/Kade.app\n```\n\nYour settings and chats stay. Kade doesn't update itself. New versions will appear on this page.\n\n## License\n\nKade is free software under the GPL, version 3 or later. The source code of this version is the [v0.2.0 tag](https://github.com/kartikbhalla12/kade/tree/v0.2.0). All licenses are in the Licenses folder of the download. Kade is not affiliated with or endorsed by Zed Industries, Anthropic, GitHub or Atlassian.\n",
+    "assets": [
+      {
+        "name": "Kade-0.2.0-apple-silicon.dmg",
+        "size": 111487259,
+        "browser_download_url": "https://github.com/kartikbhalla12/kade/releases/download/v0.2.0/Kade-0.2.0-apple-silicon.dmg"
+      },
+      {
+        "name": "SHA256.txt",
+        "size": 95,
+        "browser_download_url": "https://github.com/kartikbhalla12/kade/releases/download/v0.2.0/SHA256.txt"
+      }
+    ]
+  },
+  {
+    "tag_name": "v0.1.0",
+    "published_at": "2026-12-23T18:37:56Z",
+    "html_url": "https://github.com/kartikbhalla12/kade/releases/tag/v0.1.0",
+    "body": "The first release of Kade, a fast, Claude-first code editor for macOS, built on [Zed](https://github.com/zed-industries/zed).\n\n![Kade with a file open next to a Claude chat](https://raw.githubusercontent.com/kartikbhalla12/kade/v0.1.0/docs/kade/screenshot-chat.png)\n\n## Before you start\n\n- A Mac with Apple Silicon (M1 or newer), and macOS 12 or later\n- A Claude account\n- [Claude Code](https://code.claude.com/docs), for completions and the usage display\n- Git, for the Git features\n\n## Install\n\n1. Download **Kade-0.1.0-apple-silicon.dmg** below and open it.\n2. Drag Kade to Applications.\n3. Open Kade. macOS blocks it, because it isn't signed with a paid Apple developer account.\n4. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.\n\nYou only do this once for each version. If macOS says that Kade is damaged, run this in Terminal and open it again:\n\n```\nxattr -dr com.apple.quarantine /Applications/Kade.app\n```\n\nThe first chat downloads Claude's connection, about 226 MB, so it can take a few minutes to start.\n\n## What's in it\n\n- Claude chats with sub-agents, and one or more [Claude accounts](https://github.com/kartikbhalla12/kade#using-more-than-one-claude-account)\n- Git the way VS Code does it, with a commit graph, file history and staging of single lines\n- [VS Code shortcuts](https://github.com/kartikbhalla12/kade/blob/v0.1.0/docs/kade/shortcuts.md), if you turn them on\n\nKade doesn't update itself. New versions will appear on this page.\n\n## License\n\nKade is free software under the GPL, version 3 or later. The source code of this version is the [v0.1.0 tag](https://github.com/kartikbhalla12/kade/tree/v0.1.0). All licenses are in the Licenses folder of the download. Kade is not affiliated with or endorsed by Zed Industries or Anthropic.\n",
+    "assets": [
+      {
+        "name": "Kade-0.1.0-apple-silicon.dmg",
+        "size": 109114513,
+        "browser_download_url": "https://github.com/kartikbhalla12/kade/releases/download/v0.1.0/Kade-0.1.0-apple-silicon.dmg"
+      },
+      {
+        "name": "SHA256.txt",
+        "size": 95,
+        "browser_download_url": "https://github.com/kartikbhalla12/kade/releases/download/v0.1.0/SHA256.txt"
+      }
+    ]
+  }
+]

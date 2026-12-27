@@ -1,0 +1,31 @@
+# Rebuilds kade.kartikbhalla.dev after a release, so that its downloads and changelog are current.
+# Commits to dev don't need this: Vercel builds them by itself.
+name: Deploy website
+
+on:
+  release:
+    types: [published, edited, unpublished, deleted]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-website
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Ask Vercel for a new build
+    if: github.repository == 'kartikbhalla12/kade'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the deploy hook
+        env:
+          DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$DEPLOY_HOOK" ]; then
+            echo "::warning::The secret VERCEL_DEPLOY_HOOK is missing, so the website was not rebuilt."
+            exit 0
+          fi
+          curl --fail --silent --show-error --output /dev/null --retry 3 --request POST "$DEPLOY_HOOK"

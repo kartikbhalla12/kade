@@ -78,12 +78,23 @@ If you copied shortcuts from an older version into your own `keymap.json`, they 
 | **Next / previous project** | `⌃⌘⇧]` / `⌃⌘⇧[` |
 | Show or hide chat list | `⌥⌘J` |
 | Add selected code to the next message | `⌘⇧.` |
-| Side chat: open or close (in the chat) | `⌃⌥A` |
+| **Side chat: open or close (in the chat)** | `⌃⌥A` |
 | Allow once | `⌘Y` |
 | Allow always | `⌥⌘Y` |
 | Reject | `⌥⌘Z` |
 | Change mode | `⇧Tab` |
 | Change model | `⌥⌘/` |
+
+## Panels and Spotify
+
+| Action | Shortcut |
+|---|---|
+| **Chat window: open, or move it back** | `⌥⌘⇧C` |
+| **Jira** | `⌃⌥J` |
+| **Pull requests** | `⌃⌥P` |
+| **Spotify: open the player** | `⌃⌥S` |
+| **Spotify: play or pause** | `⌃⌥M` |
+| **Spotify: next / previous song** | `⌃⌥.` / `⌃⌥,` |
 
 ## Git: ⌘K, then G, then…
 
