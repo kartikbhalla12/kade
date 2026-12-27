@@ -218,6 +218,8 @@ pub struct Attachment {
 pub enum AttachmentKind {
     Image,
     Video,
+    /// Only for files that can be played.
+    Audio,
     Other,
 }
 
@@ -234,6 +236,9 @@ impl Attachment {
                 return AttachmentKind::Video;
             }
             _ => {}
+        }
+        if media_viewer::can_play_audio(std::path::Path::new(self.name.as_ref())) {
+            return AttachmentKind::Audio;
         }
         let mime_type = self.mime_type.as_deref().unwrap_or_default();
         if mime_type.starts_with("image/") {
@@ -2967,6 +2972,9 @@ pub(crate) mod tests {
         assert_eq!(kind("clip", Some("video/webm")), AttachmentKind::Video);
         assert_eq!(kind("notes.txt", Some("text/plain")), AttachmentKind::Other);
         assert_eq!(kind("png", None), AttachmentKind::Other);
+        assert_eq!(kind("voice.ogg", Some("audio/ogg")), AttachmentKind::Other);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert_eq!(kind("call.mp3", None), AttachmentKind::Audio);
     }
 
     #[gpui::test]

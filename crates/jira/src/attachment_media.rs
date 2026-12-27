@@ -2,7 +2,7 @@
 //! and a tab of its own without being loaded again.
 
 use crate::{
-    client::{Attachment, JiraClient, TemporaryFile},
+    client::{Attachment, AttachmentKind, JiraClient, TemporaryFile},
     issue_media::download_with_progress,
 };
 use anyhow::Context as _;
@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, ImageDecodeLimits, ImageSource,
     ObjectFit, Render, RenderImage, SharedString, Subscription, Task, WeakEntity, Window, img,
 };
-use media_viewer::{Playback, VideoEvent, VideoView, can_play_video};
+use media_viewer::{Playback, VideoEvent, VideoView, can_play_audio, can_play_video};
 use pull_requests::comment_ui::open_web_url;
 use std::{path::Path, sync::Arc};
 use ui::{Tooltip, prelude::*};
@@ -205,7 +205,9 @@ impl AttachmentVideo {
             is_in_tab: false,
             is_full_screen: false,
         };
-        if can_play_video(Path::new(this.attachment.name.as_ref())) {
+        let name = this.attachment.name.clone();
+        let name = Path::new(name.as_ref());
+        if can_play_video(name) || can_play_audio(name) {
             this.stream(cx);
         }
         this
@@ -391,11 +393,14 @@ impl AttachmentVideo {
                         ),
                 )
             })
-            .child(
-                full_screen_button("video-full-screen", self.is_full_screen).on_click(
-                    cx.listener(|_, _, _, cx| cx.emit(AttachmentVideoEvent::ToggleFullScreen)),
-                ),
-            )
+            // There is nothing to see in full screen.
+            .when(self.attachment.kind() != AttachmentKind::Audio, |this| {
+                this.child(
+                    full_screen_button("video-full-screen", self.is_full_screen).on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(AttachmentVideoEvent::ToggleFullScreen)),
+                    ),
+                )
+            })
             .when(!self.is_in_tab && !self.is_full_screen, |this| {
                 this.child(
                     IconButton::new("close-video", IconName::Close)
@@ -413,7 +418,7 @@ impl Render for AttachmentVideo {
             VideoState::Ready { video, .. } => {
                 return div().size_full().child(video.clone()).into_any_element();
             }
-            VideoState::Loading { percent: None, .. } => "Loading the video…".into(),
+            VideoState::Loading { percent: None, .. } => "Loading…".into(),
             VideoState::Loading {
                 percent: Some(percent),
                 ..

@@ -20,6 +20,7 @@ use workspace::{
 pub(crate) enum MediaKind {
     Pdf,
     Video,
+    Audio,
 }
 
 impl MediaKind {
@@ -27,6 +28,7 @@ impl MediaKind {
         match path.extension()?.to_str()?.to_lowercase().as_str() {
             "pdf" => Some(Self::Pdf),
             "mp4" | "m4v" | "mov" => Some(Self::Video),
+            "mp3" | "wav" | "m4a" | "aac" | "flac" => Some(Self::Audio),
             _ => None,
         }
     }
@@ -106,7 +108,9 @@ impl MediaView {
         let focus_handle = cx.focus_handle();
         let content = match kind {
             MediaKind::Pdf => Content::Pdf(cx.new(|cx| PdfView::new(abs_path, cx))),
-            MediaKind::Video => Content::Video(cx.new(|cx| VideoView::new(abs_path, cx))),
+            MediaKind::Video | MediaKind::Audio => {
+                Content::Video(cx.new(|cx| VideoView::new(abs_path, cx)))
+            }
         };
         Self {
             item,
@@ -261,6 +265,9 @@ mod tests {
         assert_eq!(kind("clip.mp4"), Some(MediaKind::Video));
         // The system cannot decode these, so they keep the default app button.
         assert_eq!(kind("clip.mkv"), None);
+        assert_eq!(kind("Interview.MP3"), Some(MediaKind::Audio));
+        assert_eq!(kind("beep.wav"), Some(MediaKind::Audio));
+        assert_eq!(kind("voice.ogg"), None);
         assert_eq!(kind("pdf"), None);
     }
 }

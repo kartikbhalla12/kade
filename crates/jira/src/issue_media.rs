@@ -46,6 +46,7 @@ const UNKNOWN_IMAGE_SIZE: (f32, f32) = (480., 270.);
 const TEXT_PADDING: f32 = 24.;
 const INLINE_VIDEO_WIDTH: Pixels = px(320.);
 const INLINE_VIDEO_HEIGHT: Pixels = px(180.);
+const AUDIO_HEIGHT: Pixels = px(72.);
 const MIN_PLAYER_HEIGHT: f32 = 220.;
 const MAX_PLAYER_HEIGHT: f32 = 520.;
 
@@ -439,7 +440,9 @@ impl IssueView {
         cx: &mut Context<Self>,
     ) {
         match attachment.kind() {
-            AttachmentKind::Video => self.play_video(attachment, place, window, cx),
+            AttachmentKind::Video | AttachmentKind::Audio => {
+                self.play_video(attachment, place, window, cx)
+            }
             AttachmentKind::Image if !self.media.is_unavailable(&attachment) => {
                 self.show_image(attachment, window, cx)
             }
@@ -530,7 +533,11 @@ impl IssueView {
             .bg(cx.theme().colors().editor_background)
             // A message doesn't need the space of a video.
             .when(!video.read(cx).has_failed(), |this| {
-                this.h(player_height(self.content_width))
+                this.h(if player.attachment.kind() == AttachmentKind::Audio {
+                    AUDIO_HEIGHT
+                } else {
+                    player_height(self.content_width)
+                })
             })
             .when(!is_elsewhere, |this| this.child(video))
             .into_any_element()
@@ -545,7 +552,10 @@ impl IssueView {
         }
         let can_enter = match (&self.media.shown_image, &self.media.player) {
             (Some(_), _) => true,
-            (None, Some(player)) => !player.video.read(cx).has_failed(),
+            (None, Some(player)) => {
+                player.attachment.kind() != AttachmentKind::Audio
+                    && !player.video.read(cx).has_failed()
+            }
             (None, None) => false,
         };
         if can_enter {
@@ -603,7 +613,7 @@ impl IssueView {
             .filter(|attachment| match attachment.kind() {
                 AttachmentKind::Image => self.can_show_image(attachment),
                 AttachmentKind::Video => can_play_video(Path::new(attachment.name.as_ref())),
-                AttachmentKind::Other => false,
+                AttachmentKind::Audio | AttachmentKind::Other => false,
             })
             .cloned()
             .collect()
@@ -955,7 +965,8 @@ impl IssueView {
     /// Fills its parent. The preview is only requested once this is really visible,
     /// because the list also lays out rows that are not.
     fn render_preview(&self, attachment: &Attachment, cx: &mut Context<Self>) -> AnyElement {
-        let is_requested = self.media.previews.contains_key(&attachment.id);
+        let is_audio = attachment.kind() == AttachmentKind::Audio;
+        let is_requested = is_audio || self.media.previews.contains_key(&attachment.id);
         let is_video = attachment.kind() == AttachmentKind::Video;
         let progress = self.download_percent(&attachment.id).or_else(|| {
             let player = self.media.player.as_ref()?;
@@ -980,6 +991,11 @@ impl IssueView {
                         .object_fit(ObjectFit::Cover),
                 ),
                 None if is_video => this,
+                None if is_audio => this.child(
+                    Icon::new(IconName::Music)
+                        .size(IconSize::Medium)
+                        .color(Color::Accent),
+                ),
                 None => this.child(small_icon(IconName::Image)),
             })
             .when(is_video, |this| {
@@ -1136,7 +1152,8 @@ impl IssueView {
         }
         let id = SharedString::from(format!("media-{}-{}", place.section, place.index));
         let is_video = attachment.kind() == AttachmentKind::Video;
-        if !is_video && self.media.is_unavailable(attachment) {
+        let is_audio = attachment.kind() == AttachmentKind::Audio;
+        if !is_video && !is_audio && self.media.is_unavailable(attachment) {
             return self.render_file(id, attachment, cx);
         }
         let clicked = attachment.clone();
@@ -1156,6 +1173,8 @@ impl IssueView {
             .map(|this| {
                 if is_video {
                     this.w(INLINE_VIDEO_WIDTH).h(INLINE_VIDEO_HEIGHT)
+                } else if is_audio {
+                    this.w(INLINE_VIDEO_WIDTH).h(AUDIO_HEIGHT)
                 } else {
                     this.w(size.width).h(size.height)
                 }

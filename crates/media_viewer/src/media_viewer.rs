@@ -1,4 +1,4 @@
-//! Opens PDFs and videos in a tab, using the system's own decoders.
+//! Opens PDFs, videos and audio files in a tab, using the system's own decoders.
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod media_view;
@@ -102,6 +102,17 @@ pub fn can_open(name: &Path) -> bool {
 pub fn can_play_video(name: &Path) -> bool {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     return media_view::MediaKind::for_path(name) == Some(media_view::MediaKind::Video);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = name;
+        false
+    }
+}
+
+/// Like [`can_play_video`], for files that only have sound. A [`VideoView`] plays those too.
+pub fn can_play_audio(name: &Path) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    return media_view::MediaKind::for_path(name) == Some(media_view::MediaKind::Audio);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = name;

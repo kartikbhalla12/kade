@@ -23,7 +23,7 @@ use system::{Frame, Player, hide_mouse_pointer, render_frame, retire_frame};
 actions!(
     video_player,
     [
-        /// Plays or pauses the video.
+        /// Plays or pauses the video or the audio file.
         TogglePlayback,
     ]
 );
@@ -34,10 +34,12 @@ const FRAME_CHECK_INTERVAL: Duration = Duration::from_millis(8);
 const LOADING_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// How often the position is shown while the picture stays the same.
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+const AUDIO_POSITION_INTERVAL: Duration = Duration::from_millis(100);
 /// How long a video may stand still while it should play.
 const STALL_TIME: Duration = Duration::from_secs(15);
 /// How long the controls stay in full screen after the mouse was moved.
 const CONTROLS_TIME: Duration = Duration::from_secs(2);
+const AUDIO_CONTROLS_WIDTH: Pixels = gpui::px(480.);
 const CONTROLS_FADE_TIME: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,11 @@ fn content_type(name: &Path) -> Option<&'static str> {
         "mp4" => Some("video/mp4"),
         "m4v" => Some("video/x-m4v"),
         "mov" => Some("video/quicktime"),
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "m4a" => Some("audio/mp4"),
+        "aac" => Some("audio/aac"),
+        "flac" => Some("audio/flac"),
         _ => None,
     }
 }
@@ -104,10 +111,39 @@ struct Embedding {
     full_screen: Option<FullScreenControls>,
 }
 
+/// What is shown in place of the picture.
+struct AudioDetails {
+    name: SharedString,
+    /// The format and the size of the file.
+    description: String,
+    /// Shows the position from time to time, because there are no pictures to wait for.
+    update: Option<Task<()>>,
+}
+
+impl AudioDetails {
+    fn for_path(path: &Path) -> Option<Self> {
+        if !crate::can_play_audio(path) {
+            return None;
+        }
+        let format = path.extension()?.to_string_lossy().to_uppercase();
+        let size = std::fs::metadata(path).ok().map(|metadata| metadata.len());
+        Some(Self {
+            name: path.file_name()?.to_string_lossy().into_owned().into(),
+            description: match size {
+                Some(size) => format!("{format} · {}", util::size::format_file_size(size, true)),
+                None => format,
+            },
+            update: None,
+        })
+    }
+}
+
+/// Plays videos, and files that only have sound.
 pub struct VideoView {
     /// Where the video is, unless it is embedded.
     abs_path: Option<Arc<Path>>,
     embedding: Option<Embedding>,
+    audio: Option<AudioDetails>,
     player: Result<Player, SharedString>,
     is_ready: bool,
     frame: Option<Frame>,
@@ -127,7 +163,14 @@ pub struct VideoView {
 impl VideoView {
     /// Fills a tab.
     pub(crate) fn new(abs_path: Arc<Path>, cx: &mut Context<Self>) -> Self {
-        Self::with_player(Player::from_path(&abs_path), Some(abs_path), None, cx)
+        let audio = AudioDetails::for_path(&abs_path);
+        Self::with_player(
+            Player::from_path(&abs_path),
+            Some(abs_path),
+            None,
+            audio,
+            cx,
+        )
     }
 
     /// Shows a video in another view, paused at first. The actions are added to the
@@ -137,7 +180,8 @@ impl VideoView {
         render_actions: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::embedded(Player::from_path(path), render_actions, cx)
+        let audio = AudioDetails::for_path(path);
+        Self::embedded(Player::from_path(path), audio, render_actions, cx)
     }
 
     /// Like [`Self::from_path`], for a video that is loaded while it plays. Only
@@ -148,11 +192,13 @@ impl VideoView {
         render_actions: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::embedded(Player::from_url(url, name), render_actions, cx)
+        let audio = AudioDetails::for_path(name);
+        Self::embedded(Player::from_url(url, name), audio, render_actions, cx)
     }
 
     fn embedded(
         player: Result<Player>,
+        audio: Option<AudioDetails>,
         render_actions: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -164,7 +210,7 @@ impl VideoView {
             progress: (0., Instant::now()),
             full_screen: None,
         };
-        let mut this = Self::with_player(player, None, Some(embedding), cx);
+        let mut this = Self::with_player(player, None, Some(embedding), audio, cx);
         // Failures are noticed even if this is not visible yet.
         this.check_for_frame(cx);
         this
@@ -174,6 +220,7 @@ impl VideoView {
         player: Result<Player>,
         abs_path: Option<Arc<Path>>,
         embedding: Option<Embedding>,
+        audio: Option<AudioDetails>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_release(|this, cx| {
@@ -185,6 +232,7 @@ impl VideoView {
         Self {
             abs_path,
             embedding,
+            audio,
             player: player.map_err(|error| error.to_string().into()),
             is_ready: false,
             frame: None,
@@ -386,6 +434,27 @@ impl VideoView {
                     Ok(None) | Err(_) => break,
                 }
             }
+        }));
+    }
+
+    fn update_audio_position(&mut self, cx: &mut Context<Self>) {
+        let Some(audio) = &mut self.audio else {
+            return;
+        };
+        if audio.update.is_some() {
+            return;
+        }
+        audio.update = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(AUDIO_POSITION_INTERVAL)
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(audio) = &mut this.audio {
+                    audio.update = None;
+                }
+                cx.notify();
+            })
+            .ok();
         }));
     }
 
@@ -638,7 +707,12 @@ impl Render for VideoView {
         if let Some(error) = failure {
             return match &self.abs_path {
                 Some(abs_path) => {
-                    render_error("Could not play this video", error, abs_path.clone())
+                    let title = if self.audio.is_some() {
+                        "Could not play this audio file"
+                    } else {
+                        "Could not play this video"
+                    };
+                    render_error(title, error, abs_path.clone())
                 }
                 None => gpui::Empty.into_any_element(),
             };
@@ -648,7 +722,7 @@ impl Render for VideoView {
         };
         if !self.is_ready && player.status() == Status::Ready {
             self.is_ready = true;
-            if player.apply_rotation() {
+            if self.audio.is_none() && player.apply_rotation() {
                 self.rotation_settles_at = Some(Instant::now() + ROTATION_SETTLE_TIME);
             }
             self.apply_restored();
@@ -666,7 +740,15 @@ impl Render for VideoView {
             .rotation_settles_at
             .is_some_and(|settles_at| Instant::now() < settles_at);
         let is_playing = self.playback().is_playing;
-        if is_playing || self.awaits_frame || is_settling {
+        if self.audio.is_some() {
+            // Loading ends without a picture that could announce it.
+            if is_playing || !self.is_ready {
+                self.update_audio_position(cx);
+            }
+            if self.embedding.is_some() && !self.is_ready {
+                self.check_for_frame(cx);
+            }
+        } else if is_playing || self.awaits_frame || is_settling {
             if self.embedding.is_some() {
                 self.check_for_frame(cx);
             } else {
@@ -677,6 +759,57 @@ impl Render for VideoView {
         let duration = self.player.as_ref().map_or(0., Player::duration);
         let is_embedded = self.embedding.is_some();
         let controls = self.render_controls(is_playing, position, duration, window, cx);
+        if let Some(audio) = &self.audio {
+            let details = (!is_embedded).then(|| {
+                v_flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        h_flex()
+                            .size(gpui::px(112.))
+                            .justify_center()
+                            .rounded_xl()
+                            .bg(cx.theme().colors().element_background)
+                            .child(
+                                Icon::new(IconName::Music)
+                                    .size(IconSize::Custom(rems(2.75)))
+                                    .color(Color::Accent),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .items_center()
+                            .child(Label::new(audio.name.clone()).size(LabelSize::Large))
+                            .child(
+                                Label::new(audio.description.clone())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                    )
+            });
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .on_mouse_move(cx.listener(|this, event, _, cx| this.mouse_moved(event, cx)))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        if this.scrubbing.is_some() {
+                            this.stop_scrubbing(cx);
+                        }
+                    }),
+                )
+                .children(details)
+                .child(
+                    div()
+                        .w_full()
+                        .when(!is_embedded, |this| this.max_w(AUDIO_CONTROLS_WIDTH))
+                        .child(controls),
+                )
+                .into_any_element();
+        }
         let picture = div()
             .id("video-frame")
             .w_full()
@@ -805,11 +938,14 @@ mod tests {
 
     #[test]
     fn test_every_playable_video_has_a_content_type() {
-        for name in ["a.mp4", "a.MOV", "a.m4v", "a.webm", "a.png", "a"] {
+        for name in [
+            "a.mp4", "a.MOV", "a.m4v", "a.webm", "a.png", "a", "a.mp3", "a.WAV", "a.m4a", "a.aac",
+            "a.flac", "a.ogg",
+        ] {
             let name = Path::new(name);
             assert_eq!(
                 content_type(name).is_some(),
-                crate::can_play_video(name),
+                crate::can_play_video(name) || crate::can_play_audio(name),
                 "{name:?}"
             );
         }
