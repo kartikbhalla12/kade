@@ -33,7 +33,7 @@ use workspace::{
     item::{HighlightedText, Item, ItemHandle, ProjectItem, SerializableItem, TabContentParams},
 };
 
-pub use crate::image_info::*;
+use crate::image_info::render_image_details;
 pub use crate::image_viewer_settings::*;
 
 actions!(
@@ -655,6 +655,11 @@ impl Item for ImageView {
         ))
     }
 
+    fn breadcrumb_suffix(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let metadata = self.image_item.read(cx).image_metadata?;
+        Some(render_image_details(&metadata, cx))
+    }
+
     fn can_split(&self) -> bool {
         true
     }
@@ -976,8 +981,17 @@ impl Render for ImageViewToolbarControls {
             return div().into_any_element();
         };
 
+        let details_without_breadcrumbs = image_view
+            .read(cx)
+            .image_item
+            .read(cx)
+            .image_metadata
+            .filter(|_| !EditorSettings::get_global(cx).toolbar.breadcrumbs)
+            .map(|metadata| render_image_details(&metadata, cx));
+
         h_flex()
             .gap_1()
+            .children(details_without_breadcrumbs)
             .child(
                 IconButton::new("zoom-out", IconName::Dash)
                     .icon_size(IconSize::Small)

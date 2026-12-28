@@ -42,7 +42,6 @@ use gpui::{
     ReadGlobal, SharedString, Task, TaskExt, TitlebarOptions, UpdateGlobal, WeakEntity, Window,
     WindowHandle, WindowKind, WindowOptions, actions, image_cache, point, px, retain_all,
 };
-use image_viewer::ImageInfo;
 use jira::JiraPanel;
 use language::Capability;
 use language_onboarding::BasedPyrightBanner;
@@ -583,7 +582,6 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|cx| toolchain_selector::ActiveToolchain::new(workspace, window, cx));
         let pending_keystrokes_indicator =
             cx.new(|cx| which_key::PendingKeystrokesIndicator::new(window, cx));
-        let image_info = cx.new(|_cx| ImageInfo::new(workspace));
 
         let lsp_button_menu_handle = PopoverMenuHandle::default();
         let lsp_button =
@@ -621,7 +619,6 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_right_item(active_toolchain_language, window, cx);
             status_bar.add_right_item(line_ending_indicator, window, cx);
             status_bar.add_right_item(cursor_position, window, cx);
-            status_bar.add_right_item(image_info, window, cx);
             // Keep these last so they stay leftmost and can change without moving the other items.
             status_bar.add_right_item(spotify_button, window, cx);
             status_bar.add_right_item(pending_keystrokes_indicator, window, cx);

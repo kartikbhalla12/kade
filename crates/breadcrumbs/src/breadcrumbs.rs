@@ -63,8 +63,9 @@ impl Render for Breadcrumbs {
         };
 
         let prefix_element = active_item.breadcrumb_prefix(window, cx);
+        let suffix_element = active_item.breadcrumb_suffix(window, cx);
 
-        if let Some(render_fn) = cx.try_global::<RenderBreadcrumbText>() {
+        let breadcrumbs = if let Some(render_fn) = cx.try_global::<RenderBreadcrumbText>() {
             (render_fn.0)(
                 segments,
                 breadcrumb_font,
@@ -76,6 +77,18 @@ impl Render for Breadcrumbs {
             )
         } else {
             element.into_any_element()
+        };
+
+        match suffix_element {
+            // The breadcrumb takes all the space it gets, which would push the suffix away.
+            Some(suffix_element) => h_flex()
+                .flex_grow_1()
+                .min_w_0()
+                .gap_1p5()
+                .child(div().flex_none().child(breadcrumbs))
+                .child(suffix_element)
+                .into_any_element(),
+            None => breadcrumbs,
         }
     }
 }
