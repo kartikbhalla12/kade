@@ -2,6 +2,24 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// For the About window. Without git or the tag of the release, it leaves them out.
+fn set_kade_build_details() {
+    println!("cargo:rerun-if-changed=KADE_VERSION");
+    let git = |arguments: &[&str]| {
+        let output = Command::new("git").args(arguments).output().ok()?;
+        let text = String::from_utf8(output.stdout).ok()?.trim().to_string();
+        (output.status.success() && !text.is_empty()).then_some(text)
+    };
+    let version = std::fs::read_to_string("KADE_VERSION").expect("KADE_VERSION is missing");
+    let release = version.trim().trim_end_matches('+');
+    if let Some(count) = git(&["rev-list", "--count", &format!("v{release}..HEAD")]) {
+        println!("cargo:rustc-env=KADE_COMMITS_SINCE_RELEASE={count}");
+    }
+    if let Some(date) = git(&["log", "-1", "--format=%cd", "--date=format:%d %b %Y"]) {
+        println!("cargo:rustc-env=KADE_COMMIT_DATE={date}");
+    }
+}
+
 fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     #[cfg(target_os = "linux")]
@@ -38,6 +56,8 @@ fn main() {
 
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
     }
+
+    set_kade_build_details();
 
     // Populate git sha environment variable if git is available
     println!("cargo:rerun-if-changed=../../.git/logs/HEAD");

@@ -35,6 +35,9 @@ const URL_PREFIX: [&'static str; 5] = ["zed://", "http://", "https://", "file://
 
 struct Detect;
 
+/// Not the version of this package or of the app bundle, which can be the one of Zed.
+const KADE_VERSION: &str = include_str!("../../zed/KADE_VERSION").trim_ascii();
+
 trait InstalledApp {
     fn zed_version_string(&self) -> String;
     fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()>;
@@ -886,7 +889,7 @@ mod linux {
                 } else {
                     format!("{} ", *release_channel::RELEASE_CHANNEL_NAME)
                 },
-                option_env!("RELEASE_VERSION").unwrap_or_default(),
+                crate::KADE_VERSION,
                 match option_env!("ZED_COMMIT_SHA") {
                     Some(commit_sha) => format!(" {commit_sha} "),
                     None => "".to_string(),
@@ -1147,7 +1150,7 @@ mod windows {
             format!(
                 "{} {}{} – {}",
                 release_channel::RELEASE_CHANNEL.display_name(),
-                option_env!("RELEASE_VERSION").unwrap_or_default(),
+                crate::KADE_VERSION,
                 match option_env!("ZED_COMMIT_SHA") {
                     Some(commit_sha) => format!(" {commit_sha} "),
                     None => "".to_string(),
@@ -1255,7 +1258,6 @@ mod mac_os {
     use core_services::{
         LSLaunchURLSpec, LSOpenFromURLSpec, kLSLaunchDefaults, kLSLaunchDontSwitch,
     };
-    use serde::Deserialize;
     use std::{
         ffi::OsStr,
         fs, io,
@@ -1268,20 +1270,9 @@ mod mac_os {
 
     use crate::{Detect, InstalledApp};
 
-    #[derive(Debug, Deserialize)]
-    struct InfoPlist {
-        #[serde(rename = "CFBundleShortVersionString")]
-        bundle_short_version_string: String,
-    }
-
     enum Bundle {
-        App {
-            app_bundle: PathBuf,
-            plist: InfoPlist,
-        },
-        LocalPath {
-            executable: PathBuf,
-        },
+        App { app_bundle: PathBuf },
+        LocalPath { executable: PathBuf },
     }
 
     fn locate_bundle() -> Result<PathBuf> {
@@ -1307,17 +1298,9 @@ mod mac_os {
             };
 
             match bundle_path.extension().and_then(|ext| ext.to_str()) {
-                Some("app") => {
-                    let plist_path = bundle_path.join("Contents/Info.plist");
-                    let plist =
-                        plist::from_file::<_, InfoPlist>(&plist_path).with_context(|| {
-                            format!("Reading *.app bundle plist file at {plist_path:?}")
-                        })?;
-                    Ok(Bundle::App {
-                        app_bundle: bundle_path,
-                        plist,
-                    })
-                }
+                Some("app") => Ok(Bundle::App {
+                    app_bundle: bundle_path,
+                }),
                 _ => Ok(Bundle::LocalPath {
                     executable: bundle_path,
                 }),
@@ -1327,7 +1310,7 @@ mod mac_os {
 
     impl InstalledApp for Bundle {
         fn zed_version_string(&self) -> String {
-            format!("Kade {} – {}", self.version(), self.path().display(),)
+            format!("Kade {} – {}", crate::KADE_VERSION, self.path().display())
         }
 
         fn launch(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
@@ -1425,13 +1408,6 @@ mod mac_os {
     }
 
     impl Bundle {
-        fn version(&self) -> String {
-            match self {
-                Self::App { plist, .. } => plist.bundle_short_version_string.clone(),
-                Self::LocalPath { .. } => "<development>".to_string(),
-            }
-        }
-
         fn path(&self) -> &Path {
             match self {
                 Self::App { app_bundle, .. } => app_bundle,

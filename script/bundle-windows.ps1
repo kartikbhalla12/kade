@@ -374,7 +374,8 @@ function BuildInstaller {
         "ResourcesDir"   = "$innoDir"
         "ShellNameShort" = $appShellNameShort
         "AppUserId"      = $appUserId
-        "Version"        = "$env:RELEASE_VERSION"
+        # RELEASE_VERSION is the one of Zed. Windows accepts no `+` here.
+        "Version"        = (Get-Content "$env:ZED_WORKSPACE\crates\zed\KADE_VERSION" -Raw).Trim().TrimEnd("+")
         "SourceDir"      = "$env:ZED_WORKSPACE"
     }
 

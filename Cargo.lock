@@ -2846,7 +2846,6 @@ dependencies = [
  "ipc-channel",
  "parking_lot",
  "paths",
- "plist",
  "rayon",
  "release_channel",
  "sandbox",
@@ -13423,19 +13422,6 @@ dependencies = [
  "windows 0.62.2",
  "workspace",
  "zed_actions",
-]
-
-[[package]]
-name = "plist"
-version = "1.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7da1d65da6dd5d1e44199ac0f58712d241c0f439f80adea8924d832384087f85"
-dependencies = [
- "base64 0.22.1",
- "indexmap 2.14.2",
- "quick-xml 0.41.0",
- "serde",
- "time",
 ]
 
 [[package]]
