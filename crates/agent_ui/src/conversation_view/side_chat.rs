@@ -84,11 +84,9 @@ impl SideChat {
             return;
         }
         if self.session.is_none() {
-            let Some(options) = self
-                .conversation
-                .upgrade()
-                .and_then(|conversation| conversation.read(cx).side_chat_options(cx))
-            else {
+            let Some(options) = self.conversation.upgrade().and_then(|conversation| {
+                conversation.update(cx, |conversation, cx| conversation.side_chat_options(cx))
+            }) else {
                 return;
             };
             self.start_session(options, cx);
@@ -142,10 +140,9 @@ impl SideChat {
     }
 
     fn handle_event(&mut self, event: SideChatEvent, cx: &mut Context<Self>) {
-        if let SideChatEvent::Closed { .. } = &event {
+        if let SideChatEvent::Closed { error } = &event {
+            log::info!("the side chat closed: {error}");
             self.session = None;
-            // Nothing confirms the stop any more, and the next answer is not the stopped one.
-            self.is_stopping = false;
         }
         let Some(exchange) = self
             .exchanges
@@ -173,7 +170,10 @@ impl SideChat {
                 "Bash" => exchange.commands_run += 1,
                 _ => {}
             },
-            SideChatEvent::Answered { .. } if std::mem::take(&mut self.is_stopping) => {
+            // Claude can close before it confirms the stop, which is still what the user wanted.
+            SideChatEvent::Answered { .. } | SideChatEvent::Closed { .. }
+                if std::mem::take(&mut self.is_stopping) =>
+            {
                 exchange.state = AnswerState::Stopped;
             }
             SideChatEvent::Answered { error: None } => exchange.state = AnswerState::Done,
@@ -637,7 +637,7 @@ impl ConversationView {
             && self.side_chat_account(cx).is_some()
     }
 
-    fn side_chat_options(&self, cx: &App) -> Option<SideChatOptions> {
+    fn side_chat_options(&self, cx: &mut App) -> Option<SideChatOptions> {
         let thread_view = self.root_thread_view()?;
         let working_directory = thread_view
             .read(cx)
@@ -647,11 +647,15 @@ impl ConversationView {
             .ordered_paths()
             .next()?
             .clone();
+        let account = self.side_chat_account(cx)?;
+        let environment = self.project.read(cx).environment().clone();
         Some(SideChatOptions {
-            account: self.side_chat_account(cx)?,
+            account,
             session_id: self.root_session_id.as_ref()?.0.to_string(),
             working_directory,
             model: None,
+            environment: environment
+                .update(cx, |environment, cx| environment.default_environment(cx)),
         })
     }
 
@@ -810,6 +814,12 @@ impl SideChat {
 
     pub(super) fn receive_for_test(&mut self, event: SideChatEvent, cx: &mut Context<Self>) {
         self.handle_event(event, cx);
+    }
+
+    pub(super) fn was_stopped_for_test(&self) -> bool {
+        self.exchanges
+            .last()
+            .is_some_and(|exchange| exchange.state == AnswerState::Stopped)
     }
 
     pub(super) fn last_answer_for_test(&self, cx: &App) -> Option<(String, bool)> {

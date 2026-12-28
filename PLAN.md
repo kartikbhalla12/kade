@@ -421,10 +421,12 @@ Check:
 - **Spotify.** The app is still controlled as before, but `player.rs` changed around it. Switch
   devices five times in a row in the Devices tab: Kade now tries again when Spotify answers with a
   server error.
-- **`gh` in a terminal: open.** Checked with zsh: a login shell reads the profile after Kade sets the PATH,
-  so a profile that adds Homebrew or `~/.local/bin` in front hides Kade's `gh`. Keep the wrapper
-  `~/.local/bin/gh` until this is fixed, because it does the same. Both together work. The PATH has to be set after the
-  profile, for example with a `ZDOTDIR` of Kade's own. Claude's shell can have the same problem.
+- **`gh` in a terminal: fixed for zsh, not tried in a bundled app.** A login shell reads the profile after
+  Kade sets the PATH, so a profile that adds Homebrew or `~/.local/bin` in front hid Kade's `gh`. zsh now
+  starts with a `.zshenv` of Kade's own (`crates/github_cli/src/zshenv.zsh`), which puts it first again
+  before each prompt and command. To try it: open a terminal in a build and run `which gh`. Still open:
+  other shells, tasks, a zsh started inside the terminal (`exec zsh -l`, tmux), and Claude's shell. Keep
+  the wrapper `~/.local/bin/gh` for those, because it does the same. Both together work.
 - **The DMG.** `script/bundle-mac` now also builds, signs and copies `kade-gh`.
 - **Messages** that said Zed say Kade.
 - **The `kade` command.** "Install CLI" now creates `/usr/local/bin/kade` instead of `zed`. An older `zed`

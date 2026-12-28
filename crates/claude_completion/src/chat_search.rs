@@ -13,7 +13,7 @@ use gpui::{App, AppContext as _, SharedString, Task};
 use project::agent_server_store::CLAUDE_CONFIG_DIR_VARIABLE;
 use serde_json::Value;
 
-use crate::ClaudeAccount;
+use crate::{ClaudeAccount, EnvironmentTask};
 
 const CONTEXT_BEFORE: usize = 40;
 const CONTEXT_AFTER: usize = 120;
@@ -46,7 +46,7 @@ impl ClaudeAccount {
     }
 
     /// Claude Code inherits the variable when the account has no folder of its own.
-    fn config_folder_with(&self, inherited: Option<OsString>) -> PathBuf {
+    pub(crate) fn config_folder_with(&self, inherited: Option<OsString>) -> PathBuf {
         match &self.config_dir {
             Some(config_dir) => PathBuf::from(config_dir),
             None => inherited
@@ -61,22 +61,43 @@ impl ClaudeAccount {
     }
 }
 
+/// Where the chats of these accounts can be. A closed project has no environment here, so the
+/// folder that Kade itself would use is always one of them.
+fn chats_folders(
+    accounts: &[ClaudeAccount],
+    environments: &[HashMap<String, String>],
+) -> HashSet<PathBuf> {
+    accounts
+        .iter()
+        .flat_map(|account| {
+            environments
+                .iter()
+                .map(|environment| account.in_environment(environment).chats_folder())
+                .chain([account.chats_folder()])
+        })
+        .collect()
+}
+
 /// Finds text in what the user and Claude wrote in these chats. The adapter can't do this, so it
 /// reads the files in which Claude Code keeps them.
 pub fn search_chats(
     sessions: HashSet<String>,
     query: String,
+    environments: Vec<EnvironmentTask>,
     cx: &App,
 ) -> Task<HashMap<String, ChatMatch>> {
-    let folders = ClaudeAccount::all(cx)
-        .iter()
-        .map(ClaudeAccount::chats_folder)
-        .collect::<HashSet<_>>();
+    let accounts = ClaudeAccount::all(cx);
     let executor = cx.background_executor().clone();
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = StopOnDrop(stopped.clone());
     cx.background_spawn(async move {
         let _stop = stop;
+        let environments = futures::future::join_all(environments)
+            .await
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let folders = chats_folders(&accounts, &environments);
         let files = folders
             .iter()
             .flat_map(|folder| chat_files(folder, &sessions))
@@ -351,6 +372,30 @@ mod tests {
         assert_eq!(
             account(Some("/work")).config_folder_with(inherited),
             PathBuf::from("/work")
+        );
+    }
+
+    #[test]
+    fn test_searches_the_folders_that_projects_choose() {
+        let account = |config_dir: Option<&str>| ClaudeAccount {
+            name: "Claude".into(),
+            config_dir: config_dir.map(Into::into),
+        };
+        let environment = |config_dir: &str| {
+            HashMap::from_iter([(
+                CLAUDE_CONFIG_DIR_VARIABLE.to_string(),
+                config_dir.to_string(),
+            )])
+        };
+        let accounts = [account(None), account(Some("/work"))];
+        let environments = [environment("/project"), environment(""), HashMap::default()];
+        assert_eq!(
+            chats_folders(&accounts, &environments),
+            HashSet::from_iter([
+                account(None).chats_folder(),
+                PathBuf::from("/project/projects"),
+                PathBuf::from("/work/projects"),
+            ])
         );
     }
 

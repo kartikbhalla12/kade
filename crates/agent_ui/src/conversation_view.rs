@@ -11596,11 +11596,12 @@ pub(crate) mod tests {
                 Some(("Let me look.\n\nBecause of this.".to_string(), true))
             );
 
-            // Claude can close before it confirms a stop, which the next answer must not show.
+            // Claude can close before it confirms a stop, which only this answer must show.
             side_chat.ask_for_test("And this?", cx);
             side_chat.stop_for_test();
             let error = "Claude is gone".to_string();
             side_chat.receive_for_test(SideChatEvent::Closed { error }, cx);
+            assert!(side_chat.was_stopped_for_test());
             side_chat.ask_for_test("Again?", cx);
             side_chat.receive_for_test(SideChatEvent::Text("Yes".into()), cx);
             side_chat.receive_for_test(SideChatEvent::Answered { error: None }, cx);

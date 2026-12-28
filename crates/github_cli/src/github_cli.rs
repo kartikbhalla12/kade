@@ -234,58 +234,86 @@ mod tests {
         Ok(())
     }
 
+    /// Folders for a test with a real zsh. `own` has Kade's `gh` and `real` the one of the user,
+    /// which the profile puts first.
     #[cfg(unix)]
-    #[test]
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the test has nothing else to do while zsh runs"
-    )]
-    fn test_comes_first_after_the_startup_files_of_zsh() -> Result<()> {
-        use std::{
-            io::Write as _,
-            process::{Command, Stdio},
-        };
+    struct ZshTest {
+        folder: tempfile::TempDir,
+        zsh: String,
+        own: PathBuf,
+        real: PathBuf,
+        home: PathBuf,
+    }
 
-        let Ok(zsh) = which::which("zsh") else {
-            return Ok(());
-        };
-        let zsh = zsh.to_str().context("path")?;
-        let folder = tempfile::tempdir()?;
-        // Quotes and spaces are allowed in the names of folders.
-        let own = folder.path().join("the user's own");
-        let real = folder.path().join("real");
-        let zsh_folder = folder.path().join("zsh");
-        write_program(&own, "own")?;
-        write_program(&real, "real")?;
-        install_zshenv(&zsh_folder, &own)?;
+    #[cfg(unix)]
+    impl ZshTest {
+        /// Returns `None` without zsh, which only a computer that is not a Mac can be.
+        fn new() -> Result<Option<Self>> {
+            let zsh = match which::which("zsh") {
+                Ok(zsh) => zsh,
+                Err(error) if cfg!(target_os = "macos") || std::env::var_os("CI").is_some() => {
+                    return Err(error).context("this test needs zsh");
+                }
+                Err(_) => {
+                    eprintln!("skipped, because zsh is not installed");
+                    return Ok(None);
+                }
+            };
+            let folder = tempfile::tempdir()?;
+            // Quotes and spaces are allowed in the names of folders.
+            let own = folder.path().join("the user's own");
+            let real = folder.path().join("real");
+            write_program(&own, "own")?;
+            write_program(&real, "real")?;
+            install_zshenv(&folder.path().join("zsh"), &own)?;
+            let test = Self {
+                zsh: zsh.to_str().context("path")?.to_string(),
+                home: folder.path().join("home"),
+                folder,
+                own,
+                real,
+            };
+            test.write_startup_files(&test.home)?;
+            Ok(Some(test))
+        }
 
-        let home = folder.path().join("home");
-        let moved = folder.path().join("moved");
-        for user_folder in [&home, &moved] {
+        fn write_startup_files(&self, user_folder: &Path) -> Result<()> {
             std::fs::create_dir(user_folder)?;
             std::fs::write(user_folder.join(".zshenv"), "read=env\n")?;
             std::fs::write(
                 user_folder.join(".zprofile"),
-                format!("read+=,profile\npath=({real:?} $path)\n"),
+                format!("read+=,profile\npath=({:?} $path)\n", self.real),
             )?;
             std::fs::write(user_folder.join(".zshrc"), "read+=,rc\n")?;
+            Ok(())
         }
 
-        for user_zdotdir in [None, Some(&moved)] {
+        /// Types the commands into a terminal, and returns what they print after `result|`.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the test has nothing else to do while zsh runs"
+        )]
+        fn run(&self, user_zdotdir: Option<&Path>, commands: &str) -> Result<Vec<String>> {
+            use std::{
+                io::Write as _,
+                process::{Command, Stdio},
+            };
+
             let mut environment = HashMap::from_iter([
                 (
                     "PATH".to_string(),
-                    format!("{}:/usr/bin:/bin", real.display()),
+                    format!("{}:/usr/bin:/bin", self.real.display()),
                 ),
-                ("HOME".to_string(), home.display().to_string()),
+                ("HOME".to_string(), self.home.display().to_string()),
+                // Set in any case, so that the one of whoever runs the test doesn't matter.
+                (
+                    "ZDOTDIR".to_string(),
+                    user_zdotdir.map_or_else(String::new, |path| path.display().to_string()),
+                ),
             ]);
-            let user_zdotdir = user_zdotdir.map(|path| path.display().to_string());
-            // Set in any case, so that the one of whoever runs the test doesn't matter.
-            environment.insert("ZDOTDIR".into(), user_zdotdir.clone().unwrap_or_default());
-            assert!(add_folder(&mut environment, &own));
-            start_zsh_in(&mut environment, zsh, &zsh_folder);
-
-            let mut child = Command::new(zsh)
+            assert!(add_folder(&mut environment, &self.own));
+            start_zsh_in(&mut environment, &self.zsh, &self.folder.path().join("zsh"));
+            let mut child = Command::new(&self.zsh)
                 .args(["-l", "-i"])
                 .env_clear()
                 .envs(&environment)
@@ -293,28 +321,96 @@ mod tests {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()?;
-            child.stdin.take().context("stdin")?.write_all(
-                b"print -r -- \"result|$(whence -p gh)|$read|${ZDOTDIR-unset}|\
-${GITHUB_CLI_USER_ZDOTDIR-unset}|${#precmd_functions}|$PATH\"\n",
-            )?;
+            child
+                .stdin
+                .take()
+                .context("stdin")?
+                .write_all(commands.as_bytes())?;
             let output = String::from_utf8(child.wait_with_output()?.stdout)?;
-            let result = output
+            let results = output
                 .lines()
-                .find_map(|line| line.split_once("result|"))
-                .with_context(|| format!("no result in {output:?}"))?
-                .1;
-            let (result, path) = result.rsplit_once('|').context("PATH")?;
-            assert_eq!(
-                result,
-                format!(
-                    "{}|env,profile,rc|{}|unset|0",
-                    own.join(PROGRAM_NAME).display(),
-                    user_zdotdir.as_deref().unwrap_or("unset")
-                )
-            );
-            let own_count = std::env::split_paths(path).filter(|other| *other == own);
-            assert_eq!(own_count.count(), 1, "{path}");
+                .filter_map(|line| Some(line.split_once("result|")?.1.to_string()))
+                .collect::<Vec<_>>();
+            anyhow::ensure!(!results.is_empty(), "no result in {output:?}");
+            Ok(results)
         }
+
+        fn own_gh(&self) -> String {
+            self.own.join(PROGRAM_NAME).display().to_string()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_comes_first_after_the_startup_files_of_zsh() -> Result<()> {
+        let Some(test) = ZshTest::new()? else {
+            return Ok(());
+        };
+        let moved = test.folder.path().join("moved");
+        test.write_startup_files(&moved)?;
+        let command = "print -r -- \"result|$(whence -p gh)|$read|${ZDOTDIR-unset}|\
+${GITHUB_CLI_USER_ZDOTDIR-unset}\"\nprint -rl -- \"result|\"$^path\n";
+        let check = |user_zdotdir: Option<&Path>, zdotdir: &str| -> Result<()> {
+            let results = test.run(user_zdotdir, command)?;
+            let (result, path) = results.split_first().context("no result")?;
+            assert_eq!(
+                *result,
+                format!("{}|env,profile,rc|{zdotdir}|unset", test.own_gh())
+            );
+            let own = test.own.display().to_string();
+            assert_eq!(path.iter().filter(|other| **other == own).count(), 1);
+            Ok(())
+        };
+        let moved_text = moved.display().to_string();
+        check(None, "unset")?;
+        check(Some(&moved), &moved_text)?;
+
+        // The more common way to move them.
+        std::fs::write(
+            test.home.join(".zshenv"),
+            format!("read=env\nexport ZDOTDIR={moved:?}\n"),
+        )?;
+        check(None, &moved_text)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_stays_first_when_the_path_changes_in_zsh() -> Result<()> {
+        let Some(test) = ZshTest::new()? else {
+            return Ok(());
+        };
+        let own = test.own_gh();
+        let print = "print -r -- \"result|$(whence -p gh)\"\n";
+        let real = &test.real;
+        let zshrc = test.home.join(".zshrc");
+
+        // Such as `source ~/.zshrc`.
+        let commands = format!("path=({real:?} $path)\n{print}");
+        assert_eq!(test.run(None, &commands)?, [own.as_str()]);
+
+        // direnv puts its hook first, and sets back the PATH that it found when a folder is left.
+        // Other hooks run last, or replace ours.
+        let set_back = format!("set_back() {{ path=({real:?} /usr/bin /bin) }}\n");
+        for hooks in [
+            "precmd_functions=(set_back $precmd_functions)",
+            "precmd_functions+=(set_back)",
+            "precmd_functions=(set_back)",
+        ] {
+            std::fs::write(&zshrc, format!("{set_back}{hooks}\n"))?;
+            assert_eq!(
+                test.run(None, &format!("{print}{print}"))?,
+                [own.as_str(), own.as_str()],
+                "{hooks}"
+            );
+        }
+
+        // Prompts show whether the last command failed.
+        std::fs::write(
+            &zshrc,
+            "show() { print -r -- \"result|$?\" }\nprecmd_functions+=(show)\n",
+        )?;
+        let commands = format!("path=({real:?} $path); false\n");
+        assert_eq!(test.run(None, &commands)?, ["0", "1"]);
         Ok(())
     }
 

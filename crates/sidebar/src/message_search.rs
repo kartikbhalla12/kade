@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use claude_completion::{ChatMatch, MIN_SEARCH_CHARACTERS, search_chats};
+use claude_completion::{ChatMatch, EnvironmentTask, MIN_SEARCH_CHARACTERS, search_chats};
 use collections::{HashMap, HashSet};
 use gpui::{AnyElement, App, Context, HighlightStyle, SharedString, StyledText, Task};
 use ui::prelude::*;
@@ -54,7 +54,8 @@ impl Sidebar {
                     .iter()
                     .cloned()
                     .collect::<HashSet<_>>();
-                search_chats(sessions, query, cx)
+                let environments = this.project_environments(cx);
+                search_chats(sessions, query, environments, cx)
             }) else {
                 return;
             };
@@ -65,6 +66,25 @@ impl Sidebar {
             .ok();
         }));
         cx.notify();
+    }
+
+    fn project_environments(&self, cx: &mut Context<Self>) -> Vec<EnvironmentTask> {
+        let Some(multi_workspace) = self.multi_workspace.upgrade() else {
+            return Vec::new();
+        };
+        let projects = multi_workspace
+            .read(cx)
+            .workspaces()
+            .map(|workspace| workspace.read(cx).project().clone())
+            .filter(|project| project.read(cx).is_local())
+            .collect::<Vec<_>>();
+        projects
+            .into_iter()
+            .map(|project| {
+                let environment = project.read(cx).environment().clone();
+                environment.update(cx, |environment, cx| environment.default_environment(cx))
+            })
+            .collect()
     }
 
     pub(crate) fn show_message_matches(
