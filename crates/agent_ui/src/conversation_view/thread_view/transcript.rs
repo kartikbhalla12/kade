@@ -238,7 +238,6 @@ impl Transcript {
 }
 
 impl ThreadView {
-    #[cfg(test)]
     pub(crate) fn has_background_steps(&self) -> bool {
         self.transcript.entries.iter().any(|entry| {
             matches!(

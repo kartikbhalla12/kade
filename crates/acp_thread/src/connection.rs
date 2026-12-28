@@ -7,6 +7,7 @@ use agent_client_protocol::{
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use collections::{HashMap, HashSet, IndexMap};
+use futures::future::LocalBoxFuture;
 use gpui::{Context, Entity, SharedString, Task};
 use language_model::DisabledReason;
 use project::{AgentId, Project};
@@ -198,6 +199,11 @@ pub trait AgentConnection {
         _cx: &mut App,
     ) -> Task<Result<()>> {
         Task::ready(Err(anyhow::Error::msg("Closing sessions is not supported")))
+    }
+
+    /// Resolves once a session that is being closed is closed. Another process may open it then.
+    fn session_closed(&self, _session_id: &acp_v2::SessionId) -> LocalBoxFuture<'static, ()> {
+        Box::pin(async {})
     }
 
     /// Whether this agent supports resuming existing sessions without loading history.

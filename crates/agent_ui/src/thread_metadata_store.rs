@@ -1517,7 +1517,8 @@ impl ThreadMetadataStore {
                     existing.remote_connection.clone(),
                 )
             } else {
-                let project = thread_ref.project().read(cx);
+                // Not the project of the thread. A chat that was just moved still runs in its old one.
+                let project = view.project().read(cx);
                 let worktree_paths = project.worktree_paths(cx);
                 let remote_connection = project.remote_connection_options(cx).cloned();
 

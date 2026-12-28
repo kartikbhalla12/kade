@@ -7159,6 +7159,22 @@ impl Sidebar {
             .into_any_element()
     }
 
+    fn open_workspace_of_project(
+        &self,
+        metadata: &ThreadMetadata,
+        cx: &App,
+    ) -> Option<Entity<Workspace>> {
+        self.multi_workspace
+            .upgrade()?
+            .read(cx)
+            .workspaces()
+            .find(|workspace| {
+                workspace.read(cx).project_group_key(cx).path_list()
+                    == metadata.main_worktree_paths()
+            })
+            .cloned()
+    }
+
     fn render_thread(
         &self,
         ix: usize,
@@ -7412,6 +7428,9 @@ impl Sidebar {
         let is_zed_thread = thread.metadata.agent_id.as_ref() == ZED_AGENT_ID.as_ref();
         let can_open_as_markdown = thread.is_live || is_zed_thread;
         let folder_paths = thread.metadata.folder_paths().clone();
+        let base_workspace = thread_workspace
+            .clone()
+            .or_else(|| self.open_workspace_of_project(&thread.metadata, cx));
 
         right_click_menu(context_menu_id)
             .trigger(move |_, _, _| thread_item)
@@ -7427,7 +7446,8 @@ impl Sidebar {
                     let markdown_title = markdown_title.clone();
                     let rename_title = rename_title.clone();
                     let folder_paths = folder_paths.clone();
-                    ContextMenu::build(_window, cx, move |mut menu, _window, _cx| {
+                    let base_workspace = base_workspace.clone();
+                    ContextMenu::build(_window, cx, move |mut menu, _window, cx| {
                         menu = menu.entry("Rename Title", None, {
                             let sidebar = sidebar.clone();
                             let rename_title = rename_title.clone();
@@ -7504,6 +7524,15 @@ impl Sidebar {
                                     }
                                 }
                             });
+                        }
+
+                        if let Some(base_workspace) = &base_workspace {
+                            menu = agent_ui::move_chat::add_move_menu(
+                                menu,
+                                thread_id,
+                                base_workspace,
+                                cx,
+                            );
                         }
 
                         menu.separator().entry("Archive Thread", None, {

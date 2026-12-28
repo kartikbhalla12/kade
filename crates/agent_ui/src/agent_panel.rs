@@ -46,7 +46,8 @@ use crate::{
     ResetFastModeWarnings, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleChatWindow,
     ToggleNewThreadMenu, ToggleOptionsMenu, ToggleSideChat,
     conversation_view::{
-        AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
+        AcpThreadViewEvent, MovedConversation, Relocation, RootThreadUpdated, ThreadView,
+        reset_fast_mode_warnings,
     },
 };
 use agent_settings::AgentSettings;
@@ -1980,6 +1981,15 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) -> Entity<ConversationView> {
         let moved = old_view.update(cx, |view, cx| view.move_out(cx));
+        self.view_for_moved_chat(moved, window, cx)
+    }
+
+    fn view_for_moved_chat(
+        &mut self,
+        moved: MovedConversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ConversationView> {
         let AgentThread { conversation_view } = match &moved.thread {
             Some(thread) => self.create_agent_thread_inner(
                 moved.agent_key.clone(),
@@ -2018,6 +2028,72 @@ impl AgentPanel {
         };
         conversation_view.update(cx, |view, cx| view.move_in(moved, cx));
         conversation_view
+    }
+
+    pub(crate) fn host_window(&self) -> AnyWindowHandle {
+        self.host_window
+    }
+
+    /// Lets go of a chat that another panel takes over. The agent keeps working on it.
+    pub(crate) fn take_chat(
+        &mut self,
+        thread_id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<MovedConversation> {
+        let view = self.conversation_view_for_id(&thread_id, cx)?.clone();
+        let moved = view.update(cx, |view, cx| view.move_out(cx));
+        self.remove_retained_thread(&thread_id);
+        if self.active_thread_id(cx) == Some(thread_id) {
+            self.base_view = BaseView::Uninitialized;
+            self.activate_draft(false, AgentThreadSource::AgentPanel, window, cx);
+            self.serialize(cx);
+            cx.emit(AgentPanelEvent::ActiveViewChanged);
+        } else {
+            cx.emit(AgentPanelEvent::EntryChanged);
+        }
+        cx.notify();
+        Some(moved)
+    }
+
+    /// Shows a chat that comes from another workspace. `moved` is `None` if it wasn't open there.
+    pub(crate) fn place_chat(
+        &mut self,
+        thread_id: ThreadId,
+        agent: Agent,
+        moved: Option<MovedConversation>,
+        relocation: Relocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let work_dirs = self.project.read(cx).default_path_list(cx);
+        match moved {
+            Some(mut moved) => {
+                moved.relocate(relocation, work_dirs, cx);
+                let conversation_view = self.view_for_moved_chat(moved, window, cx);
+                self.set_base_view(
+                    BaseView::AgentThread { conversation_view },
+                    true,
+                    window,
+                    cx,
+                );
+            }
+            None => {
+                self.load_agent_thread(
+                    agent,
+                    thread_id,
+                    Some(work_dirs),
+                    None,
+                    true,
+                    AgentThreadSource::AgentPanel,
+                    window,
+                    cx,
+                );
+                if let Some(view) = self.conversation_view_for_id(&thread_id, cx).cloned() {
+                    view.update(cx, |view, _| view.mark_as_moved(relocation));
+                }
+            }
+        }
     }
 
     fn rebuild_terminal_view(
@@ -6223,6 +6299,13 @@ impl AgentPanel {
                                             })
                                             .log_err();
                                     });
+                                }
+
+                                if let Some(workspace) = workspace.upgrade() {
+                                    let thread_id = conversation_view.read(cx).thread_id;
+                                    menu = crate::move_chat::add_move_menu(
+                                        menu, thread_id, &workspace, cx,
+                                    );
                                 }
 
                                 menu = menu.separator();

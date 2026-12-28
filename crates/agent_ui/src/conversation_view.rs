@@ -41,6 +41,8 @@ use markdown::{
 use parking_lot::{Mutex, RwLock};
 use project::{AgentId, AgentServerStore, Project, ProjectEntryId, ProjectPath};
 
+pub(crate) use moved_chat::Relocation;
+
 use crate::conversation_view::elicitation::{
     ElicitationCard, ElicitationCardHandlers, ElicitationFormState, should_render_elicitation,
 };
@@ -114,6 +116,7 @@ mod chat_finder;
 mod context_chips;
 pub(crate) mod elicitation;
 mod message_queue;
+mod moved_chat;
 mod side_chat;
 mod starting_message;
 mod stop_confirmation;
@@ -899,10 +902,12 @@ pub struct ConversationView {
     was_moved: bool,
     /// Set when this view took over a chat, whose history is then as complete as it was.
     moved_history_unavailable: Option<bool>,
+    relocation: Option<moved_chat::Relocation>,
+    _relocation_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// What a view hands over to the view that replaces it in another window.
+/// What a view hands over to the view that replaces it in another window or workspace.
 pub(crate) struct MovedConversation {
     pub(crate) agent: Rc<dyn AgentServer>,
     pub(crate) agent_key: Agent,
@@ -919,6 +924,7 @@ pub(crate) struct MovedConversation {
     is_side_chat_open: bool,
     starting_text: starting_message::StartingText,
     history_unavailable: bool,
+    relocation: Option<moved_chat::Relocation>,
 }
 
 impl ConversationView {
@@ -1013,6 +1019,7 @@ impl ConversationView {
             is_side_chat_open: std::mem::take(&mut self.is_side_chat_open),
             starting_text: self.starting_message.take(cx),
             history_unavailable,
+            relocation: self.relocation.take(),
         }
     }
 
@@ -1024,7 +1031,11 @@ impl ConversationView {
         self.recovery = moved.recovery;
         self.saved_submissions = moved.saved_submissions;
         self.pending_selections = moved.pending_selections;
-        self.context_chips = moved.context_chips;
+        self.relocation = moved.relocation;
+        // The chips show what is selected in the workspace that they were made for.
+        if self.relocation.is_none() {
+            self.context_chips = moved.context_chips;
+        }
         self.side_chat = moved.side_chat;
         self.is_side_chat_open = moved.is_side_chat_open;
         self.adopt_side_chat(cx);
@@ -1328,6 +1339,7 @@ impl ConversationView {
                 connection_store,
                 connection_key,
                 existing_session,
+                None,
                 work_dirs,
                 title,
                 project,
@@ -1356,6 +1368,8 @@ impl ConversationView {
             starting_message: starting_message::StartingMessage::new(window, cx),
             was_moved: false,
             moved_history_unavailable: None,
+            relocation: None,
+            _relocation_subscription: None,
             _subscriptions: subscriptions,
             focus_handle: cx.focus_handle(),
         }
@@ -1502,6 +1516,7 @@ impl ConversationView {
 
         self.restart_session(
             resume_session_id.map(ExistingSession::ById),
+            None,
             work_dirs,
             title,
             window,
@@ -1509,9 +1524,11 @@ impl ConversationView {
         );
     }
 
+    /// `previous_connection` still has the session open, and closes it before it is opened again.
     fn restart_session(
         &mut self,
         existing_session: Option<ExistingSession>,
+        previous_connection: Option<Rc<dyn AgentConnection>>,
         work_dirs: Option<PathList>,
         title: Option<SharedString>,
         window: &mut Window,
@@ -1525,6 +1542,7 @@ impl ConversationView {
             self.connection_store.clone(),
             self.connection_key.clone(),
             existing_session,
+            previous_connection,
             work_dirs,
             title,
             self.project.clone(),
@@ -1544,6 +1562,7 @@ impl ConversationView {
         connection_store: Entity<AgentConnectionStore>,
         connection_key: Agent,
         existing_session: Option<ExistingSession>,
+        previous_connection: Option<Rc<dyn AgentConnection>>,
         work_dirs: Option<PathList>,
         title: Option<SharedString>,
         project: Entity<Project>,
@@ -1651,6 +1670,12 @@ impl ConversationView {
             {
                 // The view or its pending startup was replaced.
                 return;
+            }
+
+            if let Some(previous_connection) = previous_connection
+                && let Some(ExistingSession::ById(session_id)) = &existing_session
+            {
+                previous_connection.session_closed(session_id).await;
             }
 
             let mut history_unavailable = false;
@@ -1762,6 +1787,7 @@ impl ConversationView {
                         }
                         this.deliver_starting_message(window, cx);
                         this.find_searched_text(window, cx);
+                        this.continue_relocation(window, cx);
                     }
                     Err(err) => {
                         this.handle_load_error(
@@ -2180,6 +2206,10 @@ impl ConversationView {
             }
             self.reset(window, cx);
         }
+    }
+
+    pub(crate) fn project(&self) -> &Entity<Project> {
+        &self.project
     }
 
     pub fn agent_key(&self) -> &Agent {
