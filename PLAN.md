@@ -323,6 +323,15 @@ itself, and its installer leaves out the Explorer menu. Change them before addin
 Close Kade before building it if it has this repository open. Its language server keeps files in
 `target` open, and the build then stops with `LNK1104`.
 
+### Kade's version
+
+`crates/zed/KADE_VERSION` holds it, for the About window and the Windows installer. The version in
+`crates/zed/Cargo.toml` is the one of Zed that Kade is based on. It stays, because extensions check it.
+
+- For a release, set the file to the new version, such as `0.6.0`, and build from that commit.
+- After the release, add a `+`, such as `0.6.0+`. The window then says "Development". It can't tell this
+  from the tag of the release, which is only made after the build.
+
 ### `gh` follows the project's account
 
 `gh` in Kade's terminals and Claude chats acts as the account chosen for the current repository. Kade
