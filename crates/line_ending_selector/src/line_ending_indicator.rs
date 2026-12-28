@@ -32,8 +32,8 @@ impl LineEndingIndicator {
 
 impl Render for LineEndingIndicator {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !StatusBarSettings::get_global(cx).line_endings_button {
-            return div();
+        if !StatusBarSettings::get_global(cx).line_endings_button || self.line_ending.is_none() {
+            return div().hidden();
         }
 
         div().when_some(self.line_ending.as_ref(), |el, line_ending| {

@@ -13,6 +13,7 @@ pub struct RightClickMenu<M: ManagedView> {
     menu_builder: Option<Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<M>> + 'static>>,
     anchor: Option<Anchor>,
     attach: Option<Anchor>,
+    hides_with_trigger: bool,
 }
 
 impl<M: ManagedView> RightClickMenu<M> {
@@ -53,6 +54,12 @@ impl<M: ManagedView> RightClickMenu<M> {
         self
     }
 
+    /// Takes no space in its parent while the trigger is hidden, not even the gap beside it.
+    pub fn hides_with_trigger(mut self) -> Self {
+        self.hides_with_trigger = true;
+        self
+    }
+
     fn with_element_state<R>(
         &mut self,
         global_id: &GlobalElementId,
@@ -79,6 +86,7 @@ pub fn right_click_menu<M: ManagedView>(id: impl Into<ElementId>) -> RightClickM
         menu_builder: None,
         anchor: None,
         attach: None,
+        hides_with_trigger: false,
     }
 }
 
@@ -165,11 +173,18 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
                     .as_mut()
                     .map(|child_element| child_element.request_layout(window, cx));
 
-                let layout_id = window.request_layout(
-                    gpui::Style::default(),
-                    menu_layout_id.into_iter().chain(child_layout_id),
-                    cx,
-                );
+                let layout_id = match child_layout_id {
+                    Some(child_layout_id)
+                        if this.hides_with_trigger && menu_layout_id.is_none() =>
+                    {
+                        child_layout_id
+                    }
+                    _ => window.request_layout(
+                        gpui::Style::default(),
+                        menu_layout_id.into_iter().chain(child_layout_id),
+                        cx,
+                    ),
+                };
 
                 (
                     layout_id,

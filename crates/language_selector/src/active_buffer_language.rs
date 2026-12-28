@@ -41,7 +41,9 @@ impl ActiveBufferLanguage {
 
 impl Render for ActiveBufferLanguage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !StatusBarSettings::get_global(cx).active_language_button {
+        if !StatusBarSettings::get_global(cx).active_language_button
+            || self.active_language.is_none()
+        {
             return div().hidden();
         }
 
