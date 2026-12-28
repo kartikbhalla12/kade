@@ -262,8 +262,8 @@ impl Account {
         &self.client_id
     }
 
-    /// Waits until the player is opened, because macOS can ask for permission to read the
-    /// keychain.
+    /// Without a Client ID there is no login, so macOS never asks for permission to read the
+    /// keychain then.
     pub fn read_saved_login(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.login, Login::Unknown) {
             return;
@@ -453,6 +453,11 @@ impl Account {
         let api = WebApi::new(cx.http_client(), client_id, refresh_token, sender);
         self.needs_premium = false;
         self.set_login(Login::LoggedIn(api), cx);
+    }
+
+    #[cfg(test)]
+    pub fn log_in_for_test(&mut self, cx: &mut Context<Self>) {
+        self.start_session("refresh".into(), cx);
     }
 
     fn set_login(&mut self, login: Login, cx: &mut Context<Self>) {

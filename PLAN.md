@@ -349,9 +349,8 @@ the Windows part behind the same functions instead of copying a view. The sugges
 tried yet, so test each one with a small program before building on it.
 
 - **PDFs:** built with `Windows.Data.Pdf` (`pdf_windows.rs`).
-- **Spotify, on both the Mac and Windows:** built for Windows. On the Mac
-  `PLAYS_WITHOUT_APP` keeps it off, see "To take up on the Mac". The app is only needed without a
-  login. With Premium, Kade plays the music itself.
+- **Spotify, on both the Mac and Windows:** built for both. The app is only
+  needed without a login. With Premium, Kade plays the music itself.
 
   | App | Login | What Kade shows |
   |---|---|---|
@@ -366,8 +365,9 @@ tried yet, so test each one with a small program before building on it.
     then shows the screen for free accounts.
   - Playing: Spotify's Web Playback SDK in a small hidden web page (WebView2 on Windows, WKWebView on
     the Mac), because the songs are copy-protected. Tested on Windows with a small program: a hidden
-    page logs in, becomes a device and plays a song. The Mac still needs the same test, before its
-    screens are built. If it fails there, use a browser tab.
+    page logs in, becomes a device and plays a song. The same test works on the Mac, but only with
+    `inactiveSchedulingPolicy` set to none: otherwise macOS puts the hidden page to sleep and the music
+    stops after 3 seconds. That needs macOS 14.
   - Don't use unofficial players: Spotify's terms forbid reverse engineering. The SDK is not for
     commercial projects.
   - The login needs the extra permission `streaming`, so everyone has to log in once more.
@@ -441,12 +441,9 @@ Build:
   The lists have a scrollbar. A click on a playlist opens its songs (mockup 35), and a click on a song
   plays the playlist from there. Spotify gives apps only the songs of the user's own playlists. Tested with
   made-up answers only, not with a real account.
-- **Spotify without the app.** The first test worked: in a hidden WKWebView, opened with
-  `loadHTMLString` and an `https` base address, Spotify's player starts, finds FairPlay and asks for the
-  login. Whether a song plays needs the user's Premium login, with the test in
-  `~/Desktop/Kade-spotify-test`. If it does, write the Mac part of `web_player.rs`, turn on
-  `PLAYS_WITHOUT_APP`, and find out whether the app is installed (`is_app_installed`, always true there
-  now). Everybody logs in once more, because playing needs another permission.
+- **Spotify without the app:** built (`web_player_mac.rs`), waiting for the user to try it in a build. The
+  test program in `~/Desktop/Kade-spotify-test` played a song in a hidden page. Everybody has to log out
+  and in once more, because playing needs another permission. The player says so.
 - **Side chat,** for both systems: built, waiting for the user to try it. Not tried on Windows. The view is
   `conversation_view/side_chat.rs`, the connection `claude_completion/src/side_chat.rs`.
   - It runs the user's `claude` on a copy of the chat that is never saved (`--resume --fork-session
