@@ -1,6 +1,9 @@
 //! A small client for the parts of Jira Cloud that issues need.
 
-use crate::document::{Document, to_document, to_markdown};
+use crate::{
+    criteria::Criteria,
+    document::{Document, to_document, to_markdown},
+};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use collections::{HashMap, HashSet};
@@ -13,7 +16,7 @@ use gpui::{
     },
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -43,10 +46,11 @@ const PAGE_SIZE: usize = 100;
 const CONCURRENT_REQUESTS: usize = 4;
 /// Shown for people whose accounts were deleted.
 const DELETED_ACCOUNT: &str = "Former user";
-const SUMMARY_FIELDS: [&str; 6] = [
+const SUMMARY_FIELDS: [&str; 7] = [
     "summary",
     "status",
     "issuetype",
+    "parent",
     "priority",
     "assignee",
     "updated",
@@ -77,7 +81,7 @@ pub struct Filter {
     pub name: SharedString,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StatusCategory {
     ToDo,
     InProgress,
@@ -91,6 +95,12 @@ pub struct Status {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ParentIssue {
+    pub key: SharedString,
+    pub summary: SharedString,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct IssueSummary {
     pub key: SharedString,
     pub summary: SharedString,
@@ -98,6 +108,8 @@ pub struct IssueSummary {
     /// Such as "Bug". The names are chosen by each site.
     pub kind: SharedString,
     pub is_subtask: bool,
+    /// The epic, or for a subtask the issue that it is a part of.
+    pub parent: Option<ParentIssue>,
     pub priority: Option<SharedString>,
     pub assignee: Option<User>,
     pub updated_at: OffsetDateTime,
@@ -126,6 +138,14 @@ pub enum IssueQuery {
         text: SharedString,
         project: Option<SharedString>,
     },
+}
+
+impl IssueQuery {
+    /// Whether Jira can look for only some of these issues. JQL that the user wrote is
+    /// sent as it is.
+    pub fn can_be_narrowed(&self) -> bool {
+        !matches!(self, Self::Search { text, .. } if is_jql(text))
+    }
 }
 
 /// A change of status that is possible now.
@@ -448,6 +468,7 @@ struct SummaryFields {
     summary: Option<String>,
     status: Option<StatusNode>,
     issuetype: Option<KindNode>,
+    parent: Option<Box<SummaryNode>>,
     priority: Option<NameNode>,
     assignee: Option<UserNode>,
     updated: Option<String>,
@@ -472,6 +493,14 @@ impl SummaryNode {
             status: status(fields.status),
             kind: kind.unwrap_or_default().into(),
             is_subtask: is_subtask.unwrap_or_default(),
+            parent: fields.parent.map(|parent| ParentIssue {
+                key: parent.key.into(),
+                summary: parent
+                    .fields
+                    .and_then(|fields| fields.summary)
+                    .unwrap_or_default()
+                    .into(),
+            }),
             priority: fields
                 .priority
                 .and_then(|priority| priority.name)
@@ -1081,7 +1110,7 @@ fn path_segment(text: &str) -> Result<String> {
     Ok(encode(text))
 }
 
-fn jql_string(text: &str) -> String {
+pub fn jql_string(text: &str) -> String {
     let mut quoted = String::from("\"");
     for character in text.chars() {
         match character {
@@ -1181,7 +1210,7 @@ fn search_words(text: &str) -> String {
 }
 
 /// `None` when there is nothing to search for.
-fn query_jql(query: &IssueQuery) -> Result<Option<String>> {
+fn query_jql(query: &IssueQuery, criteria: &Criteria) -> Result<Option<String>> {
     let (condition, project) = match query {
         IssueQuery::Mine { project } => (
             "assignee = currentUser() AND \
@@ -1211,7 +1240,12 @@ fn query_jql(query: &IssueQuery) -> Result<Option<String>> {
     let project = project.map_or_else(String::new, |project| {
         format!(" AND project = {}", jql_string(project))
     });
-    Ok(Some(format!("{condition}{project} ORDER BY updated DESC")))
+    let criteria = criteria
+        .jql()
+        .map_or_else(String::new, |criteria| format!(" AND {criteria}"));
+    Ok(Some(format!(
+        "{condition}{project}{criteria} ORDER BY updated DESC"
+    )))
 }
 
 /// Only the last part of the name, without anything that a file system or a reader
@@ -1592,7 +1626,19 @@ impl JiraClient {
             .collect())
     }
 
-    pub async fn list(&self, query: &IssueQuery) -> Result<IssueList> {
+    /// The names of all priorities, the most important first.
+    pub async fn priorities(&self) -> Result<Vec<SharedString>> {
+        let priorities: Vec<NameNode> = self
+            .collect("api/3/priority/search?onlyDefault=false")
+            .await?;
+        Ok(priorities
+            .into_iter()
+            .filter_map(|priority| priority.name)
+            .map(Into::into)
+            .collect())
+    }
+
+    pub async fn list(&self, query: &IssueQuery, criteria: &Criteria) -> Result<IssueList> {
         if let IssueQuery::Search { text, .. } = query
             && let Some(key) = issue_key(text)
             && let Some(issue) = self.find_issue(&key).await?
@@ -1604,7 +1650,7 @@ impl JiraClient {
         }
 
         let mut issues = Vec::new();
-        let Some(jql) = query_jql(query)? else {
+        let Some(jql) = query_jql(query, criteria)? else {
             return Ok(IssueList {
                 issues,
                 has_more: false,
@@ -2144,6 +2190,7 @@ async fn read_file(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::criteria::Criterion;
     use gpui::{TestAppContext, http_client::FakeHttpClient};
     use pretty_assertions::assert_eq;
     use std::sync::Mutex;
@@ -2239,6 +2286,7 @@ pub(crate) mod tests {
             "status": { "name": "QA", "statusCategory": { "key": "indeterminate" } },
             "issuetype": { "name": "Bug", "subtask": false },
             "priority": { "name": "P1" }, "assignee": null,
+            "parent": { "key": "SHOP-98", "fields": { "summary": "Checkout" } },
         } })
     }
 
@@ -2263,7 +2311,7 @@ pub(crate) mod tests {
     }
 
     fn jql(query: IssueQuery) -> String {
-        query_jql(&query)
+        query_jql(&query, &Criteria::default())
             .expect("the query should be valid")
             .unwrap_or_default()
     }
@@ -2325,12 +2373,28 @@ pub(crate) mod tests {
             jql(IssueQuery::Filter("10000".into())),
             "filter = 10000 ORDER BY updated DESC"
         );
-        assert!(query_jql(&IssueQuery::Filter("1 OR 1".into())).is_err());
+        assert!(query_jql(&IssueQuery::Filter("1 OR 1".into()), &Criteria::default()).is_err());
         assert_eq!(
             jql(search("Free-shipping AND \"café\" (mobile)")),
             "text ~ \"free shipping and café mobile\" ORDER BY updated DESC"
         );
         assert_eq!(jql(search("?!")), "");
+
+        let mut criteria = Criteria::default();
+        criteria.toggle(
+            Criterion::Epic,
+            Choice {
+                id: "SHOP-98".into(),
+                name: "Checkout".into(),
+            },
+        );
+        assert_eq!(
+            query_jql(&IssueQuery::Sprint { project: None }, &criteria)
+                .expect("the query should be valid")
+                .as_deref(),
+            Some("sprint in openSprints() AND parent in (\"SHOP-98\") ORDER BY updated DESC")
+        );
+        assert!(!search("status = Done").can_be_narrowed());
 
         for text in [
             "status = Done",
@@ -2534,7 +2598,7 @@ pub(crate) mod tests {
         ] {
             let (client, _) = fake_client(move |_, _| (status, response.clone()));
             let error = client
-                .list(&IssueQuery::Sprint { project: None })
+                .list(&IssueQuery::Sprint { project: None }, &Criteria::default())
                 .await
                 .expect_err("the request should fail");
             assert!(error.to_string().contains(expected), "{error:#}");
@@ -2564,7 +2628,7 @@ pub(crate) mod tests {
             ),
         });
         let list = client
-            .list(&IssueQuery::Mine { project: None })
+            .list(&IssueQuery::Mine { project: None }, &Criteria::default())
             .await
             .expect("the list should load");
         assert!(!list.has_more);
@@ -2574,6 +2638,8 @@ pub(crate) mod tests {
         assert_eq!(issue.status.category, StatusCategory::InProgress);
         assert_eq!(issue.priority.as_deref(), Some("P1"));
         assert_eq!(issue.assignee, None);
+        let parent = issue.parent.as_ref().expect("there should be a parent");
+        assert_eq!((&*parent.key, &*parent.summary), ("SHOP-98", "Checkout"));
 
         let requests = requests.lock().expect("requests should not be poisoned");
         let sizes: Vec<_> = requests
@@ -2592,7 +2658,9 @@ pub(crate) mod tests {
                 (200, json!({ "issues": [], "isLast": true }))
             }
         });
-        let result = client.list(&IssueQuery::Mine { project: None }).await;
+        let result = client
+            .list(&IssueQuery::Mine { project: None }, &Criteria::default())
+            .await;
         assert!(result.is_err());
     }
 
@@ -2608,14 +2676,14 @@ pub(crate) mod tests {
             }
         });
         let list = client
-            .list(&search("shop-1"))
+            .list(&search("shop-1"), &Criteria::default())
             .await
             .expect("the issue should be found");
         assert_eq!(list.issues.len(), 1);
         assert_eq!(sent_urls(&requests).len(), 1);
 
         client
-            .list(&search("utf-8"))
+            .list(&search("utf-8"), &Criteria::default())
             .await
             .expect("the search should succeed");
         let requests = requests.lock().expect("requests should not be poisoned");
