@@ -850,6 +850,7 @@ pub struct ThreadView {
     pub(super) context_chips: Option<Entity<ContextChips>>,
     pub(super) selection_bar: Option<SelectionBar>,
     transcript: transcript::Transcript,
+    pub(super) workspace_marks: super::moved_chat::WorkspaceMarks,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1016,6 +1017,14 @@ impl ThreadView {
         }
     }
 
+    /// The input of a chat that is loaded again on purpose, so its queue goes on as before.
+    pub(super) fn snapshot_for_reopening(&self, cx: &App) -> ThreadRecovery {
+        ThreadRecovery {
+            keeps_sending_queue: !self.message_queue.is_paused(),
+            ..self.snapshot_input(cx)
+        }
+    }
+
     pub(super) fn snapshot_input(&self, cx: &App) -> ThreadRecovery {
         let thread = self.thread.read(cx);
         let editor = self.message_editor.read(cx);
@@ -1135,6 +1144,19 @@ impl ThreadView {
         subscriptions.push(cx.subscribe(&thread, |this, _, event, cx| {
             this.update_transcript(event, cx);
         }));
+
+        let workspace_marks = super::moved_chat::WorkspaceMarks::new(&thread, cx);
+        if parent_session_id.is_none() {
+            subscriptions.push(cx.subscribe(&thread, |this, _, event, cx| {
+                this.look_for_new_workspace(event, cx);
+            }));
+            if let Some(project) = project.upgrade() {
+                let git_store = project.read(cx).git_store().clone();
+                subscriptions.push(cx.subscribe(&git_store, |this, _, event, cx| {
+                    this.update_workspaces(event, cx);
+                }));
+            }
+        }
 
         let placeholder = placeholder_text(agent_display_name.as_ref());
 
@@ -1486,6 +1508,7 @@ impl ThreadView {
             context_chips: None,
             selection_bar: None,
             transcript: transcript::Transcript::new(cx),
+            workspace_marks,
         };
 
         this.sync_reported_activity(cx);
@@ -7667,7 +7690,9 @@ impl ThreadView {
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
                     let rendered = this.render_entry(index, entries.len(), entry, window, cx);
-                    centered_container(rendered.into_any_element()).into_any_element()
+                    let rendered =
+                        this.with_workspace_marks(index, entries.len(), entry, rendered, cx);
+                    centered_container(rendered).into_any_element()
                 } else if this.generating_indicator_in_list {
                     let confirmation = this.thread.read(cx).is_waiting_for_confirmation()
                         || this.has_pending_request_elicitation(cx);

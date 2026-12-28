@@ -75,7 +75,7 @@ impl ThreadView {
 
     /// Restarting ends the old agent process, and with it anything it still runs in the
     /// background.
-    fn can_restart_agent(&self, cx: &App) -> bool {
+    pub(super) fn can_restart_agent(&self, cx: &App) -> bool {
         let thread = self.thread.read(cx);
         thread.status() == ThreadStatus::Idle
             && !thread.has_unsettled_submissions()
@@ -108,7 +108,7 @@ impl ConversationView {
             self.reset(window, cx);
         } else {
             // Agents only store a session once it has a prompt, so an empty one can't be loaded.
-            self.restart_session(None, work_dirs, None, window, cx);
+            self.restart_session(None, None, work_dirs, None, window, cx);
         }
     }
 }

@@ -17,6 +17,7 @@ mod mode_selector;
 mod model_search;
 mod model_selector;
 mod model_selector_popover;
+pub mod move_chat;
 mod profile_selector;
 mod system_notifications;
 pub mod terminal_thread_metadata_store;

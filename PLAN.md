@@ -468,6 +468,16 @@ Build:
     answer.
   - It moves along when the chats go to a window of their own.
 
+- **Moving a chat to another workspace** (mockups 39 and 40): built, waiting for the user to try it. When
+  Claude makes a worktree, the chat offers to move there. Any chat of a single folder can also be moved
+  with a right click, or with its "…" menu. The code is `agent_ui/src/move_chat.rs` and
+  `conversation_view/moved_chat.rs`.
+  - The chat moves on screen at once and Claude keeps working. Changing Claude's folder restarts it, so
+    the chat is only loaded again in the new folder when Claude is done, nothing is queued and no command
+    runs in the background. A command that already runs is stopped, but only after asking.
+  - Until then, the thread still has its old project. So the chat list takes the folder from the view.
+  - The line "Moved here from …" is not saved. It is gone after Kade restarts.
+
 Decided by the user, and the same as on Windows now. Not tried in the app on the Mac yet:
 
 - The automatic Claude account runs the user's own Claude Code, with the notice about new versions.
