@@ -926,15 +926,6 @@ impl PullRequestView {
         )
     }
 
-    fn head_label(&self, pull_request: &PullRequest) -> SharedString {
-        match &pull_request.summary.head_owner {
-            Some(owner) if owner != &self.client.repository().owner => {
-                format!("{owner}:{}", pull_request.summary.head_ref).into()
-            }
-            _ => pull_request.summary.head_ref.clone(),
-        }
-    }
-
     fn review_with_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pull_request) = &self.pull_request else {
             return;
@@ -943,7 +934,7 @@ impl PullRequestView {
         let prompt = review_prompt(
             &format!("{}/{}", repository.owner, repository.name),
             pull_request,
-            &self.head_label(pull_request),
+            &self.client.head_label(&pull_request.summary),
         );
         open_in_claude(prompt, window, cx);
     }
@@ -1002,7 +993,10 @@ impl PullRequestView {
                             .child(muted("into"))
                             .child(branch_label(pull_request.base_ref.clone(), cx))
                             .child(muted("from"))
-                            .child(branch_label(self.head_label(pull_request), cx))
+                            .child(branch_label(
+                                self.client.head_label(&pull_request.summary),
+                                cx,
+                            ))
                             .child(
                                 Label::new(format!("+{}", pull_request.additions))
                                     .size(LabelSize::Small)
