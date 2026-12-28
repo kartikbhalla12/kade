@@ -17,6 +17,7 @@ use wry::{
 };
 
 const PAGE: &str = include_str!("web_player.html");
+const MEDIA_KEYS: &str = include_str!("media_keys.js");
 const SCHEME: &str = "kade-spotify";
 /// Windows turns the scheme into this address, which counts as encrypted. Spotify needs that.
 const PAGE_ORIGIN: &str = "https://kade-spotify.localhost/";
@@ -106,6 +107,7 @@ fn run(event_loop: &mut EventLoop<Message>, events: UnboundedSender<WebPlayerEve
             }
         })
         .with_autoplay(true)
+        .with_initialization_script_for_main_only(MEDIA_KEYS, false)
         .with_url(format!("{SCHEME}://localhost/"))
         .build(&window)
         .context("Windows could not open the page of the player")?;

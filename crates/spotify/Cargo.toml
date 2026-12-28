@@ -35,13 +35,14 @@ util.workspace = true
 workspace.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["std", "NSGraphics", "NSResponder", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-app-kit = { workspace = true, features = ["std", "NSGraphics", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
 objc2-core-foundation = { workspace = true, features = ["std", "CFDictionary", "CFNotificationCenter", "CFString"] }
-objc2-foundation.workspace = true
+objc2-foundation = { workspace = true, features = ["block2", "NSNotification", "NSOperation"] }
 objc2-web-kit = { workspace = true, features = [
     "std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKNavigation", "WKPreferences",
-    "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKWebView",
+    "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKUserScript", "WKWebView",
     "WKWebViewConfiguration", "WKWebsiteDataStore",
 ] }
 

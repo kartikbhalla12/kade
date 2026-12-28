@@ -52,12 +52,12 @@ fn start(changes: UnboundedSender<PlaybackChange>) -> Result<()> {
     }))?;
     watch(&manager, &changes)?;
     MANAGER.get_or_init(|| manager);
-    report(&changes);
+    report(&changes, PlaybackChange::Changed);
     Ok(())
 }
 
-fn report(changes: &UnboundedSender<PlaybackChange>) {
-    if changes.unbounded_send(PlaybackChange::Changed).is_err() {
+fn report(changes: &UnboundedSender<PlaybackChange>, change: PlaybackChange) {
+    if changes.unbounded_send(change).is_err() {
         log::debug!("nothing listens to Spotify anymore");
     }
 }
@@ -70,17 +70,26 @@ fn watch(
     if let Some(session) = &session {
         let sender = changes.clone();
         session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-            report(&sender);
+            report(&sender, PlaybackChange::Changed);
             Ok(())
         }))?;
         let sender = changes.clone();
         session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-            report(&sender);
+            report(&sender, PlaybackChange::Changed);
             Ok(())
         }))?;
     }
+    // Windows only knows about the app once it has a song. Before that, it can't be controlled.
+    report(
+        changes,
+        if session.is_some() {
+            PlaybackChange::Opened
+        } else {
+            PlaybackChange::Closed
+        },
+    );
     *WATCHED.lock().unwrap_or_else(PoisonError::into_inner) = session;
-    report(changes);
+    report(changes, PlaybackChange::Changed);
     Ok(())
 }
 

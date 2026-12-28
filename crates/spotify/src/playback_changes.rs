@@ -1,13 +1,17 @@
 use crate::PlaybackChange;
 use anyhow::{Context as _, Result};
+use block2::RcBlock;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{
+    NSRunningApplication, NSWorkspace, NSWorkspaceApplicationKey,
+    NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
+};
 use objc2_core_foundation::{
     CFDictionary, CFNotificationCenter, CFNotificationName, CFNotificationSuspensionBehavior,
     CFString,
 };
-use objc2_foundation::NSString;
-use std::ffi::c_void;
+use objc2_foundation::{NSNotification, NSString};
+use std::{ffi::c_void, ptr::NonNull};
 
 const APP_ID: &str = "com.spotify.client";
 const CHANGE_NOTIFICATION: &str = "com.spotify.client.PlaybackStateChanged";
@@ -39,7 +43,60 @@ pub(crate) fn listen() -> Result<UnboundedReceiver<PlaybackChange>> {
             CFNotificationSuspensionBehavior::DeliverImmediately,
         );
     }
+    watch_app(sender);
     Ok(receiver)
+}
+
+/// Spotify itself doesn't tell when it opens, and not clearly when it quits.
+fn watch_app(sender: &'static UnboundedSender<PlaybackChange>) {
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: These are constants of the system.
+    let changes = unsafe {
+        [
+            (
+                NSWorkspaceDidLaunchApplicationNotification,
+                PlaybackChange::Opened,
+            ),
+            (
+                NSWorkspaceDidTerminateApplicationNotification,
+                PlaybackChange::Closed,
+            ),
+        ]
+    };
+    for (name, change) in changes {
+        let report = RcBlock::new(move |notification: NonNull<NSNotification>| {
+            // SAFETY: The notification is valid during this call.
+            if is_about_spotify(unsafe { notification.as_ref() }) {
+                send(sender, change);
+            }
+        });
+        // SAFETY: The block has the expected signature and only uses `sender`, which lives forever.
+        // The observer is never removed, because Kade listens for as long as it runs.
+        unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &report);
+        }
+    }
+    let app_id = NSString::from_str(APP_ID);
+    if !NSRunningApplication::runningApplicationsWithBundleIdentifier(&app_id).is_empty() {
+        send(sender, PlaybackChange::Opened);
+    }
+}
+
+fn is_about_spotify(notification: &NSNotification) -> bool {
+    // SAFETY: This is a constant of the system.
+    let key = unsafe { NSWorkspaceApplicationKey };
+    notification
+        .userInfo()
+        .and_then(|details| details.objectForKey(key))
+        .and_then(|app| app.downcast::<NSRunningApplication>().ok())
+        .and_then(|app| app.bundleIdentifier())
+        .is_some_and(|app_id| app_id.to_string() == APP_ID)
+}
+
+fn send(sender: &UnboundedSender<PlaybackChange>, change: PlaybackChange) {
+    if sender.unbounded_send(change).is_err() {
+        log::debug!("nothing listens to Spotify anymore");
+    }
 }
 
 unsafe extern "C-unwind" fn on_change(
@@ -67,7 +124,5 @@ unsafe extern "C-unwind" fn on_change(
     } else {
         PlaybackChange::Changed
     };
-    if sender.unbounded_send(change).is_err() {
-        log::debug!("nothing listens to Spotify anymore");
-    }
+    send(sender, change);
 }

@@ -9,8 +9,8 @@ use anyhow::Context as _;
 use anyhow::Result;
 use futures::StreamExt as _;
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, Global, SharedString, Subscription, Task,
-    WeakEntity,
+    App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, Global, SharedString,
+    Subscription, Task, WeakEntity,
 };
 use serde::Deserialize;
 use settings::{Settings as _, SettingsStore};
@@ -34,6 +34,13 @@ const PAUSE_AFTER_LIMIT: Duration = Duration::from_secs(60);
 /// How long Spotify can still answer with the old shuffle state after it was changed.
 const SHUFFLE_DELAY: Duration = Duration::from_secs(3);
 const PLAYER_START_TIMEOUT: Duration = Duration::from_secs(15);
+/// Moving within a song in the app is not reported. Asking the app costs no request to Spotify.
+const WATCHED_APP_INTERVAL: Duration = Duration::from_secs(5);
+/// How long Spotify can still say that an app that was closed is playing.
+const CLOSE_DELAY: Duration = Duration::from_secs(3);
+/// How long an app that was just opened needs until it can take over the music.
+const TAKE_OVER_TIMEOUT: Duration = Duration::from_secs(20);
+const TAKE_OVER_INTERVAL: Duration = Duration::from_secs(1);
 /// What macOS answers when the user has not allowed Kade to control Spotify.
 #[cfg(not(target_os = "windows"))]
 const NOT_ALLOWED_ERROR: &str = "-1743";
@@ -84,6 +91,10 @@ impl Track {
         Duration::try_from_secs_f64(self.duration_milliseconds / 1000.).unwrap_or_default()
     }
 
+    fn is_same_song(&self, other: &Self) -> bool {
+        self.name == other.name && self.album == other.album
+    }
+
     fn position_after(&self, elapsed: Duration) -> Duration {
         let position = Duration::try_from_secs_f64(self.position_seconds).unwrap_or_default();
         let elapsed = if self.is_playing {
@@ -115,8 +126,18 @@ pub(crate) enum PlayerState {
     },
 }
 
+type AskApp = fn(Option<Command>, BackgroundExecutor) -> Task<Result<PlayerState>>;
+
 pub(crate) struct Player {
     state: PlayerState,
+    /// Then Kade only controls the app, and plays nothing itself.
+    is_app_open: bool,
+    /// The user does not allow Kade to control the app, so only the login is left.
+    is_app_refused: bool,
+    ask_app: AskApp,
+    /// Moves the music from Kade to the app that was just opened.
+    take_over_task: Option<Task<()>>,
+    details_task: Option<Task<()>>,
     is_enabled: bool,
     is_app_installed: bool,
     /// Whether the player is open.
@@ -162,6 +183,11 @@ impl Player {
         let player = cx.new(|cx: &mut Context<Self>| {
             let mut this = Self {
                 state: PlayerState::Hidden,
+                is_app_open: false,
+                is_app_refused: false,
+                ask_app,
+                take_over_task: None,
+                details_task: None,
                 is_enabled: StatusBarSettings::get_global(cx).spotify_button,
                 is_app_installed: true,
                 is_watched: false,
@@ -237,17 +263,111 @@ impl Player {
         }
     }
 
+    /// Otherwise everything goes through the login.
+    fn uses_app(&self, cx: &App) -> bool {
+        self.api(cx).is_none() || self.is_app_open && !self.is_app_refused
+    }
+
     fn app_changed(&mut self, change: PlaybackChange, cx: &mut Context<Self>) {
         match change {
+            PlaybackChange::Opened => self.app_opened(cx),
+            PlaybackChange::Closed => self.app_closed(cx),
             // Asking the app now could start it again.
             PlaybackChange::Stopped if self.api(cx).is_none() => {
                 self.refresh_task = None;
                 self.set_state(PlayerState::Hidden, cx);
             }
-            // With the login, the music can go on in Kade or on another device.
+            // The app may be about to quit, which is reported as well.
             PlaybackChange::Stopped => self.refresh(CHANGE_DELAY, cx),
             PlaybackChange::Changed => self.refresh(SETTLE_TIME, cx),
         }
+    }
+
+    fn app_opened(&mut self, cx: &mut Context<Self>) {
+        if self.is_app_open || self.take_over_task.is_some() {
+            return;
+        }
+        let is_playing =
+            matches!(&self.state, PlayerState::Active { track, .. } if track.is_playing);
+        match self.api(cx) {
+            Some(api) if self.plays_here && is_playing => self.move_to_app(api, cx),
+            _ => self.control_app(cx),
+        }
+    }
+
+    /// From now on, the app is the only player.
+    fn control_app(&mut self, cx: &mut Context<Self>) {
+        self.take_over_task = None;
+        self.is_app_open = true;
+        self.is_app_refused = false;
+        self.error = None;
+        self.stop_web_player();
+        self.refresh(SETTLE_TIME, cx);
+    }
+
+    /// Kade plays until the app is ready, which then goes on at the same place.
+    fn move_to_app(&mut self, api: WebApi, cx: &mut Context<Self>) {
+        let own_device = self.own_device.clone();
+        self.take_over_task = Some(cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let started_at = executor.now();
+            while executor.now().duration_since(started_at) < TAKE_OVER_TIMEOUT {
+                let moved = cx
+                    .background_spawn({
+                        let (api, own_device) = (api.clone(), own_device.clone());
+                        async move { api.move_to_other_computer(own_device.as_deref()).await }
+                    })
+                    .await;
+                match moved {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(error) => {
+                        log::warn!("The Spotify app could not take over the music: {error:#}")
+                    }
+                }
+                executor.timer(TAKE_OVER_INTERVAL).await;
+                // The user pressed play in the app, or paused Kade.
+                let is_needed = this
+                    .read_with(cx, |this, _| {
+                        this.plays_here
+                            && matches!(&this.state, PlayerState::Active { track, .. } if track.is_playing)
+                    })
+                    .unwrap_or(false);
+                if !is_needed {
+                    break;
+                }
+            }
+            this.update(cx, |this, cx| this.control_app(cx)).ok();
+        }));
+    }
+
+    fn app_closed(&mut self, cx: &mut Context<Self>) {
+        let was_moving = self.take_over_task.take().is_some();
+        if !self.is_app_open {
+            if was_moving {
+                self.refresh(CHANGE_DELAY, cx);
+            }
+            return;
+        }
+        self.is_app_open = false;
+        self.refresh_task = None;
+        self.details_task = None;
+        if self.api(cx).is_none() {
+            self.set_state(PlayerState::Hidden, cx);
+            return;
+        }
+        // Closing the app means silence. The song stays, so that Kade can go on with it.
+        let position = self.position();
+        if let PlayerState::Active { track, measured_at } = &mut self.state {
+            track.position_seconds = position.unwrap_or_default().as_secs_f64();
+            track.is_playing = false;
+            *measured_at = Instant::now();
+        }
+        cx.notify();
+        if self.is_watched {
+            self.start_web_player(cx);
+        }
+        self.refresh(CLOSE_DELAY, cx);
     }
 
     fn account_changed(&mut self, cx: &mut Context<Self>) {
@@ -294,7 +414,11 @@ impl Player {
     }
 
     fn start_web_player(&mut self, cx: &mut Context<Self>) {
-        if self.web_player.is_some() || !self.is_enabled || self.api(cx).is_none() {
+        if self.web_player.is_some()
+            || self.is_app_open
+            || !self.is_enabled
+            || self.api(cx).is_none()
+        {
             return;
         }
         match WebPlayer::start() {
@@ -412,6 +536,14 @@ impl Player {
             });
         }
         self.error = None;
+        if self.is_app_open {
+            return cx.background_spawn(async move {
+                match &play {
+                    Play::On(device) => api.move_to(device, &executor).await,
+                    _ => api.play(&play).await,
+                }
+            });
+        }
         self.start_web_player(cx);
         cx.spawn(async move |this, cx| {
             let play = std::sync::Arc::new(play);
@@ -446,13 +578,14 @@ impl Player {
             self.chosen_shuffle = Some((is_shuffling, Instant::now()));
             self.set_state(self.state.clone(), cx);
         }
-        if let Some(api) = self.api(cx) {
+        if let Some(api) = self.api(cx).filter(|_| !self.uses_app(cx)) {
             self.run_with_api(command, api, cx);
             return;
         }
+        let answer = (self.ask_app)(Some(command), cx.background_executor().clone());
         // Not in `refresh_task`, where a change of song would cancel it.
         cx.spawn(async move |this, cx| {
-            let result = ask_app(Some(command), cx).await;
+            let result = answer.await;
             this.update(cx, |this, cx| {
                 this.apply(result, cx);
                 if matches!(command, Command::SetShuffle(_)) {
@@ -524,12 +657,14 @@ impl Player {
         track.position_seconds = position.min(track.duration()).as_secs_f64();
         *measured_at = Instant::now();
         cx.notify();
-        if let Some(api) = self.api(cx) {
+        if let Some(api) = self.api(cx).filter(|_| !self.uses_app(cx)) {
             self.run_with_api(Command::Seek(position), api, cx);
             return;
         }
+        let command = Command::Seek(position);
+        let answer = (self.ask_app)(Some(command), cx.background_executor().clone());
         cx.spawn(async move |this, cx| {
-            let result = ask_app(Some(Command::Seek(position)), cx).await;
+            let result = answer.await;
             this.update(cx, |this, cx| match result {
                 // The answer can still have the old position.
                 Ok(PlayerState::Active { .. }) => this.refresh(SETTLE_TIME, cx),
@@ -550,11 +685,19 @@ impl Player {
         if self.plays_here {
             return;
         }
-        let Some(api) = self.api(cx) else {
+        let Some(api) = self.api(cx).filter(|_| !self.uses_app(cx)) else {
+            let ask_app = self.ask_app;
             self.refresh_task = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(delay).await;
-                let result = ask_app(None, cx).await;
-                this.update(cx, |this, cx| this.apply(result, cx)).ok();
+                let executor = cx.background_executor().clone();
+                executor.timer(delay).await;
+                let result = ask_app(None, executor).await;
+                this.update(cx, |this, cx| {
+                    this.apply(result, cx);
+                    if this.is_watched && this.is_app_open {
+                        this.refresh(WATCHED_APP_INTERVAL, cx);
+                    }
+                })
+                .ok();
             }));
             return;
         };
@@ -573,10 +716,17 @@ impl Player {
     }
 
     fn apply_playback(&mut self, playback: Result<Option<Track>>, cx: &mut Context<Self>) {
-        if self.plays_here {
+        if self.plays_here || self.uses_app(cx) {
             return;
         }
         match playback {
+            // Nothing plays anywhere. Kade can still go on with the last song.
+            Ok(None) => {
+                if let PlayerState::Active { track, .. } = &mut self.state {
+                    track.is_playing = false;
+                    cx.notify();
+                }
+            }
             Ok(track) => {
                 let state = track.map_or(PlayerState::Hidden, |track| PlayerState::Active {
                     track,
@@ -586,10 +736,7 @@ impl Player {
             }
             Err(error) => {
                 log::error!("Could not ask Spotify what is playing: {error:#}");
-                if let Some(limit) = error.downcast_ref::<TooManyRequests>() {
-                    let pause = limit.retry_after.unwrap_or_default().max(PAUSE_AFTER_LIMIT);
-                    self.quiet_until = Some(Instant::now() + pause);
-                }
+                self.wait_after_limit(&error);
                 self.account
                     .update(cx, |account, cx| account.handle_error(&error, cx));
                 if self.api(cx).is_none() {
@@ -611,16 +758,82 @@ impl Player {
     }
 
     fn apply(&mut self, result: Result<PlayerState>, cx: &mut Context<Self>) {
-        // The login can have ended the need for the app while it was asked.
-        if self.api(cx).is_some() {
+        // The login can have ended the need for the app while it was asked, or the app was closed.
+        if !self.uses_app(cx) {
             return;
         }
         match result {
-            Ok(state) => self.set_state(state, cx),
+            Ok(PlayerState::NotAllowed) if self.api(cx).is_some() => {
+                self.is_app_refused = true;
+                self.refresh(Duration::ZERO, cx);
+            }
+            Ok(mut state) => {
+                self.keep_details(&mut state);
+                self.set_state(state, cx);
+                self.load_details(cx);
+            }
             Err(error) => {
                 log::error!("Spotify did not answer: {error:#}");
                 self.set_state(PlayerState::Hidden, cx);
             }
+        }
+    }
+
+    /// Windows knows neither the address of a song nor its cover, so they come from the login.
+    fn keep_details(&self, state: &mut PlayerState) {
+        if let (PlayerState::Active { track, .. }, PlayerState::Active { track: known, .. }) =
+            (state, &self.state)
+            && track.uri.is_empty()
+            && track.is_same_song(known)
+        {
+            track.uri = known.uri.clone();
+            track.cover_url = known.cover_url.clone();
+        }
+    }
+
+    fn load_details(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api(cx) else {
+            return;
+        };
+        let song = match &self.state {
+            PlayerState::Active { track, .. } if track.uri.is_empty() => track.clone(),
+            _ => {
+                self.details_task = None;
+                return;
+            }
+        };
+        if self.quiet_until.is_some_and(|until| until > Instant::now()) {
+            return;
+        }
+        self.details_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CHANGE_DELAY).await;
+            let playback = cx
+                .background_spawn(async move { api.playback().await })
+                .await;
+            this.update(cx, |this, cx| match playback {
+                Ok(Some(details)) if details.is_same_song(&song) => {
+                    if let PlayerState::Active { track, .. } = &mut this.state
+                        && track.is_same_song(&details)
+                    {
+                        track.uri = details.uri;
+                        track.cover_url = details.cover_url;
+                        cx.notify();
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    log::warn!("Could not ask Spotify about the song: {error:#}");
+                    this.wait_after_limit(&error);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn wait_after_limit(&mut self, error: &anyhow::Error) {
+        if let Some(limit) = error.downcast_ref::<TooManyRequests>() {
+            let pause = limit.retry_after.unwrap_or_default().max(PAUSE_AFTER_LIMIT);
+            self.quiet_until = Some(Instant::now() + pause);
         }
     }
 
@@ -684,13 +897,17 @@ fn time_until_next_look(is_watched: bool, remaining: Option<Duration>) -> Option
 }
 
 #[cfg(target_os = "windows")]
-async fn ask_app(command: Option<Command>, cx: &AsyncApp) -> Result<PlayerState> {
-    cx.background_spawn(async move { crate::app_windows::ask(command) })
-        .await
+fn ask_app(command: Option<Command>, executor: BackgroundExecutor) -> Task<Result<PlayerState>> {
+    executor.spawn(async move { crate::app_windows::ask(command) })
 }
 
 #[cfg(not(target_os = "windows"))]
-async fn ask_app(command: Option<Command>, _: &AsyncApp) -> Result<PlayerState> {
+fn ask_app(command: Option<Command>, executor: BackgroundExecutor) -> Task<Result<PlayerState>> {
+    executor.spawn(run_script(command))
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn run_script(command: Option<Command>) -> Result<PlayerState> {
     let output = new_command("/usr/bin/osascript")
         .args(["-l", "JavaScript", "-e", PLAYER_SCRIPT])
         .args(command.map(Command::arguments).unwrap_or_default())
@@ -726,10 +943,14 @@ fn parse_output(succeeded: bool, output: &str, error: &str) -> Result<PlayerStat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::channel::mpsc::unbounded;
+    use futures::channel::mpsc::{UnboundedSender, unbounded};
     use gpui::{
         TestAppContext,
         http_client::{FakeHttpClient, Response},
+    };
+    use std::{
+        cell::RefCell,
+        sync::{Arc, Mutex, PoisonError},
     };
 
     const PLAYING_ELSEWHERE: &str = r#"{"is_playing":true,"shuffle_state":false,"progress_ms":1000,
@@ -764,56 +985,249 @@ mod tests {
         assert!(parse_output(true, "not json", "").is_err());
     }
 
-    #[gpui::test]
-    async fn test_closing_the_app_only_hides_the_song_without_a_login(cx: &mut TestAppContext) {
-        let is_playing = |player: &Player| matches!(player.state(), PlayerState::Active { .. });
-        for is_logged_in in [false, true] {
+    /// Stands in for the Spotify app and Spotify's servers.
+    struct Fake {
+        changes: UnboundedSender<PlaybackChange>,
+        player: Entity<Player>,
+        /// The requests that changed something.
+        requests: Arc<Mutex<Vec<String>>>,
+        devices: Arc<Mutex<&'static str>>,
+    }
+
+    thread_local! {
+        static APP_COMMANDS: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
+    }
+
+    const OWN_DEVICE: &str = r#"{"id":"kade","name":"Kade","type":"Computer","is_active":true,
+        "is_restricted":false}"#;
+    const APP_DEVICE: &str = r#"{"id":"app","name":"Mac","type":"Computer","is_active":false,
+        "is_restricted":false}"#;
+
+    fn fake_app(command: Option<Command>, _: BackgroundExecutor) -> Task<Result<PlayerState>> {
+        APP_COMMANDS.with_borrow_mut(|commands| commands.extend(command));
+        let mut track = playing_track();
+        track.name = "In the app".into();
+        Task::ready(Ok(PlayerState::Active {
+            track,
+            measured_at: Instant::now(),
+        }))
+    }
+
+    impl Fake {
+        fn new(is_logged_in: bool, cx: &mut TestAppContext) -> Self {
+            APP_COMMANDS.with_borrow_mut(Vec::clear);
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let devices = Arc::new(Mutex::new(r#"{"devices":[]}"#));
             let (changes, receiver) = unbounded();
             let player = cx.update(|cx| {
                 cx.set_global(db::AppDatabase::test_new());
                 let settings = SettingsStore::test(cx);
                 cx.set_global(settings);
-                cx.set_http_client(FakeHttpClient::create(|request| async move {
-                    let body = if request.uri().path() == "/api/token" {
-                        r#"{"access_token":"token","expires_in":3600}"#
-                    } else {
-                        PLAYING_ELSEWHERE
-                    };
-                    Ok(Response::builder().status(200).body(body.into())?)
+                let (requests, devices) = (requests.clone(), devices.clone());
+                cx.set_http_client(FakeHttpClient::create(move |request| {
+                    let (requests, devices) = (requests.clone(), devices.clone());
+                    async move {
+                        let path = request.uri().path();
+                        let body = match path {
+                            "/api/token" => r#"{"access_token":"token","expires_in":3600}"#,
+                            "/v1/me/player/devices" => {
+                                *devices.lock().unwrap_or_else(PoisonError::into_inner)
+                            }
+                            _ => PLAYING_ELSEWHERE,
+                        };
+                        if request.method() == "PUT" {
+                            requests
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(path.to_string());
+                        }
+                        Ok(Response::builder().status(200).body(body.into())?)
+                    }
                 }));
                 Player::set_global(receiver, cx);
+                let player = Player::global(cx).expect("the player was just set");
+                player.update(cx, |player, _| {
+                    player.refresh_task = None;
+                    player.ask_app = fake_app;
+                });
                 if is_logged_in {
                     Account::global(cx).update(cx, |account, cx| account.log_in_for_test(cx));
                 }
-                Player::global(cx).expect("the player was just set")
+                player
             });
             cx.executor().allow_parking();
-            player.update(cx, |player, cx| {
-                player.refresh_task = None;
-                let track = playing_track();
-                let measured_at = Instant::now();
-                player.set_state(PlayerState::Active { track, measured_at }, cx);
-            });
+            cx.run_until_parked();
+            player.update(cx, |player, _| player.refresh_task = None);
+            Self {
+                changes,
+                player,
+                requests,
+                devices,
+            }
+        }
 
-            changes
-                .unbounded_send(PlaybackChange::Stopped)
+        fn report(&self, change: PlaybackChange, cx: &mut TestAppContext) {
+            self.changes
+                .unbounded_send(change)
                 .expect("the player should listen");
             cx.run_until_parked();
-            assert_eq!(
-                player.read_with(cx, |player, _| is_playing(player)),
-                is_logged_in
-            );
+        }
 
-            cx.executor().advance_clock(CHANGE_DELAY);
+        fn wait(&self, time: Duration, cx: &mut TestAppContext) {
+            cx.executor().advance_clock(time);
             cx.run_until_parked();
-            player.read_with(cx, |player, _| match player.state() {
-                PlayerState::Active { track, .. } => {
-                    assert!(is_logged_in);
-                    assert_eq!(track.name, "On the phone");
-                }
-                _ => assert!(!is_logged_in),
+        }
+
+        fn play_in_kade(&self, cx: &mut TestAppContext) {
+            self.player.update(cx, |player, cx| {
+                player.own_device = Some("kade".into());
+                player.handle_web_player(WebPlayerEvent::State(Some(playing_track())), cx);
             });
         }
+
+        fn song(&self, cx: &mut TestAppContext) -> Option<(String, bool)> {
+            self.player.read_with(cx, |player, _| match player.state() {
+                PlayerState::Active { track, .. } => {
+                    Some((track.name.to_string(), track.is_playing))
+                }
+                _ => None,
+            })
+        }
+    }
+
+    fn song(name: &str, is_playing: bool) -> Option<(String, bool)> {
+        Some((name.to_string(), is_playing))
+    }
+
+    #[gpui::test]
+    async fn test_the_open_app_is_the_only_player(cx: &mut TestAppContext) {
+        let fake = Fake::new(true, cx);
+        fake.report(PlaybackChange::Opened, cx);
+        fake.wait(SETTLE_TIME, cx);
+        assert_eq!(fake.song(cx), song("In the app", true));
+
+        fake.player.update(cx, |player, cx| {
+            player.start_web_player(cx);
+            assert!(player.web_player.is_none());
+            assert_eq!(player.error, None, "it was not even tried");
+            for command in [Command::Next, Command::PlayPause] {
+                player.run(command, cx);
+            }
+            player.seek(Duration::from_secs(5), cx);
+        });
+        cx.run_until_parked();
+        APP_COMMANDS.with_borrow(|commands| {
+            assert_eq!(
+                *commands,
+                [
+                    Command::Next,
+                    Command::PlayPause,
+                    Command::Seek(Duration::from_secs(5))
+                ]
+            );
+        });
+        assert!(
+            fake.requests
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_paused_player_of_kade_does_not_hide_the_app(cx: &mut TestAppContext) {
+        let fake = Fake::new(true, cx);
+        fake.player.update(cx, |player, cx| {
+            let mut track = playing_track();
+            track.is_playing = false;
+            player.handle_web_player(WebPlayerEvent::State(Some(track)), cx);
+        });
+        assert_eq!(fake.song(cx), song("Midnight Drive", false));
+
+        fake.report(PlaybackChange::Opened, cx);
+        fake.wait(SETTLE_TIME, cx);
+        assert_eq!(fake.song(cx), song("In the app", true));
+    }
+
+    #[gpui::test]
+    async fn test_the_app_takes_over_the_music_of_kade(cx: &mut TestAppContext) {
+        let fake = Fake::new(true, cx);
+        fake.play_in_kade(cx);
+        fake.report(PlaybackChange::Opened, cx);
+        fake.wait(TAKE_OVER_INTERVAL, cx);
+        assert_eq!(
+            fake.song(cx),
+            song("Midnight Drive", true),
+            "Kade goes on until the app is ready"
+        );
+
+        let devices: &'static str =
+            Box::leak(format!(r#"{{"devices":[{OWN_DEVICE},{APP_DEVICE}]}}"#).into_boxed_str());
+        *fake.devices.lock().unwrap_or_else(PoisonError::into_inner) = devices;
+        fake.wait(TAKE_OVER_INTERVAL, cx);
+        assert_eq!(
+            *fake.requests.lock().unwrap_or_else(PoisonError::into_inner),
+            ["/v1/me/player"]
+        );
+        fake.wait(SETTLE_TIME, cx);
+        assert_eq!(fake.song(cx), song("In the app", true));
+        fake.player
+            .read_with(cx, |player, _| assert!(!player.plays_here));
+    }
+
+    #[gpui::test]
+    async fn test_kade_stops_if_the_app_never_becomes_ready(cx: &mut TestAppContext) {
+        let fake = Fake::new(true, cx);
+        fake.play_in_kade(cx);
+        fake.report(PlaybackChange::Opened, cx);
+        for _ in 0..=TAKE_OVER_TIMEOUT.as_secs() {
+            fake.wait(TAKE_OVER_INTERVAL, cx);
+        }
+        fake.player.read_with(cx, |player, _| {
+            assert!(player.is_app_open && !player.plays_here)
+        });
+    }
+
+    #[gpui::test]
+    async fn test_closing_the_app_leaves_a_paused_song_with_a_login(cx: &mut TestAppContext) {
+        for is_logged_in in [false, true] {
+            let fake = Fake::new(is_logged_in, cx);
+            fake.report(PlaybackChange::Opened, cx);
+            fake.wait(SETTLE_TIME, cx);
+            assert_eq!(fake.song(cx), song("In the app", true));
+
+            fake.report(PlaybackChange::Closed, cx);
+            let left = is_logged_in.then(|| ("In the app".to_string(), false));
+            assert_eq!(fake.song(cx), left);
+            assert!(
+                fake.requests
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_empty(),
+                "nothing starts to play by itself"
+            );
+
+            // The music can be on another device.
+            fake.wait(CLOSE_DELAY, cx);
+            let elsewhere = is_logged_in.then(|| ("On the phone".to_string(), true));
+            assert_eq!(fake.song(cx), elsewhere);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_uses_the_login_if_controlling_the_app_is_not_allowed(cx: &mut TestAppContext) {
+        let fake = Fake::new(true, cx);
+        fake.player.update(cx, |player, _| {
+            player.ask_app = |_, _| Task::ready(Ok(PlayerState::NotAllowed));
+        });
+        fake.report(PlaybackChange::Opened, cx);
+        fake.wait(SETTLE_TIME, cx);
+        fake.wait(Duration::ZERO, cx);
+        assert_eq!(fake.song(cx), song("On the phone", true));
+        fake.player.update(cx, |player, cx| {
+            player.start_web_player(cx);
+            assert_eq!(player.error, None, "there is still only one player");
+        });
     }
 
     #[test]
