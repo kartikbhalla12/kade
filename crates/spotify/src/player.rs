@@ -1,5 +1,5 @@
 use crate::{
-    PLAYS_WITHOUT_APP,
+    PLAYS_WITHOUT_APP, PlaybackChange,
     account::{Account, Login},
     web_api::{NoActiveDevice, Play, TooManyRequests, WebApi},
     web_player::{WebPlayer, WebPlayerEvent},
@@ -152,7 +152,7 @@ impl Player {
     }
 
     pub fn set_global(
-        mut changes: futures::channel::mpsc::UnboundedReceiver<crate::PlaybackChange>,
+        mut changes: futures::channel::mpsc::UnboundedReceiver<PlaybackChange>,
         cx: &mut App,
     ) {
         let account = Account::global(cx);
@@ -178,14 +178,10 @@ impl Player {
                 refresh_task: None,
                 _change_task: cx.spawn(async move |this, cx| {
                     while let Some(change) = changes.next().await {
-                        let is_alive = this.update(cx, |this, cx| match change {
-                            crate::PlaybackChange::Stopped => {
-                                this.refresh_task = None;
-                                this.set_state(PlayerState::Hidden, cx);
-                            }
-                            crate::PlaybackChange::Changed => this.refresh(SETTLE_TIME, cx),
-                        });
-                        if is_alive.is_err() {
+                        if this
+                            .update(cx, |this, cx| this.app_changed(change, cx))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -241,6 +237,19 @@ impl Player {
         }
     }
 
+    fn app_changed(&mut self, change: PlaybackChange, cx: &mut Context<Self>) {
+        match change {
+            // Asking the app now could start it again.
+            PlaybackChange::Stopped if self.api(cx).is_none() => {
+                self.refresh_task = None;
+                self.set_state(PlayerState::Hidden, cx);
+            }
+            // With the login, the music can go on in Kade or on another device.
+            PlaybackChange::Stopped => self.refresh(CHANGE_DELAY, cx),
+            PlaybackChange::Changed => self.refresh(SETTLE_TIME, cx),
+        }
+    }
+
     fn account_changed(&mut self, cx: &mut Context<Self>) {
         let has_api = self.api(cx).is_some();
         if self.had_api == has_api {
@@ -265,6 +274,10 @@ impl Player {
         }
         self.error = None;
         self.start_web_player(cx);
+        #[cfg(target_os = "macos")]
+        {
+            self.is_app_installed = crate::playback_changes::is_installed();
+        }
         #[cfg(target_os = "windows")]
         cx.spawn(async move |this, cx| {
             let is_installed = cx
@@ -372,6 +385,11 @@ impl Player {
             WebPlayerEvent::AccountError(_) => self
                 .account
                 .update(cx, |account, cx| account.set_needs_premium(cx)),
+            WebPlayerEvent::AuthenticationError(error) if is_missing_permission(&error) => {
+                self.web_player_failed(&error, cx);
+                self.error =
+                    Some("To play music in Kade, log out of Spotify here and log in again".into());
+            }
             WebPlayerEvent::InitializationError(error)
             | WebPlayerEvent::AuthenticationError(error) => self.web_player_failed(&error, cx),
             WebPlayerEvent::PlaybackError(error) => {
@@ -615,6 +633,12 @@ impl Player {
     }
 }
 
+/// Logins from before Kade could play music don't allow it. Spotify calls that "Invalid token
+/// scopes".
+fn is_missing_permission(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("scope")
+}
+
 /// An answer that is older than the user's choice must not undo it.
 fn keep_chosen_shuffle(track: &mut Track, chosen: &mut Option<(bool, Instant)>) {
     let Some((is_shuffling, chosen_at)) = *chosen else {
@@ -702,7 +726,15 @@ fn parse_output(succeeded: bool, output: &str, error: &str) -> Result<PlayerStat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::channel::mpsc::unbounded;
+    use gpui::{
+        TestAppContext,
+        http_client::{FakeHttpClient, Response},
+    };
 
+    const PLAYING_ELSEWHERE: &str = r#"{"is_playing":true,"shuffle_state":false,"progress_ms":1000,
+        "item":{"uri":"spotify:track:2","name":"On the phone","duration_ms":200000,
+        "artists":[{"name":"A"}],"album":{"name":"B","images":[]}}}"#;
     const PLAYING: &str = r#"{"is_playing":true,"is_shuffling":false,"position_seconds":84.5,
         "duration_milliseconds":221000,"uri":"spotify:track:1","name":"Midnight Drive","artist":"The Example Band",
         "album":"Night Songs","cover_url":"https://i.scdn.co/image/1"}"#;
@@ -730,6 +762,64 @@ mod tests {
 
         assert!(parse_output(false, "", "execution error: Error: Oops (-600)").is_err());
         assert!(parse_output(true, "not json", "").is_err());
+    }
+
+    #[gpui::test]
+    async fn test_closing_the_app_only_hides_the_song_without_a_login(cx: &mut TestAppContext) {
+        let is_playing = |player: &Player| matches!(player.state(), PlayerState::Active { .. });
+        for is_logged_in in [false, true] {
+            let (changes, receiver) = unbounded();
+            let player = cx.update(|cx| {
+                cx.set_global(db::AppDatabase::test_new());
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                cx.set_http_client(FakeHttpClient::create(|request| async move {
+                    let body = if request.uri().path() == "/api/token" {
+                        r#"{"access_token":"token","expires_in":3600}"#
+                    } else {
+                        PLAYING_ELSEWHERE
+                    };
+                    Ok(Response::builder().status(200).body(body.into())?)
+                }));
+                Player::set_global(receiver, cx);
+                if is_logged_in {
+                    Account::global(cx).update(cx, |account, cx| account.log_in_for_test(cx));
+                }
+                Player::global(cx).expect("the player was just set")
+            });
+            cx.executor().allow_parking();
+            player.update(cx, |player, cx| {
+                player.refresh_task = None;
+                let track = playing_track();
+                let measured_at = Instant::now();
+                player.set_state(PlayerState::Active { track, measured_at }, cx);
+            });
+
+            changes
+                .unbounded_send(PlaybackChange::Stopped)
+                .expect("the player should listen");
+            cx.run_until_parked();
+            assert_eq!(
+                player.read_with(cx, |player, _| is_playing(player)),
+                is_logged_in
+            );
+
+            cx.executor().advance_clock(CHANGE_DELAY);
+            cx.run_until_parked();
+            player.read_with(cx, |player, _| match player.state() {
+                PlayerState::Active { track, .. } => {
+                    assert!(is_logged_in);
+                    assert_eq!(track.name, "On the phone");
+                }
+                _ => assert!(!is_logged_in),
+            });
+        }
+    }
+
+    #[test]
+    fn test_recognizes_logins_that_cannot_play() {
+        assert!(is_missing_permission("Invalid token scopes."));
+        assert!(!is_missing_permission("Authentication failed"));
     }
 
     #[test]
