@@ -325,8 +325,9 @@ Close Kade before building it if it has this repository open. Its language serve
 
 ### Kade's version
 
-`crates/zed/KADE_VERSION` holds it, for the About window and the Windows installer. The version in
-`crates/zed/Cargo.toml` is the one of Zed that Kade is based on. It stays, because extensions check it.
+`crates/zed/KADE_VERSION` holds it, for the About window, `kade --version`, the Mac app and the Windows
+installer. The version in `crates/zed/Cargo.toml` is the one of Zed that Kade is based on. It stays,
+because extensions check it.
 
 - For a release, set the file to the new version, such as `0.6.0`, and build from that commit.
 - After the release, add a `+`, such as `0.6.0+`. The window then says "Development". It can't tell this
