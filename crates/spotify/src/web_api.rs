@@ -441,6 +441,25 @@ impl WebApi {
         self.play_on(&play, None).await
     }
 
+    /// Lets the Spotify app go on with the song that Kade plays. `false` as long as the app isn't
+    /// a device yet.
+    pub async fn move_to_other_computer(&self, own_device: Option<&str>) -> Result<bool> {
+        let devices = self.usable_devices().await?;
+        let mut computers = devices.iter().filter(|(id, device)| {
+            device.kind.eq_ignore_ascii_case("computer") && own_device != Some(id.as_ref())
+        });
+        let Some((app, _)) = computers.next() else {
+            return Ok(false);
+        };
+        // The music must not start on a computer in another room.
+        anyhow::ensure!(
+            computers.next().is_none(),
+            "there are several computers with Spotify"
+        );
+        self.play_on(&Play::Resume, Some(app)).await?;
+        Ok(true)
+    }
+
     /// Plays on any device if none is active.
     pub async fn play(&self, play: &Play) -> Result<()> {
         let played = self.play_on(play, None).await;

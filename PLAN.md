@@ -366,10 +366,18 @@ tried yet, so test each one with a small program before building on it.
   |---|---|---|
   | No | None | Two choices: log in with Premium, or get the app for play, pause and skip |
   | Yes | None | The song, play, pause and skip through the app, and "Log in for more" |
-  | Any | Premium | Everything through the Web API. Kade plays the music and is a device of its own |
+  | Open | Premium | Kade only controls the app. Playlists and search play in the app |
+  | Closed | Premium | Everything through the Web API. Kade plays the music and is a device of its own |
   | Yes | Free | The controls of the app, and a note that the rest needs Premium |
   | No | Free | Says that playing in Kade needs Premium, offers the app and "Log Out" |
 
+  - **Only one player at a time.** While the app is open, Kade's own player is off, and the song and its
+    position come from the app and not from the Web API, which lags behind. When the app opens while Kade
+    plays, the app takes over the song (`move_to_app` in `player.rs`). When the app closes, the song stays
+    in Kade, paused. If the user doesn't let Kade control the app, the Web API is used instead.
+  - On Windows, "open" means that the app has a song, because Windows doesn't know about it before that.
+  - The media keys of the keyboard reach Kade's own player through `media_keys.js`, which runs in the
+    frame of Spotify's player. Tried with a stand-in page in WebKit and Chrome, not yet with real keys.
   - A free account can only log in with the client ID of someone who has Premium and who added it
     (five people at most). Otherwise Spotify answers every request with 403. Kade
     then shows the screen for free accounts.

@@ -34,6 +34,9 @@ pub(crate) const PLAYS_WITHOUT_APP: bool = cfg!(any(target_os = "macos", target_
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlaybackChange {
+    /// The app is open now. It can already have been open before.
+    Opened,
+    Closed,
     /// Spotify also reports this when it quits.
     Stopped,
     Changed,

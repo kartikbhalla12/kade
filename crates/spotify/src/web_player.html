@@ -17,6 +17,11 @@
         },
     };
 
+    const mediaKeyCommands = ["resume", "pause", "nextTrack", "previousTrack"];
+    window.addEventListener("message", ({ data }) => {
+        if (mediaKeyCommands.includes(data?.kadeMediaKey)) window.kade.run(data.kadeMediaKey);
+    });
+
     function toTrack(state) {
         const track = state?.track_window?.current_track;
         if (!track) return null;

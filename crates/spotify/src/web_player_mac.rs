@@ -9,10 +9,12 @@ use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL};
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKInactiveSchedulingPolicy, WKScriptMessage, WKScriptMessageHandler,
-    WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore,
 };
 
 const PAGE: &str = include_str!("web_player.html");
+const MEDIA_KEYS: &str = include_str!("media_keys.js");
 /// Spotify's player only starts on a page with an encrypted address. Nothing is loaded from it.
 const PAGE_ORIGIN: &str = "https://kade-spotify.localhost/";
 const HANDLER_NAME: &str = "kade";
@@ -44,6 +46,14 @@ impl Page {
                     ProtocolObject::from_ref(&*MessageHandler::new(events, main_thread)),
                     &NSString::from_str(HANDLER_NAME),
                 );
+            configuration.userContentController().addUserScript(
+                &WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                    WKUserScript::alloc(main_thread),
+                    &NSString::from_str(MEDIA_KEYS),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    false,
+                ),
+            );
             // Otherwise macOS puts the page to sleep after a few seconds, because it is hidden, and
             // the music stops. Older versions than macOS 14 don't have this.
             let preferences = configuration.preferences();
