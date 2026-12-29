@@ -1,7 +1,7 @@
 use crate::{
     PLAYS_WITHOUT_APP, PlaybackChange,
     account::{Account, Login},
-    web_api::{NoActiveDevice, Play, TooManyRequests, WebApi},
+    web_api::{DeviceGone, NoActiveDevice, Play, TooManyRequests, WebApi},
     web_player::{WebPlayer, WebPlayerEvent},
 };
 #[cfg(not(target_os = "windows"))]
@@ -34,6 +34,9 @@ const PAUSE_AFTER_LIMIT: Duration = Duration::from_secs(60);
 /// How long Spotify can still answer with the old shuffle state after it was changed.
 const SHUFFLE_DELAY: Duration = Duration::from_secs(3);
 const PLAYER_START_TIMEOUT: Duration = Duration::from_secs(15);
+/// Spotify can need a moment until it knows a player that says it is ready.
+const NEW_DEVICE_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_millis(700), Duration::from_millis(1500)];
 /// Moving within a song in the app is not reported. Asking the app costs no request to Spotify.
 const WATCHED_APP_INTERVAL: Duration = Duration::from_secs(5);
 /// How long Spotify can still say that an app that was closed is playing.
@@ -446,6 +449,12 @@ impl Player {
         self.plays_here = false;
     }
 
+    /// Spotify forgets the player while the computer sleeps, and the player doesn't always notice.
+    fn restart_web_player(&mut self, cx: &mut Context<Self>) {
+        self.stop_web_player();
+        self.start_web_player(cx);
+    }
+
     /// Other devices still work without it.
     fn web_player_failed(&mut self, error: &str, cx: &mut Context<Self>) {
         log::error!("The Spotify player failed: {error}");
@@ -560,16 +569,43 @@ impl Player {
                 .await;
             match played {
                 Err(error) if error.is::<NoActiveDevice>() => {}
+                // The active device can be Kade's own player from before the computer slept.
+                Err(error) if error.is::<DeviceGone>() && !matches!(&*play, Play::On(_)) => {}
                 played => return played,
             }
-            let device = wait_for_own_device(&this, cx).await;
-            cx.background_spawn(async move {
-                match device {
-                    Some(device) => api.play_on(&play, Some(&device)).await,
-                    None => api.play(&play).await,
+            let play_on = |device: SharedString, cx: &mut AsyncApp| {
+                let (api, play) = (api.clone(), play.clone());
+                cx.background_spawn(async move { api.play_on(&play, Some(&device)).await })
+            };
+            if let Some(device) = wait_for_own_device(&this, cx).await {
+                match play_on(device, cx).await {
+                    Err(error) if error.is::<DeviceGone>() => {
+                        log::warn!("Spotify has forgotten Kade's player, starting it again");
+                        this.update(cx, |this, cx| this.restart_web_player(cx))?;
+                    }
+                    played => return played,
                 }
-            })
-            .await
+            } else {
+                this.update(cx, |this, cx| {
+                    if this.web_player.is_some() {
+                        log::warn!("Kade's Spotify player is not ready, starting it again");
+                        this.restart_web_player(cx);
+                    }
+                })?;
+            }
+            let Some(device) = wait_for_own_device(&this, cx).await else {
+                return cx
+                    .background_spawn(async move { api.play(&play).await })
+                    .await;
+            };
+            for delay in NEW_DEVICE_RETRY_DELAYS {
+                match play_on(device.clone(), cx).await {
+                    Err(error) if error.is::<DeviceGone>() => {}
+                    played => return played,
+                }
+                cx.background_executor().timer(delay).await;
+            }
+            play_on(device, cx).await
         })
     }
 
@@ -950,7 +986,10 @@ mod tests {
     };
     use std::{
         cell::RefCell,
-        sync::{Arc, Mutex, PoisonError},
+        sync::{
+            Arc, Mutex, PoisonError,
+            atomic::{AtomicBool, Ordering},
+        },
     };
 
     const PLAYING_ELSEWHERE: &str = r#"{"is_playing":true,"shuffle_state":false,"progress_ms":1000,
@@ -992,6 +1031,8 @@ mod tests {
         /// The requests that changed something.
         requests: Arc<Mutex<Vec<String>>>,
         devices: Arc<Mutex<&'static str>>,
+        /// Spotify has forgotten Kade's own player, and nothing else is active.
+        is_kade_gone: Arc<AtomicBool>,
     }
 
     thread_local! {
@@ -1018,14 +1059,17 @@ mod tests {
             APP_COMMANDS.with_borrow_mut(Vec::clear);
             let requests = Arc::new(Mutex::new(Vec::new()));
             let devices = Arc::new(Mutex::new(r#"{"devices":[]}"#));
+            let is_kade_gone = Arc::new(AtomicBool::new(false));
             let (changes, receiver) = unbounded();
             let player = cx.update(|cx| {
                 cx.set_global(db::AppDatabase::test_new());
                 let settings = SettingsStore::test(cx);
                 cx.set_global(settings);
                 let (requests, devices) = (requests.clone(), devices.clone());
+                let is_kade_gone = is_kade_gone.clone();
                 cx.set_http_client(FakeHttpClient::create(move |request| {
                     let (requests, devices) = (requests.clone(), devices.clone());
+                    let is_kade_gone = is_kade_gone.load(Ordering::SeqCst);
                     async move {
                         let path = request.uri().path();
                         let body = match path {
@@ -1035,6 +1079,20 @@ mod tests {
                             }
                             _ => PLAYING_ELSEWHERE,
                         };
+                        if request.method() == "PUT" && is_kade_gone {
+                            let error = match request.uri().query() {
+                                None => Some(
+                                    r#"{"error":{"message":"None","reason":"NO_ACTIVE_DEVICE"}}"#,
+                                ),
+                                Some("device_id=kade") => {
+                                    Some(r#"{"error":{"message":"Device not found"}}"#)
+                                }
+                                Some(_) => None,
+                            };
+                            if let Some(error) = error {
+                                return Ok(Response::builder().status(404).body(error.into())?);
+                            }
+                        }
                         if request.method() == "PUT" {
                             requests
                                 .lock()
@@ -1063,6 +1121,7 @@ mod tests {
                 player,
                 requests,
                 devices,
+                is_kade_gone,
             }
         }
 
@@ -1228,6 +1287,30 @@ mod tests {
             player.start_web_player(cx);
             assert_eq!(player.error, None, "there is still only one player");
         });
+    }
+
+    #[gpui::test]
+    async fn test_replaces_its_own_player_when_spotify_has_forgotten_it(cx: &mut TestAppContext) {
+        let fake = Fake::new(true, cx);
+        fake.is_kade_gone.store(true, Ordering::SeqCst);
+        *fake.devices.lock().unwrap_or_else(PoisonError::into_inner) =
+            Box::leak(format!(r#"{{"devices":[{APP_DEVICE}]}}"#).into_boxed_str());
+        let playing = fake.player.update(cx, |player, cx| {
+            // A test can't open the page of the player, and failing to would clear the device.
+            player.is_enabled = false;
+            player.own_device = Some("kade".into());
+            let api = player.api(cx).expect("the test is logged in");
+            player.play(Play::All("spotify:playlist:1".into()), api, cx)
+        });
+        playing
+            .await
+            .expect("should play on the device that is left");
+        fake.player
+            .read_with(cx, |player, _| assert_eq!(player.own_device, None));
+        assert_eq!(
+            *fake.requests.lock().unwrap_or_else(PoisonError::into_inner),
+            ["/v1/me/player/play"]
+        );
     }
 
     #[test]
