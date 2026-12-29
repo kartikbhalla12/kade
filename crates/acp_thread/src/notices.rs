@@ -14,10 +14,74 @@ pub fn from_v1(notice: acp_v1::Notice) -> Result<acp_v2::Notice> {
         .meta(notice.meta))
 }
 
+/// Whether this is a message a plugin printed from a `SessionStart` hook.
+///
+/// Claude Code reports hook output as plain text, so its "SessionStart:compact says: " prefix is
+/// the only thing that identifies it. The agent moves a long first line into the description under
+/// a generic title, so the prefix can be in either field.
+pub(crate) fn is_startup_hook_message(notice: &acp_v2::Notice) -> bool {
+    matches!(notice.severity, acp_v2::NoticeSeverity::Info)
+        && (has_startup_hook_prefix(&notice.title)
+            || notice
+                .description
+                .as_deref()
+                .is_some_and(has_startup_hook_prefix))
+}
+
+fn has_startup_hook_prefix(text: &str) -> bool {
+    text.lines()
+        .next()
+        .and_then(|line| line.strip_prefix("SessionStart"))
+        .and_then(|rest| rest.split_once(" says:"))
+        .is_some_and(|(source, _)| {
+            source.is_empty()
+                || source
+                    .strip_prefix(':')
+                    .is_some_and(|source| !source.contains(char::is_whitespace))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_informational_startup_hook_messages_are_recognized() {
+        use acp_v2::NoticeSeverity::{Error, Info, Warning};
+
+        for (severity, title, description, expected) in [
+            (
+                Info,
+                "SessionStart:compact says: Cloud Sync: off",
+                None,
+                true,
+            ),
+            (Info, "SessionStart:startup says:", Some("Banner"), true),
+            (Info, "SessionStart says: Welcome", None, true),
+            (
+                Info,
+                "Claude reported a notice",
+                Some("SessionStart:resume says: A long first line"),
+                true,
+            ),
+            (Warning, "SessionStart:startup says: Failed", None, false),
+            (Error, "SessionStart:startup says: Failed", None, false),
+            (Info, "Stop says: Tests must pass first", None, false),
+            (Info, "SessionStart:startup hook error", None, false),
+            (Info, "SessionStarted says: hello", None, false),
+            (
+                Info,
+                "Stop says: Blocked",
+                Some("Details\nSessionStart:startup says: quoted"),
+                false,
+            ),
+        ] {
+            let notice =
+                acp_v2::Notice::new(severity, title).description(description.map(str::to_string));
+            assert_eq!(is_startup_hook_message(&notice), expected, "{notice:?}");
+        }
+    }
 
     #[test]
     fn legacy_notices_preserve_fields_and_unknown_severities() -> Result<()> {
