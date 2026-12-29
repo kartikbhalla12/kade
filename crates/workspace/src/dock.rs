@@ -74,6 +74,10 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn icon_label(&self, _window: &Window, _: &App) -> Option<String> {
         None
     }
+    /// Whether the panel's button has a dot, because there is something to see in it.
+    fn has_icon_dot(&self, _: &App) -> bool {
+        false
+    }
     fn is_zoomed(&self, _window: &Window, _cx: &App) -> bool {
         false
     }
@@ -123,6 +127,7 @@ pub trait PanelHandle: Send + Sync {
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
     fn toggle_action(&self, window: &Window, cx: &App) -> Box<dyn Action>;
     fn icon_label(&self, window: &Window, cx: &App) -> Option<String>;
+    fn has_icon_dot(&self, cx: &App) -> bool;
     fn panel_focus_handle(&self, cx: &App) -> FocusHandle;
     /// See `Panel::activation_focus_handle`.
     fn activation_focus_handle(&self, cx: &App) -> FocusHandle;
@@ -237,6 +242,10 @@ where
 
     fn icon_label(&self, window: &Window, cx: &App) -> Option<String> {
         self.read(cx).icon_label(window, cx)
+    }
+
+    fn has_icon_dot(&self, cx: &App) -> bool {
+        self.read(cx).has_icon_dot(cx)
     }
 
     fn to_any(&self) -> AnyView {
@@ -1428,6 +1437,10 @@ impl Render for PanelButtons {
 
                 let focus_handle = dock.panel_button_focus_handle(window, cx);
                 let icon_label = entry.panel.icon_label(window, cx);
+                let has_dot = entry.panel.has_icon_dot(cx);
+                let colors = cx.theme().colors();
+                let dot_color = colors.text_accent;
+                let dot_border_color = colors.status_bar_background;
 
                 Some(
                     right_click_menu(name)
@@ -1559,13 +1572,35 @@ impl Render for PanelButtons {
                                     .on_click(on_click)
                                     .when(!is_active, |this| this.tooltip(tooltip))
                                     .into_any_element(),
-                                None => IconButton::new(id, icon)
-                                    .icon_size(IconSize::Small)
-                                    .toggle_state(is_active_button)
-                                    .tab_index(0isize)
-                                    .aria_label(icon_tooltip)
-                                    .on_click(on_click)
-                                    .when(!is_active, |this| this.tooltip(tooltip))
+                                None => div()
+                                    .relative()
+                                    .child(
+                                        IconButton::new(id, icon)
+                                            .icon_size(IconSize::Small)
+                                            .toggle_state(is_active_button)
+                                            .tab_index(0isize)
+                                            .aria_label(if has_dot {
+                                                format!("{icon_tooltip}, has changes")
+                                            } else {
+                                                icon_tooltip.to_string()
+                                            })
+                                            .on_click(on_click)
+                                            .when(!is_active, |this| this.tooltip(tooltip)),
+                                    )
+                                    .when(has_dot, |this| {
+                                        this.child(
+                                            div()
+                                                .debug_selector(|| format!("{name}-dot"))
+                                                .absolute()
+                                                .top_0p5()
+                                                .right_0p5()
+                                                .size_2()
+                                                .rounded_full()
+                                                .border_1()
+                                                .border_color(dot_border_color)
+                                                .bg(dot_color),
+                                        )
+                                    })
                                     .into_any_element(),
                             };
 
