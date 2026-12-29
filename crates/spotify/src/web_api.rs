@@ -464,7 +464,7 @@ impl WebApi {
     pub async fn play(&self, play: &Play) -> Result<()> {
         let played = self.play_on(play, None).await;
         match played {
-            Err(error) if error.is::<NoActiveDevice>() => {
+            Err(error) if error.is::<NoActiveDevice>() || error.is::<DeviceGone>() => {
                 let devices = self.usable_devices().await?;
                 let (device_id, _) = devices
                     .iter()
@@ -631,6 +631,10 @@ fn api_error(answer: &Answer) -> anyhow::Error {
         .error;
     if details.reason == "NO_ACTIVE_DEVICE" {
         return NoActiveDevice.into();
+    }
+    // Spotify gives no reason for that.
+    if answer.status == 404 && details.message.eq_ignore_ascii_case("device not found") {
+        return DeviceGone.into();
     }
     if details.reason == "PREMIUM_REQUIRED" {
         return NeedsPremium.into();
@@ -1037,6 +1041,22 @@ mod tests {
         let requests = requests.lock().expect("requests");
         assert!(requests[3].contains("/me/player/play?device_id=mac"));
         assert!(requests[3].contains(r#"{"context_uri":"spotify:playlist:1"}"#));
+    }
+
+    #[test]
+    fn test_plays_on_another_device_when_the_active_one_is_gone() {
+        let (client, requests) = fake_client(vec![
+            TOKEN,
+            (
+                404,
+                r#"{"error":{"status":404,"message":"Device not found"}}"#,
+            ),
+            PHONE_IS_IDLE,
+            (204, ""),
+        ]);
+        block_on(api(client).0.play(&Play::All("spotify:playlist:1".into()))).expect("should play");
+        let requests = requests.lock().expect("requests");
+        assert!(requests[3].contains("/me/player/play?device_id=phone"));
     }
 
     const TOKEN: (u16, &str) = (200, r#"{"access_token":"a","expires_in":3600}"#);
