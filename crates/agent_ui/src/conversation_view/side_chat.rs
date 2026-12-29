@@ -623,18 +623,25 @@ impl Render for SideChat {
 }
 
 impl ConversationView {
-    fn side_chat_account(&self, cx: &App) -> Option<ClaudeAccount> {
+    fn claude_account(&self, cx: &App) -> Option<ClaudeAccount> {
         let agent_id = self.agent.agent_id();
         ClaudeAccount::all(cx)
             .into_iter()
             .find(|account| account.name == agent_id.0)
     }
 
+    /// The user's name for the account of this chat, unless there is no other account to confuse
+    /// it with.
+    pub(crate) fn claude_account_label(&self, cx: &App) -> Option<SharedString> {
+        let account = self.claude_account(cx)?;
+        (ClaudeAccount::all(cx).len() > 1).then(|| account.label())
+    }
+
     /// Only Claude Code can answer, and only about a chat that it has saved.
     pub(crate) fn can_open_side_chat(&self, cx: &App) -> bool {
         self.root_thread_view()
             .is_some_and(|view| !view.read(cx).thread.read(cx).entries().is_empty())
-            && self.side_chat_account(cx).is_some()
+            && self.claude_account(cx).is_some()
     }
 
     fn side_chat_options(&self, cx: &mut App) -> Option<SideChatOptions> {
@@ -647,7 +654,7 @@ impl ConversationView {
             .ordered_paths()
             .next()?
             .clone();
-        let account = self.side_chat_account(cx)?;
+        let account = self.claude_account(cx)?;
         let environment = self.project.read(cx).environment().clone();
         Some(SideChatOptions {
             account,
@@ -770,7 +777,7 @@ impl ThreadView {
             && self
                 .server_view
                 .upgrade()
-                .is_some_and(|conversation| conversation.read(cx).side_chat_account(cx).is_some())
+                .is_some_and(|conversation| conversation.read(cx).claude_account(cx).is_some())
     }
 
     pub(super) fn ask_in_side_chat(

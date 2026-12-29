@@ -81,7 +81,7 @@ use terminal_view::TerminalView;
 use text::OffsetRangeExt;
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, ContextMenuEntry, GradientFade, IconButton, KeyBinding, PopoverMenu,
+    Chip, ContextMenu, ContextMenuEntry, GradientFade, IconButton, KeyBinding, PopoverMenu,
     PopoverMenuHandle, ProjectEmptyState, Tab, Tooltip, prelude::*, utils::WithRemSize,
 };
 use util::ResultExt as _;
@@ -6224,6 +6224,10 @@ impl AgentPanel {
             .active_conversation_view()
             .is_some_and(|conversation_view| conversation_view.read(cx).supports_logout());
 
+        let claude_account_label = self
+            .active_conversation_view()
+            .and_then(|conversation_view| conversation_view.read(cx).claude_account_label(cx));
+
         let is_native_agent = self.selected_agent.is_native();
         let project_agents_md_path = project_agents_md_path(&self.project, true, cx);
 
@@ -6406,7 +6410,11 @@ impl AgentPanel {
                             .as_ref()
                             .and_then(|view| view.read(cx).agent_auth_status());
                         if has_auth_methods || supports_logout || auth_status.is_some() {
-                            menu = menu.separator()
+                            menu = menu
+                                .separator()
+                                .when_some(claude_account_label.clone(), |menu, label| {
+                                    menu.header(label)
+                                });
                         }
                         if let Some(status) = auth_status {
                             menu = menu
@@ -6727,6 +6735,17 @@ impl AgentPanel {
             .flex_none()
             .justify_between();
 
+        // The title of an empty thread already names the account.
+        let claude_account_chip = matches!(mode, ToolbarMode::ActiveThread)
+            .then(|| self.active_conversation_view())
+            .flatten()
+            .and_then(|conversation| conversation.read(cx).claude_account_label(cx))
+            .map(|label| {
+                Chip::new(label)
+                    .label_color(Color::Muted)
+                    .tooltip(Tooltip::text("Claude Account of This Chat"))
+            });
+
         let empty_thread_title = matches!(mode, ToolbarMode::EmptyThread).then(|| {
             Label::new(format!("New {} Thread", selected_agent_label))
                 .color(Color::Muted)
@@ -6805,7 +6824,8 @@ impl AgentPanel {
                         .child(match empty_thread_title {
                             Some(title) => title,
                             None => self.render_title_view(window, cx),
-                        }),
+                        })
+                        .children(claude_account_chip),
                 )
                 .child(
                     h_flex()

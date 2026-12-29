@@ -5,7 +5,7 @@ use collections::HashMap;
 use fs::Fs;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, Task, TaskExt as _, WeakEntity, Window,
+    Focusable, PromptLevel, Task, TaskExt as _, WeakEntity, Window,
 };
 use project::agent_server_store::{
     AllAgentServersSettings, CLAUDE_AGENT_ID, CLAUDE_CONFIG_DIR_VARIABLE,
@@ -41,6 +41,40 @@ pub fn sign_in(
             Ok(()) => {
                 if let Some(store) = ClaudeCompletionStore::try_global(cx) {
                     store.update(cx, |store, cx| store.signed_in(&account, cx));
+                }
+            }
+            Err(error) => workspace.show_error(error, cx),
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Asks first, because the login is shared with everything else that uses the account's folder.
+pub fn confirm_sign_out(account: ClaudeAccount, window: &mut Window, cx: &mut Context<Workspace>) {
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        &format!("Log out of {}?", account.label()),
+        Some(
+            "This also logs the account out in the terminal. \
+            Open chats that use it will stop working until you sign in again.",
+        ),
+        &["Log Out", "Cancel"],
+        cx,
+    );
+    cx.spawn_in(window, async move |workspace, cx| {
+        if answer.await != Ok(0) {
+            return anyhow::Ok(());
+        }
+        let result = cx
+            .background_spawn(session::sign_out(
+                account.config_dir.clone(),
+                cx.background_executor().clone(),
+            ))
+            .await;
+        workspace.update(cx, |workspace, cx| match result {
+            Ok(()) => {
+                if let Some(store) = ClaudeCompletionStore::try_global(cx) {
+                    store.update(cx, |store, cx| store.signed_out(&account, cx));
                 }
             }
             Err(error) => workspace.show_error(error, cx),

@@ -11657,6 +11657,46 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_claude_account_is_named_only_when_there_are_several(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        let agent_id = conversation_view.read_with(cx, |view, _| view.agent.agent_id());
+        let account_label = |names: &[&str], cx: &mut VisualTestContext| {
+            let servers = names
+                .iter()
+                .map(|name| {
+                    let server = json!({
+                        "type": "custom", "command": "node",
+                        "env": { "CLAUDE_CONFIG_DIR": format!("/{name}") }
+                    });
+                    (name.to_string(), server)
+                })
+                .collect::<serde_json::Map<_, _>>();
+            cx.update(|_, cx| {
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.agent_servers = serde_json::from_value(servers.into()).ok();
+                    });
+                });
+            });
+            conversation_view.read_with(cx, |view, cx| view.claude_account_label(cx))
+        };
+
+        let name = agent_id.0.as_ref();
+        assert_eq!(account_label(&[name], cx), None);
+        assert_eq!(
+            account_label(&[name, "Claude Personal"], cx),
+            Some(name.to_string().into())
+        );
+        assert_eq!(
+            account_label(&["Claude Work", "Claude Personal"], cx),
+            None,
+            "the chat of another agent"
+        );
+    }
+
+    #[gpui::test]
     async fn test_long_attachment_stays_inside_its_message(cx: &mut TestAppContext) {
         init_test(cx);
         let connection = StubAgentConnection::new();

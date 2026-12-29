@@ -273,6 +273,24 @@ pub(crate) async fn fetch_usage(
     Ok(usage)
 }
 
+pub(crate) async fn sign_out(
+    config_dir: Option<String>,
+    executor: BackgroundExecutor,
+) -> Result<()> {
+    let mut command = claude_command(&claude_program()?, config_dir.as_deref());
+    command.args(["auth", "logout"]);
+    let output = with_timeout(&executor, USAGE_TIMEOUT, async {
+        Ok(command.output().await?)
+    })
+    .await?;
+    anyhow::ensure!(
+        output.status.success(),
+        "Claude could not log out: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
 fn is_signed_out(auth_status: &[u8]) -> bool {
     serde_json::from_slice::<serde_json::Value>(auth_status)
         .is_ok_and(|status| status["loggedIn"] == false)
