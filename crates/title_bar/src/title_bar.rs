@@ -37,8 +37,8 @@ use settings::{Settings as _, SettingsStore};
 use std::any::TypeId;
 use std::path::Path;
 use ui::{
-    ButtonLike, ContextMenu, ContextMenuEntry, PopoverMenu, TintColor, Tooltip, prelude::*,
-    utils::platform_title_bar_height,
+    ButtonLike, ContextMenu, ContextMenuEntry, CopyButton, PopoverMenu, TintColor, Tooltip,
+    prelude::*, utils::platform_title_bar_height,
 };
 use util::ResultExt;
 use workspace::{AccessibleMode, MultiWorkspace, ToggleWorktreeSecurity, Workspace};
@@ -723,15 +723,15 @@ impl TitleBar {
     ) -> Option<AnyElement> {
         let workspace = self.workspace.upgrade()?;
 
-        let (branch_name, icon_info, is_detached_head) = {
+        let (branch_name, full_branch_name, icon_info, is_detached_head) = {
             let repo = repository.read(cx);
 
             let is_detached_head = repo.branch.is_none();
 
-            let branch_name = repo
-                .branch
-                .as_ref()
-                .map(|branch| branch.name())
+            let full_branch_name = repo.branch.as_ref().map(|branch| branch.name().to_string());
+
+            let branch_name = full_branch_name
+                .as_deref()
                 .map(|name| util::truncate_and_trailoff(name, MAX_BRANCH_NAME_LENGTH))
                 .or_else(|| {
                     repo.head_commit.as_ref().map(|commit| {
@@ -757,7 +757,7 @@ impl TitleBar {
                 (IconName::GitBranch, Color::Muted)
             };
 
-            (branch_name, icon_info, is_detached_head)
+            (branch_name, full_branch_name, icon_info, is_detached_head)
         };
 
         let settings = TitleBarSettings::get_global(cx);
@@ -853,7 +853,7 @@ impl TitleBar {
                         )
                 };
 
-                PopoverMenu::new("branch-menu")
+                let branch_menu = PopoverMenu::new("branch-menu")
                     .menu(move |window, cx| {
                         git_ui_core::build_branch_picker(
                             workspace.downgrade(),
@@ -875,7 +875,17 @@ impl TitleBar {
                             cx,
                         )
                     })
-                    .anchor(gpui::Anchor::TopLeft)
+                    .anchor(gpui::Anchor::TopLeft);
+
+                h_flex()
+                    .group("project-branch")
+                    .child(branch_menu)
+                    .children(full_branch_name.map(|name| {
+                        CopyButton::new("copy-branch-name", name)
+                            .icon_size(IconSize::XSmall)
+                            .tooltip_label("Copy Branch Name")
+                            .visible_on_hover("project-branch")
+                    }))
             })
         });
 
@@ -1073,6 +1083,44 @@ mod tests {
         toggle_fullscreen(&workspace, cx);
         assert_eq!(chrome(&workspace, cx), Chrome::HIDDEN);
         assert!(window_tabs_mounted(cx));
+    }
+
+    #[gpui::test]
+    async fn test_copy_button_copies_the_full_branch_name(cx: &mut TestAppContext) {
+        let (workspace, cx) = init_test(TitleBarVisibility::Always, cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let fs = project.read_with(cx, |project, _| project.fs().as_fake());
+        let root = Path::new(util::path!("/repo"));
+        let git_folder = root.join(".git");
+        fs.create_dir(&git_folder).await.unwrap();
+        let branch_name = format!("feature/{}", "long-".repeat(MAX_BRANCH_NAME_LENGTH));
+        fs.set_branch_name(&git_folder, Some(branch_name.as_str()));
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(root, true, cx)
+            })
+            .await
+            .unwrap();
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        cx.run_until_parked();
+
+        let button = cx.debug_bounds("ICON-Copy").expect("copy button");
+        cx.simulate_mouse_move(button.center(), None, gpui::Modifiers::default());
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(branch_name)
+        );
+        assert!(cx.debug_bounds("ICON-Check").is_some());
+
+        fs.set_branch_name(&git_folder, None::<String>);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ICON-Copy").is_none());
+        assert!(cx.debug_bounds("ICON-Check").is_none());
     }
 
     #[derive(Debug, PartialEq)]
