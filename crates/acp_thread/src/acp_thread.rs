@@ -12372,8 +12372,11 @@ mod tests {
 
         let terminal_id = acp_v2::TerminalId::new(uuid::Uuid::new_v4().to_string());
 
+        // The user's own shell can wait for input while it starts, such as when oh-my-zsh offers an
+        // update, and then the command never runs.
+        let shell = Shell::Program("/bin/sh".to_owned());
         // We use printf instead of echo and chain with && sleep to ensure proper execution
-        let (program, args) = ShellBuilder::new(&Shell::System, false).build(
+        let (program, args) = ShellBuilder::new(&shell, false).build(
             Some("printf 'output_before_kill\\n' && sleep 60".to_owned()),
             &[],
         );
