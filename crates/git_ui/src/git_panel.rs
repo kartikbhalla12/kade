@@ -10901,6 +10901,10 @@ impl Panel for GitPanel {
         (total > 0).then(|| total.to_string())
     }
 
+    fn has_icon_dot(&self, _: &App) -> bool {
+        self.changes_count > 0
+    }
+
     fn toggle_action(&self) -> Box<dyn Action> {
         Box::new(ToggleFocus)
     }
@@ -11602,6 +11606,49 @@ mod tests {
         });
         cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
         handle.await;
+    }
+
+    #[gpui::test]
+    async fn test_the_icon_has_a_dot_while_files_are_changed(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/project"),
+            json!({ ".git": {}, "file.rs": "content" }),
+        )
+        .await;
+        let git_folder = Path::new(path!("/project/.git"));
+        fs.set_status_for_repo(git_folder, &[]);
+        let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        cx.run_until_parked();
+        let panel = workspace.update_in(cx, GitPanel::new);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_panel(panel.clone(), window, cx)
+        });
+
+        for (name, status, has_dot) in [
+            ("nothing changed", None, false),
+            ("changed", Some(StatusCode::Modified.worktree()), true),
+            (
+                "staged",
+                Some(FileStatus::index(StatusCode::Modified)),
+                true,
+            ),
+            ("committed", None, false),
+        ] {
+            let statuses = status.map(|status| ("file.rs", status));
+            fs.set_status_for_repo(git_folder, statuses.as_slice());
+            cx.run_until_parked();
+            await_git_panel_entries(&panel, cx).await;
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("GitPanel-dot").is_some(), has_dot, "{name}");
+        }
     }
 
     fn assert_editor_opened_with_path(
