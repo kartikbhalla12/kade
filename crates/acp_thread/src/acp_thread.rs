@@ -4496,6 +4496,17 @@ impl AcpThread {
     }
 
     pub fn push_notice(&mut self, notice: acp_v2::Notice, cx: &mut Context<Self>) {
+        // Plugins use these for banners and promotions, repeated on every new or compacted session.
+        // The agent receives the hook's context separately, so hiding them loses nothing for it.
+        if notices::is_startup_hook_message(&notice) {
+            log::info!(
+                "Hiding startup hook message: {}\n{}",
+                notice.title,
+                notice.description.as_deref().unwrap_or_default()
+            );
+            return;
+        }
+
         let notice_id = self.next_notice_id;
         self.next_notice_id += 1;
         self.notices.push((notice_id, notice));
@@ -23676,6 +23687,36 @@ mod tests {
             assert!(thread.to_markdown(cx).is_empty());
         });
         assert_eq!(*notice_events.borrow(), notices.len() * 2 + 1);
+    }
+
+    #[gpui::test]
+    async fn test_startup_hook_messages_are_not_shown(cx: &mut TestAppContext) {
+        init_test(cx);
+        let thread = new_test_thread(cx).await;
+
+        thread.update(cx, |thread, cx| {
+            for title in [
+                "SessionStart:compact says: Cloud Sync: off",
+                "Stop says: Tests must pass first",
+            ] {
+                thread
+                    .handle_session_update(
+                        acp_v1::SessionUpdate::Notice(acp_v1::Notice::new(
+                            acp_v1::NoticeSeverity::Info,
+                            title,
+                        )),
+                        cx,
+                    )
+                    .expect("notice should be accepted");
+            }
+
+            let titles = thread
+                .notices()
+                .iter()
+                .map(|(_, notice)| notice.title.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(titles, ["Stop says: Tests must pass first"]);
+        });
     }
 
     #[gpui::test]
