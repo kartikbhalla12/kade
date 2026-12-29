@@ -27,7 +27,7 @@ use language::{
     Anchor, Buffer, BufferSnapshot, EditPreview, ToOffset as _,
     language_settings::{ClaudeCompletionTrigger, EditPredictionProvider, all_language_settings},
 };
-pub use login::{AddClaudeAccountModal, is_claude_installed, sign_in};
+pub use login::{AddClaudeAccountModal, confirm_sign_out, is_claude_installed, sign_in};
 use project::{
     DisableAiSettings, Project,
     agent_server_store::{AllAgentServersSettings, CLAUDE_AGENT_ID, CLAUDE_CONFIG_DIR_VARIABLE},
@@ -501,6 +501,12 @@ impl ClaudeCompletionStore {
             .retain(|(config_dir, _), _| *config_dir != account.config_dir);
         self.refresh_usage(account, TimeDelta::zero(), cx);
         cx.notify();
+    }
+
+    fn signed_out(&mut self, account: &ClaudeAccount, cx: &mut Context<Self>) {
+        self.sessions
+            .retain(|(config_dir, _), _| *config_dir != account.config_dir);
+        self.record_plan(account.name.clone(), Err(session::SignedOut.into()), cx);
     }
 
     fn active_pause(&self, account_name: &SharedString) -> Option<&Pause> {
@@ -1019,9 +1025,7 @@ mod tests {
             assert!(summary.plan_error.is_some());
             assert!(!summary.is_signed_out);
         }
-        store.update(cx, |store, cx| {
-            store.record_plan(account.name.clone(), Err(session::SignedOut.into()), cx)
-        });
+        store.update(cx, |store, cx| store.signed_out(&account, cx));
         assert!(store.read_with(cx, |store, _| store.usage_summary(&account).is_signed_out));
 
         let reloaded = cx.new(ClaudeCompletionStore::new);
