@@ -535,6 +535,7 @@ async fn send(
     authorization: Option<&str>,
     body: Option<(&str, Vec<u8>)>,
 ) -> Result<Answer> {
+    let has_length = method != Method::GET;
     let mut request = Request::builder()
         .method(method)
         .uri(url)
@@ -549,7 +550,14 @@ async fn send(
             request = request.header("Content-Type", content_type);
             AsyncBody::from(body)
         }
-        None => AsyncBody::empty(),
+        None => {
+            // Over HTTP/1.1, an empty body is sent without a length, which Spotify refuses with
+            // error 411.
+            if has_length {
+                request = request.header("Content-Length", "0");
+            }
+            AsyncBody::empty()
+        }
     };
     let request = request
         .body(body)
@@ -1005,6 +1013,41 @@ mod tests {
         assert!(requests[2].contains("refresh_token=old-refresh"));
         assert!(requests[3].contains("Bearer a2"));
         assert!(requests[4].contains("Bearer a2"), "the token is reused");
+    }
+
+    #[test]
+    fn test_liking_a_song_sends_the_length_of_the_empty_body() {
+        let lengths = Arc::new(StdMutex::new(Vec::new()));
+        let client = FakeHttpClient::create({
+            let lengths = lengths.clone();
+            move |request| {
+                let length = request
+                    .headers()
+                    .get("Content-Length")
+                    .and_then(|value| value.to_str().ok())
+                    .map(ToString::to_string);
+                lengths
+                    .lock()
+                    .expect("lengths")
+                    .push((request.method().clone(), length));
+                let body = if request.method() == Method::POST {
+                    r#"{"access_token":"a","expires_in":3600}"#
+                } else {
+                    ""
+                };
+                async move { Ok(Response::builder().status(200).body(body.into())?) }
+            }
+        });
+        let (api, _replaced) = api(client);
+        block_on(api.set_liked("spotify:track:1", true)).expect("liked");
+        block_on(api.set_liked("spotify:track:1", false)).expect("no longer liked");
+        assert_eq!(
+            lengths.lock().expect("lengths")[1..],
+            [
+                (Method::PUT, Some("0".to_string())),
+                (Method::DELETE, Some("0".to_string())),
+            ]
+        );
     }
 
     #[test]
