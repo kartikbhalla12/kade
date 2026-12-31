@@ -71,6 +71,31 @@ mod user_messages;
 
 /// How a parent's view names a subagent. An ACP parent's own title for the subagent
 /// describes it in that view, so it wins over the subagent's title for itself.
+const COLLAPSED_COMMAND_LINES: usize = 4;
+/// A command on a single line can still wrap to fill the screen.
+const COLLAPSED_COMMAND_CHARACTERS: usize = 600;
+
+fn is_long_command(command: &str) -> bool {
+    command.lines().nth(COLLAPSED_COMMAND_LINES).is_some()
+        || command.chars().nth(COLLAPSED_COMMAND_CHARACTERS).is_some()
+}
+
+/// The command of a tool call's label, which some agents wrap in a code block.
+fn command_from_label(source: &str) -> &str {
+    source
+        .strip_prefix("```\n")
+        .and_then(|source| source.strip_suffix("\n```"))
+        .unwrap_or(source)
+}
+
+/// Claude Code explains at length that it couldn't parse a command. The explanation is the same
+/// every time, so the card only shows what it means.
+fn short_permission_reason(reason: &str) -> Option<&'static str> {
+    reason
+        .contains("read this command the way the shell will")
+        .then_some("Claude Code couldn’t fully check this command")
+}
+
 pub(super) fn subagent_label(thread: &AcpThread) -> SharedString {
     thread
         .subagent_association()
@@ -782,6 +807,7 @@ pub struct ThreadView {
     pub list_state: ListState,
     pub session_capabilities: SharedSessionCapabilities,
     pub expanded_tool_call_raw_inputs: HashSet<acp_v2::ToolCallId>,
+    expanded_commands: HashSet<SharedString>,
     collapsed_sandbox_authorization_details: HashSet<acp_v2::ToolCallId>,
     collapsed_sandbox_network_details: HashSet<acp_v2::ToolCallId>,
     /// Sandbox escalation prompts whose "surprising Unicode" warning the user
@@ -1460,6 +1486,7 @@ impl ThreadView {
             last_token_limit_telemetry: None,
             thread_feedback: Default::default(),
             expanded_tool_call_raw_inputs: HashSet::default(),
+            expanded_commands: HashSet::default(),
             collapsed_sandbox_authorization_details: HashSet::default(),
             collapsed_sandbox_network_details: HashSet::default(),
             acknowledged_confusable_warnings: HashSet::default(),
@@ -3763,14 +3790,18 @@ impl ThreadView {
     }
 
     pub fn allow_always(&mut self, _: &AllowAlways, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_allow_blocked_by_confusables(cx) {
+        if self.answer_pending_generic_request(acp_v2::PermissionOptionKind::AllowAlways, cx)
+            || self.pending_allow_blocked_by_confusables(cx)
+        {
             return;
         }
         self.authorize_pending_tool_call(acp_v2::PermissionOptionKind::AllowAlways, window, cx);
     }
 
     pub fn allow_once(&mut self, _: &AllowOnce, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_allow_blocked_by_confusables(cx) {
+        if self.answer_pending_generic_request(acp_v2::PermissionOptionKind::AllowOnce, cx)
+            || self.pending_allow_blocked_by_confusables(cx)
+        {
             return;
         }
         self.authorize_pending_with_granularity(true, window, cx);
@@ -3798,7 +3829,43 @@ impl ThreadView {
     }
 
     pub fn reject_once(&mut self, _: &RejectOnce, window: &mut Window, cx: &mut Context<Self>) {
+        if self.answer_pending_generic_request(acp_v2::PermissionOptionKind::RejectOnce, cx) {
+            return;
+        }
         self.authorize_pending_with_granularity(false, window, cx);
+    }
+
+    /// Returns whether this chat's oldest request is a generic one, even when it doesn't offer
+    /// `kind`, so that a shortcut never answers a later request instead. Requests of subagents
+    /// are left out, because this chat doesn't show what they ask for.
+    fn answer_pending_generic_request(
+        &mut self,
+        kind: acp_v2::PermissionOptionKind,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let session_id = self.session_id.clone();
+        let Some((request_id, option_id)) = self
+            .conversation
+            .read(cx)
+            .pending_permission_request_for_session(&session_id, cx)
+            .and_then(|pending| {
+                let option = pending
+                    .generic_request()?
+                    .options
+                    .iter()
+                    .find(|option| option.kind == kind);
+                Some((pending.id, option.map(|option| option.option_id.clone())))
+            })
+        else {
+            return false;
+        };
+        if let Some(option_id) = option_id {
+            self.conversation.update(cx, |conversation, cx| {
+                conversation.select_permission_option(&session_id, request_id, option_id, cx);
+            });
+            cx.notify();
+        }
+        true
     }
 
     pub fn authorize_pending_tool_call(
@@ -4705,6 +4772,7 @@ impl ThreadView {
         &self,
         active_session_id: &acp_v2::SessionId,
         tool_call: &ToolCall,
+        layout: ToolCallLayout,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         // Embedded child rows keep their session-labelled prompt in the parent permission area.
@@ -4726,6 +4794,7 @@ impl ThreadView {
                         *request_id,
                         request,
                         None,
+                        layout == ToolCallLayout::Floating,
                         cx,
                     )
                 })
@@ -4737,8 +4806,9 @@ impl ThreadView {
         Some(
             v_flex()
                 .id("generic-tool-permissions")
-                .max_h(px(320.0))
-                .overflow_y_scroll()
+                .when(layout == ToolCallLayout::Floating, |this| {
+                    this.max_h(px(420.0)).overflow_y_scroll()
+                })
                 .children(cards)
                 .into_any(),
         )
@@ -4786,6 +4856,7 @@ impl ThreadView {
                     *request_id,
                     request,
                     source,
+                    true,
                     cx,
                 ));
             }
@@ -4797,7 +4868,7 @@ impl ThreadView {
             v_flex()
                 .id("generic-permissions")
                 .debug_selector(|| "standalone-generic-permissions".to_string())
-                .max_h(px(320.0))
+                .max_h(px(420.0))
                 .overflow_y_scroll()
                 .children(cards)
                 .into_any(),
@@ -4810,96 +4881,269 @@ impl ThreadView {
         request_id: PermissionRequestId,
         request: &acp_v2::RequestPermissionRequest,
         source: Option<String>,
+        limit_height: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let subject = match &request.subject {
-            Some(acp_v2::RequestPermissionSubject::Command(command)) => Some(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .debug_selector(|| {
-                                format!("generic-permission-command-{}", command.command)
-                            })
-                            .child(command.command.clone()),
-                    )
-                    .child(format!("Working directory: {}", command.cwd.0.display())),
+        let conversation = self.conversation.read(cx);
+        let tool_call = conversation
+            .thread(&session_id)
+            .and_then(|thread| Self::permission_tool_call(thread.read(cx), request))
+            .map(|(_, tool_call)| tool_call);
+        let tool_call_label =
+            tool_call.map(|tool_call| tool_call.label.read(cx).source().to_string());
+
+        let (command_key, command) = match (&request.subject, tool_call, &tool_call_label) {
+            (Some(acp_v2::RequestPermissionSubject::Command(command)), _, _) => (
+                SharedString::from(format!("{request_id:?}")),
+                Some(command.command.to_string()),
             ),
-            Some(acp_v2::RequestPermissionSubject::ToolCall(_)) => None,
+            (_, Some(tool_call), Some(label))
+                if matches!(tool_call.kind(), acp_v2::ToolKind::Execute) =>
+            {
+                (
+                    SharedString::from(tool_call.id.0.to_string()),
+                    Some(command_from_label(label).to_string()),
+                )
+            }
+            _ => (SharedString::default(), None),
+        };
+
+        // Claude titles a request with the whole command or the tool call's own label, which
+        // the card already shows.
+        let title = request.title.trim();
+        let repeats_subject = title.is_empty()
+            || command
+                .as_ref()
+                .is_some_and(|command| command.trim() == title)
+            || tool_call_label
+                .as_ref()
+                .is_some_and(|label| label.trim() == title);
+        let heading = if !repeats_subject {
+            request.title.to_string()
+        } else {
+            let action = if command.is_some() {
+                "run a command"
+            } else {
+                "use this tool"
+            };
+            if source.is_some() {
+                format!("Wants to {action}")
+            } else {
+                format!("{} wants to {action}", self.agent_display_name)
+            }
+        };
+
+        let note = match &request.subject {
+            Some(acp_v2::RequestPermissionSubject::Command(command)) => {
+                Some(div().child(format!("Working directory: {}", command.cwd.0.display())))
+            }
+            Some(acp_v2::RequestPermissionSubject::ToolCall(_)) | None => None,
             Some(acp_v2::RequestPermissionSubject::Other(subject)) => Some(
-                v_flex()
+                div()
                     .debug_selector(|| format!("generic-permission-unknown-{}", subject.type_))
                     .child(format!("Unknown permission subject: {}", subject.type_)),
             ),
-            Some(_) => Some(v_flex().child("Unknown permission subject")),
-            None => None,
+            Some(_) => Some(div().child("Unknown permission subject")),
         };
+
+        let description = request.description.as_ref().map(|description| {
+            let reason = description
+                .strip_prefix("Reason:")
+                .unwrap_or(description)
+                .trim()
+                .to_string();
+            div()
+                .id(format!("generic-permission-description-{request_id:?}"))
+                .debug_selector(|| format!("generic-permission-description-{description}"))
+                .map(|this| match short_permission_reason(&reason) {
+                    Some(short_reason) => this.child(short_reason).tooltip(Tooltip::text(reason)),
+                    None => this.child(markdown::MarkdownLabel(reason.into())),
+                })
+        });
+
+        // The shortcuts answer the oldest request of this chat, so only that one shows them.
+        let shows_shortcuts = session_id == self.session_id
+            && conversation
+                .pending_permission_request_for_session(&session_id, cx)
+                .is_some_and(|pending| pending.id == request_id);
+        let focus_handle = self.focus_handle(cx);
+        let border_color = self.tool_card_border_color(cx);
+        let mut seen_kinds = Vec::new();
+
+        let options = request
+            .options
+            .iter()
+            .map(|option| {
+                let (icon, action) = match &option.kind {
+                    acp_v2::PermissionOptionKind::AllowOnce => (
+                        Some((IconName::Check, Color::Success)),
+                        Some(&AllowOnce as &dyn Action),
+                    ),
+                    acp_v2::PermissionOptionKind::AllowAlways => (
+                        Some((IconName::CheckDouble, Color::Success)),
+                        Some(&AllowAlways as &dyn Action),
+                    ),
+                    acp_v2::PermissionOptionKind::RejectOnce => (
+                        Some((IconName::Close, Color::Error)),
+                        Some(&RejectOnce as &dyn Action),
+                    ),
+                    acp_v2::PermissionOptionKind::RejectAlways => {
+                        (Some((IconName::Close, Color::Error)), None)
+                    }
+                    _ => (None, None),
+                };
+                let is_first_of_kind = !seen_kinds.contains(&&option.kind);
+                seen_kinds.push(&option.kind);
+                let key_binding =
+                    action
+                        .filter(|_| shows_shortcuts && is_first_of_kind)
+                        .map(|action| {
+                            KeyBinding::for_action_in(action, &focus_handle, cx)
+                                .size(rems_from_px(12_f32))
+                        });
+
+                let option_id = option.option_id.clone();
+                let session_id = session_id.clone();
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .debug_selector(|| {
+                        format!("generic-permission-option-{request_id:?}-{option_id}")
+                    })
+                    .child(
+                        Button::new(
+                            format!("generic-permission-option-{request_id:?}-{option_id}"),
+                            option.name.clone(),
+                        )
+                        .style(ButtonStyle::Outlined)
+                        .label_size(LabelSize::Small)
+                        .full_width()
+                        .truncate(true)
+                        .when_some(icon, |this, (icon, color)| {
+                            this.start_icon(Icon::new(icon).size(IconSize::XSmall).color(color))
+                        })
+                        .when_some(key_binding, |this, key_binding| {
+                            this.key_binding(key_binding)
+                        })
+                        .tooltip(Tooltip::text(option.name.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.conversation.update(cx, |conversation, cx| {
+                                conversation.select_permission_option(
+                                    &session_id,
+                                    request_id,
+                                    option_id.clone(),
+                                    cx,
+                                );
+                            });
+                            cx.notify();
+                        })),
+                    )
+            })
+            .collect::<Vec<_>>();
+
+        let header = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_start()
+            .gap_2()
+            .px_2()
+            .py_1p5()
+            .bg(self.tool_card_header_bg(cx))
+            .child(
+                h_flex().h_5().flex_none().child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .children(source.map(|source| {
+                        div()
+                            .debug_selector(|| format!("generic-permission-source-{session_id}"))
+                            .text_color(cx.theme().colors().text_muted)
+                            .child(source)
+                    }))
+                    .child(
+                        div()
+                            .debug_selector(|| {
+                                format!("generic-permission-title-{}", request.title)
+                            })
+                            .child(heading),
+                    )
+                    .child(
+                        v_flex()
+                            .text_color(cx.theme().colors().text_muted)
+                            .children(description)
+                            .children(note),
+                    ),
+            )
+            .children(command.clone().map(|command| {
+                CopyButton::new(
+                    SharedString::from(format!("generic-permission-copy-{request_id:?}")),
+                    command,
+                )
+                .tooltip_label("Copy Command")
+            }));
+
         v_flex()
             .id(format!("generic-permission-{request_id:?}"))
             .debug_selector(|| format!("generic-permission-{request_id:?}"))
-            .p_2()
-            .gap_2()
             .w_full()
             .min_w_0()
+            .flex_none()
             .text_ui_sm(cx)
-            .children(source.map(|source| {
-                div()
-                    .debug_selector(|| format!("generic-permission-source-{session_id}"))
-                    .text_color(cx.theme().colors().text_muted)
-                    .child(source)
+            .text_color(cx.theme().colors().text)
+            .child(header)
+            .children(command.map(|command| {
+                let is_expanded =
+                    !is_long_command(&command) || self.expanded_commands.contains(&command_key);
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .px_2()
+                    .py_1p5()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(border_color)
+                    .child(
+                        div()
+                            .id(format!("generic-permission-command-{request_id:?}"))
+                            .debug_selector(|| format!("generic-permission-command-{command}"))
+                            .w_full()
+                            .min_w_0()
+                            .when(limit_height && is_expanded, |this| {
+                                this.max_h(px(240.0)).overflow_y_scroll()
+                            })
+                            .child(self.render_command_text(&command, is_expanded, cx)),
+                    )
+                    .children(
+                        self.render_command_toggle(command_key, &command, cx)
+                            // Lines the button's text up with the command.
+                            .map(|toggle| div().ml(px(-4.)).child(toggle)),
+                    )
             }))
-            .child(
-                div()
-                    .debug_selector(|| format!("generic-permission-title-{}", request.title))
-                    .child(request.title.clone()),
-            )
-            .children(request.description.as_ref().map(|description| {
-                div()
-                    .debug_selector(|| format!("generic-permission-description-{description}"))
-                    .child(markdown::MarkdownLabel(description.into()))
-            }))
-            .children(subject)
             .child(
                 h_flex()
                     .w_full()
                     .min_w_0()
+                    .p_1p5()
                     .gap_1()
-                    .flex_wrap()
-                    .children(request.options.iter().map(|option| {
-                        let option_id = option.option_id.clone();
-                        let session_id = session_id.clone();
-                        div()
+                    .border_t_1()
+                    .border_color(border_color)
+                    .child(
+                        h_flex()
+                            .flex_1()
                             .min_w_0()
-                            .max_w_full()
-                            .debug_selector(|| {
-                                format!("generic-permission-option-{request_id:?}-{option_id}")
-                            })
-                            .child(
-                                Button::new(
-                                    format!("generic-permission-option-{request_id:?}-{option_id}"),
-                                    option.name.clone(),
-                                )
-                                .label_size(LabelSize::Small)
-                                .full_width()
-                                .truncate(true)
-                                .tooltip(Tooltip::text(option.name.clone()))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.conversation.update(cx, |conversation, cx| {
-                                            conversation.select_permission_option(
-                                                &session_id,
-                                                request_id,
-                                                option_id.clone(),
-                                                cx,
-                                            );
-                                        });
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                    }))
+                            .gap_1()
+                            .flex_wrap()
+                            .children(options),
+                    )
                     .child(
                         div()
+                            .flex_none()
                             .debug_selector(|| format!("generic-permission-cancel-{request_id:?}"))
                             .child(
                                 Button::new(
@@ -4907,6 +5151,7 @@ impl ThreadView {
                                     "Cancel",
                                 )
                                 .label_size(LabelSize::Small)
+                                .color(Color::Muted)
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.conversation.update(cx, |conversation, cx| {
@@ -4923,6 +5168,73 @@ impl ThreadView {
                     ),
             )
             .into_any()
+    }
+
+    fn render_command_text(&self, command: &str, is_expanded: bool, cx: &Context<Self>) -> Div {
+        let text = v_flex()
+            .w_full()
+            .min_w_0()
+            .font_buffer(cx)
+            .text_color(cx.theme().colors().text)
+            .text_size(rems_from_px(12_f32))
+            .line_height(rems_from_px(17_f32));
+        if is_expanded {
+            text.child(command.trim_end().to_string())
+        } else {
+            text.children(command.lines().take(COLLAPSED_COMMAND_LINES).map(|line| {
+                div()
+                    .w_full()
+                    .h(rems_from_px(17_f32))
+                    .truncate()
+                    .child(line.to_string())
+            }))
+        }
+    }
+
+    /// `key` stays the same while a command waits for approval and while it runs.
+    fn render_command_toggle(
+        &self,
+        key: SharedString,
+        command: &str,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if !is_long_command(command) {
+            return None;
+        }
+        let line_count = command.lines().count();
+        let (label, icon) = if self.expanded_commands.contains(&key) {
+            ("Show less".to_string(), IconName::ChevronUp)
+        } else if line_count > COLLAPSED_COMMAND_LINES {
+            (
+                format!("Show all {line_count} lines"),
+                IconName::ChevronDown,
+            )
+        } else {
+            ("Show full command".to_string(), IconName::ChevronDown)
+        };
+        Some(
+            h_flex().child(
+                div()
+                    .debug_selector(|| format!("toggle-command-{key}"))
+                    .child(
+                        Button::new(format!("toggle-command-{key}"), label)
+                            .label_size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .start_icon(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.expanded_commands.remove(&key) {
+                                    // Following the end of the chat would scroll past the start of
+                                    // the command that the user wants to read.
+                                    if this.list_state.is_following_tail() {
+                                        this.list_state.pause_following_tail();
+                                    }
+                                    this.expanded_commands.insert(key.clone());
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            ),
+        )
     }
 
     pub(crate) fn render_main_agent_awaiting_permission(
@@ -9475,12 +9787,7 @@ impl ThreadView {
     ) -> Div {
         // The label's markdown source is a fenced code block (```\n...\n```);
         // strip the fences so the copy button yields just the command text.
-        let command_source = command.read(cx).source();
-        let command_text = command_source
-            .strip_prefix("```\n")
-            .and_then(|s| s.strip_suffix("\n```"))
-            .unwrap_or(&command_source)
-            .to_string();
+        let command_text = command_from_label(command.read(cx).source()).to_string();
 
         let mut style =
             MarkdownStyle::themed(MarkdownFont::Agent, window, cx).with_agent_buffer_font(cx);
@@ -9554,8 +9861,10 @@ impl ThreadView {
             .authorization_id()
             .and_then(|id| self.thread.read(cx).permission_request(id));
         let generic_permissions =
-            self.render_generic_tool_permissions(active_session_id, tool_call, cx);
+            self.render_generic_tool_permissions(active_session_id, tool_call, layout, cx);
         let needs_confirmation = permission_request.is_some() || generic_permissions.is_some();
+        let generic_permissions =
+            generic_permissions.filter(|_| tool_call.terminals().next() == Some(terminal));
 
         let output = terminal_data.output();
         let command_finished = output.is_some()
@@ -9591,14 +9900,48 @@ impl ThreadView {
         let working_dir = working_dir
             .as_ref()
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "current directory".to_string());
+            .unwrap_or_else(|| {
+                if command_finished {
+                    "Command".to_string()
+                } else {
+                    "Running command".to_string()
+                }
+            });
 
-        let command_element = self.render_collapsible_command(
-            header_group.clone(),
-            false,
-            tool_call.label.clone(),
-            window,
-            cx,
+        let command_label = tool_call.label.read(cx).source().to_string();
+        let command = command_from_label(&command_label);
+        let command_key = SharedString::from(tool_call.id.0.to_string());
+        // Search highlights its matches in the label, which the shortened command doesn't draw.
+        let shows_whole_command = !is_long_command(command)
+            || self.expanded_commands.contains(&command_key)
+            || self.is_search_result(entry_ix);
+        let command_element = if shows_whole_command {
+            self.render_collapsible_command(
+                header_group.clone(),
+                false,
+                tool_call.label.clone(),
+                window,
+                cx,
+            )
+        } else {
+            v_flex()
+                .relative()
+                .p_1p5()
+                .child(self.render_command_text(command, false, cx))
+                .child(
+                    div().absolute().top_1().right_1().child(
+                        CopyButton::new(
+                            SharedString::from(format!("{header_group}-copy-command")),
+                            command.to_string(),
+                        )
+                        .tooltip_label("Copy Command")
+                        .visible_on_hover(header_group.clone()),
+                    ),
+                )
+        };
+        let command_element = v_flex().child(command_element).children(
+            self.render_command_toggle(command_key, command, cx)
+                .map(|toggle| div().px_0p5().pb_1().child(toggle)),
         );
 
         let is_expanded = self
@@ -9733,7 +10076,10 @@ impl ThreadView {
                 // In the floating row, the header (which shows the full
                 // command) scrolls together with the output, so neither can
                 // push the permission buttons out of view.
-                if layout == ToolCallLayout::Floating {
+                if generic_permissions.is_some() {
+                    // The request shows the command itself.
+                    this
+                } else if layout == ToolCallLayout::Floating {
                     this.child(
                         div()
                             .id(("floating-tool-call-body", terminal.entity_id()))
@@ -9760,9 +10106,7 @@ impl ThreadView {
                     cx,
                 ))
             })
-            .children(
-                generic_permissions.filter(|_| tool_call.terminals().next() == Some(terminal)),
-            )
+            .children(generic_permissions)
             .into_any()
     }
 
@@ -9883,6 +10227,7 @@ impl ThreadView {
                     .children(self.render_generic_tool_permissions(
                         active_session_id,
                         tool_call,
+                        layout,
                         cx,
                     ))
                 } else if has_terminals {
@@ -9931,7 +10276,7 @@ impl ThreadView {
         };
 
         let generic_permissions =
-            self.render_generic_tool_permissions(active_session_id, tool_call, cx);
+            self.render_generic_tool_permissions(active_session_id, tool_call, layout, cx);
         let needs_confirmation =
             matches!(tool_call.status(), ToolCallStatus::WaitingForConfirmation)
                 || generic_permissions.is_some();
@@ -10231,7 +10576,10 @@ impl ThreadView {
 
         let body = v_flex()
             .map(|this| {
-                if is_terminal_tool {
+                if is_terminal_tool && generic_permissions.is_some() {
+                    // The request shows the command itself.
+                    this
+                } else if is_terminal_tool {
                     this.child(
                         self.render_collapsible_command(
                             card_header_id.clone(),

@@ -22240,6 +22240,7 @@ pub(crate) mod tests {
                             *request_id,
                             request,
                             None,
+                            false,
                             cx,
                         )
                     })
@@ -22399,7 +22400,10 @@ pub(crate) mod tests {
             (view.thread.clone(), view.conversation.clone())
         });
         let session_id = thread.read_with(cx, |thread, _| thread.session_id().clone());
-        let request = generic_permission_prompt(&thread, None, cx);
+        let mut request = generic_permission_prompt(&thread, None, cx);
+        request
+            .options
+            .retain(|option| option.option_id.0.as_ref() == "custom");
         let (generic_id, generic_response) = request_test_generic_permission(&thread, request, cx);
         let options = ToolPermissionContext::new(TerminalTool::NAME, vec!["cargo build".into()])
             .build_permission_options();
@@ -22455,6 +22459,145 @@ pub(crate) mod tests {
             legacy_response.await,
             acp_thread::RequestPermissionOutcome::Selected(_)
         ));
+    }
+
+    #[gpui::test]
+    async fn test_command_permission_card_shows_the_command_once(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::default_response(), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let thread_view = active_thread(&conversation_view, cx);
+        let thread = thread_view.read_with(cx, |view, _| view.thread.clone());
+        let command = "cat > look.mjs <<'E'\none\ntwo\nthree\nE\nnode look.mjs";
+        thread
+            .update(cx, |thread, cx| {
+                thread.upsert_wire_tool_call(
+                    acp_v2::ToolCallUpdate::new("long-command")
+                        .title(command)
+                        .kind(acp_v2::ToolKind::Execute)
+                        .content(vec![acp_v2::ToolCallContent::Terminal(
+                            acp_v2::Terminal::new("long-command-terminal"),
+                        )]),
+                    cx,
+                )
+            })
+            .expect("reported command");
+        let started_at = |cx: &mut VisualTestContext| {
+            thread.read_with(cx, |thread, cx| {
+                let (_, tool_call) = thread.tool_call(&"long-command".into()).expect("tool");
+                let terminal = tool_call.terminals().next().expect("terminal");
+                terminal.read(cx).started_at()
+            })
+        };
+        let reported_at = started_at(cx);
+        let mut request = generic_permission_prompt(
+            &thread,
+            Some(serde_json::json!({
+                "type": "tool_call", "toolCall": {"toolCallId": "long-command"}
+            })),
+            cx,
+        );
+        request.title = command.into();
+        let (request_id, response) = request_test_generic_permission(&thread, request, cx);
+        cx.run_until_parked();
+
+        let command_selector: &'static str =
+            Box::leak(format!("generic-permission-command-{command}").into_boxed_str());
+        let collapsed = cx
+            .debug_bounds(command_selector)
+            .expect("the request shows the command");
+        let tool_card = cx
+            .debug_bounds("tool-call-long-command-standalone")
+            .expect("tool card");
+        let request_selector: &'static str =
+            Box::leak(format!("generic-permission-{request_id:?}").into_boxed_str());
+        let request_card = cx.debug_bounds(request_selector).expect("request card");
+        assert!(
+            request_card.top() - tool_card.top() < px(16.),
+            "the command must not be drawn a second time above the request"
+        );
+
+        let toggle = cx
+            .debug_bounds("toggle-command-long-command")
+            .expect("a long command can be opened");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let expanded = cx.debug_bounds(command_selector).expect("opened command");
+        assert!(expanded.size.height > collapsed.size.height);
+
+        cx.focus(&thread_view);
+        cx.dispatch_action(crate::AllowOnce);
+        cx.run_until_parked();
+        assert_eq!(
+            response.await,
+            acp_v2::RequestPermissionOutcome::Selected(acp_v2::SelectedPermissionOutcome::new(
+                "once"
+            ))
+        );
+        assert!(
+            started_at(cx) > reported_at,
+            "the time spent waiting for approval must not count as running"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_permission_shortcuts_answer_only_the_oldest_request_of_the_chat(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::default_response(), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let thread_view = active_thread(&conversation_view, cx);
+        let (thread, conversation) = thread_view.read_with(cx, |view, _| {
+            (view.thread.clone(), view.conversation.clone())
+        });
+        let session_id = thread.read_with(cx, |thread, _| thread.session_id().clone());
+        let project = conversation_view.read_with(cx, |view, _| view.project.clone());
+        let child = cx.update(|_, cx| {
+            let child = create_test_acp_thread(
+                Some(session_id),
+                "shortcut-child",
+                Rc::new(StubAgentConnection::new()),
+                project,
+                cx,
+            );
+            conversation.update(cx, |conversation, cx| {
+                conversation.register_thread(child.clone(), cx);
+            });
+            child
+        });
+        let child_request = generic_permission_prompt(&child, None, cx);
+        let (child_id, _child_response) =
+            request_test_generic_permission(&child, child_request, cx);
+        let request = generic_permission_prompt(&thread, None, cx);
+        let (_, first_response) = request_test_generic_permission(&thread, request.clone(), cx);
+        let (second_id, _second_response) = request_test_generic_permission(&thread, request, cx);
+        cx.run_until_parked();
+
+        cx.focus(&thread_view);
+        cx.dispatch_action(crate::RejectOnce);
+        cx.run_until_parked();
+        assert_eq!(
+            first_response.await,
+            acp_v2::RequestPermissionOutcome::Selected(acp_v2::SelectedPermissionOutcome::new(
+                "reject"
+            ))
+        );
+        assert!(thread.read_with(cx, |thread, _| {
+            thread.permission_request(second_id).is_some()
+        }));
+        cx.dispatch_action(crate::AllowOnce);
+        cx.dispatch_action(crate::AllowOnce);
+        cx.run_until_parked();
+        assert!(thread.read_with(cx, |thread, _| {
+            thread.permission_request(second_id).is_none()
+        }));
+        assert!(
+            child.read_with(cx, |child, _| child.permission_request(child_id).is_some()),
+            "a shortcut must not approve what a subagent asks for elsewhere"
+        );
     }
 
     #[gpui::test]

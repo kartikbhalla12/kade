@@ -7446,6 +7446,15 @@ impl AcpThread {
             call.authorization = None;
             cx.emit(AcpThreadEvent::EntryUpdated(index));
         }
+        if let Some(acp_v2::RequestPermissionSubject::ToolCall(subject)) = request
+            .generic_request()
+            .and_then(|request| request.subject.as_ref())
+            && let Some((_, call)) = self.tool_call(&subject.tool_call.tool_call_id)
+        {
+            for terminal in call.terminals().cloned().collect::<Vec<_>>() {
+                terminal.update(cx, |terminal, cx| terminal.restart_clock(cx));
+            }
+        }
         cx.emit(AcpThreadEvent::ToolAuthorizationReceived(id));
         Some(request)
     }
