@@ -441,11 +441,30 @@ impl WebApi {
         self.play_on(&play, None).await
     }
 
+    /// Lets the Spotify app go on with the song that Kade plays. `false` as long as the app isn't
+    /// a device yet.
+    pub async fn move_to_other_computer(&self, own_device: Option<&str>) -> Result<bool> {
+        let devices = self.usable_devices().await?;
+        let mut computers = devices.iter().filter(|(id, device)| {
+            device.kind.eq_ignore_ascii_case("computer") && own_device != Some(id.as_ref())
+        });
+        let Some((app, _)) = computers.next() else {
+            return Ok(false);
+        };
+        // The music must not start on a computer in another room.
+        anyhow::ensure!(
+            computers.next().is_none(),
+            "there are several computers with Spotify"
+        );
+        self.play_on(&Play::Resume, Some(app)).await?;
+        Ok(true)
+    }
+
     /// Plays on any device if none is active.
     pub async fn play(&self, play: &Play) -> Result<()> {
         let played = self.play_on(play, None).await;
         match played {
-            Err(error) if error.is::<NoActiveDevice>() => {
+            Err(error) if error.is::<NoActiveDevice>() || error.is::<DeviceGone>() => {
                 let devices = self.usable_devices().await?;
                 let (device_id, _) = devices
                     .iter()
@@ -516,6 +535,7 @@ async fn send(
     authorization: Option<&str>,
     body: Option<(&str, Vec<u8>)>,
 ) -> Result<Answer> {
+    let has_length = method != Method::GET;
     let mut request = Request::builder()
         .method(method)
         .uri(url)
@@ -530,7 +550,14 @@ async fn send(
             request = request.header("Content-Type", content_type);
             AsyncBody::from(body)
         }
-        None => AsyncBody::empty(),
+        None => {
+            // Over HTTP/1.1, an empty body is sent without a length, which Spotify refuses with
+            // error 411.
+            if has_length {
+                request = request.header("Content-Length", "0");
+            }
+            AsyncBody::empty()
+        }
     };
     let request = request
         .body(body)
@@ -612,6 +639,10 @@ fn api_error(answer: &Answer) -> anyhow::Error {
         .error;
     if details.reason == "NO_ACTIVE_DEVICE" {
         return NoActiveDevice.into();
+    }
+    // Spotify gives no reason for that.
+    if answer.status == 404 && details.message.eq_ignore_ascii_case("device not found") {
+        return DeviceGone.into();
     }
     if details.reason == "PREMIUM_REQUIRED" {
         return NeedsPremium.into();
@@ -985,6 +1016,41 @@ mod tests {
     }
 
     #[test]
+    fn test_liking_a_song_sends_the_length_of_the_empty_body() {
+        let lengths = Arc::new(StdMutex::new(Vec::new()));
+        let client = FakeHttpClient::create({
+            let lengths = lengths.clone();
+            move |request| {
+                let length = request
+                    .headers()
+                    .get("Content-Length")
+                    .and_then(|value| value.to_str().ok())
+                    .map(ToString::to_string);
+                lengths
+                    .lock()
+                    .expect("lengths")
+                    .push((request.method().clone(), length));
+                let body = if request.method() == Method::POST {
+                    r#"{"access_token":"a","expires_in":3600}"#
+                } else {
+                    ""
+                };
+                async move { Ok(Response::builder().status(200).body(body.into())?) }
+            }
+        });
+        let (api, _replaced) = api(client);
+        block_on(api.set_liked("spotify:track:1", true)).expect("liked");
+        block_on(api.set_liked("spotify:track:1", false)).expect("no longer liked");
+        assert_eq!(
+            lengths.lock().expect("lengths")[1..],
+            [
+                (Method::PUT, Some("0".to_string())),
+                (Method::DELETE, Some("0".to_string())),
+            ]
+        );
+    }
+
+    #[test]
     fn test_ended_login_is_recognized() {
         let (client, _) = fake_client(vec![(400, r#"{"error":"invalid_grant"}"#)]);
         let error = block_on(api(client).0.library_page(&Library::Playlists, 0))
@@ -1018,6 +1084,22 @@ mod tests {
         let requests = requests.lock().expect("requests");
         assert!(requests[3].contains("/me/player/play?device_id=mac"));
         assert!(requests[3].contains(r#"{"context_uri":"spotify:playlist:1"}"#));
+    }
+
+    #[test]
+    fn test_plays_on_another_device_when_the_active_one_is_gone() {
+        let (client, requests) = fake_client(vec![
+            TOKEN,
+            (
+                404,
+                r#"{"error":{"status":404,"message":"Device not found"}}"#,
+            ),
+            PHONE_IS_IDLE,
+            (204, ""),
+        ]);
+        block_on(api(client).0.play(&Play::All("spotify:playlist:1".into()))).expect("should play");
+        let requests = requests.lock().expect("requests");
+        assert!(requests[3].contains("/me/player/play?device_id=phone"));
     }
 
     const TOKEN: (u16, &str) = (200, r#"{"access_token":"a","expires_in":3600}"#);

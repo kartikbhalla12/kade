@@ -1564,6 +1564,22 @@ impl AgentConnection for AcpConnection {
         self.agent_capabilities.load_session
     }
 
+    fn session_closed(
+        &self,
+        session_id: &acp_v2::SessionId,
+    ) -> futures::future::LocalBoxFuture<'static, ()> {
+        let closing = self
+            .pending_sessions
+            .borrow()
+            .get(session_id)
+            .map(|pending| pending.task.clone());
+        Box::pin(async move {
+            if let Some(closing) = closing {
+                closing.await.log_err();
+            }
+        })
+    }
+
     fn announces_subagents(&self) -> bool {
         self.accepts_subagent_updates
     }

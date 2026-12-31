@@ -84,11 +84,9 @@ impl SideChat {
             return;
         }
         if self.session.is_none() {
-            let Some(options) = self
-                .conversation
-                .upgrade()
-                .and_then(|conversation| conversation.read(cx).side_chat_options(cx))
-            else {
+            let Some(options) = self.conversation.upgrade().and_then(|conversation| {
+                conversation.update(cx, |conversation, cx| conversation.side_chat_options(cx))
+            }) else {
                 return;
             };
             self.start_session(options, cx);
@@ -142,7 +140,8 @@ impl SideChat {
     }
 
     fn handle_event(&mut self, event: SideChatEvent, cx: &mut Context<Self>) {
-        if let SideChatEvent::Closed { .. } = &event {
+        if let SideChatEvent::Closed { error } = &event {
+            log::info!("the side chat closed: {error}");
             self.session = None;
         }
         let Some(exchange) = self
@@ -171,7 +170,10 @@ impl SideChat {
                 "Bash" => exchange.commands_run += 1,
                 _ => {}
             },
-            SideChatEvent::Answered { .. } if std::mem::take(&mut self.is_stopping) => {
+            // Claude can close before it confirms the stop, which is still what the user wanted.
+            SideChatEvent::Answered { .. } | SideChatEvent::Closed { .. }
+                if std::mem::take(&mut self.is_stopping) =>
+            {
                 exchange.state = AnswerState::Stopped;
             }
             SideChatEvent::Answered { error: None } => exchange.state = AnswerState::Done,
@@ -342,13 +344,15 @@ impl SideChat {
                 this.child(Label::new(steps).size(LabelSize::Small).color(Color::Muted))
             })
             .when(!answer.is_empty(), |this| {
-                this.child(render_agent_markdown(
+                // Markdown takes its text size from its parent, and its line height doesn't
+                // follow that size, so this has to match the messages of the main chat.
+                this.child(v_flex().w_full().text_ui(cx).child(render_agent_markdown(
                     exchange.answer.clone(),
                     MarkdownStyle::themed(MarkdownFont::Agent, window, cx),
                     &conversation.workspace,
                     &conversation.code_span_resolver,
                     cx,
-                ))
+                )))
             })
             .map(|this| match &exchange.state {
                 AnswerState::Working => this.child(
@@ -619,21 +623,28 @@ impl Render for SideChat {
 }
 
 impl ConversationView {
-    fn side_chat_account(&self, cx: &App) -> Option<ClaudeAccount> {
+    fn claude_account(&self, cx: &App) -> Option<ClaudeAccount> {
         let agent_id = self.agent.agent_id();
         ClaudeAccount::all(cx)
             .into_iter()
             .find(|account| account.name == agent_id.0)
     }
 
+    /// The user's name for the account of this chat, unless there is no other account to confuse
+    /// it with.
+    pub(crate) fn claude_account_label(&self, cx: &App) -> Option<SharedString> {
+        let account = self.claude_account(cx)?;
+        (ClaudeAccount::all(cx).len() > 1).then(|| account.label())
+    }
+
     /// Only Claude Code can answer, and only about a chat that it has saved.
     pub(crate) fn can_open_side_chat(&self, cx: &App) -> bool {
         self.root_thread_view()
             .is_some_and(|view| !view.read(cx).thread.read(cx).entries().is_empty())
-            && self.side_chat_account(cx).is_some()
+            && self.claude_account(cx).is_some()
     }
 
-    fn side_chat_options(&self, cx: &App) -> Option<SideChatOptions> {
+    fn side_chat_options(&self, cx: &mut App) -> Option<SideChatOptions> {
         let thread_view = self.root_thread_view()?;
         let working_directory = thread_view
             .read(cx)
@@ -643,11 +654,15 @@ impl ConversationView {
             .ordered_paths()
             .next()?
             .clone();
+        let account = self.claude_account(cx)?;
+        let environment = self.project.read(cx).environment().clone();
         Some(SideChatOptions {
-            account: self.side_chat_account(cx)?,
+            account,
             session_id: self.root_session_id.as_ref()?.0.to_string(),
             working_directory,
             model: None,
+            environment: environment
+                .update(cx, |environment, cx| environment.default_environment(cx)),
         })
     }
 
@@ -762,7 +777,7 @@ impl ThreadView {
             && self
                 .server_view
                 .upgrade()
-                .is_some_and(|conversation| conversation.read(cx).side_chat_account(cx).is_some())
+                .is_some_and(|conversation| conversation.read(cx).claude_account(cx).is_some())
     }
 
     pub(super) fn ask_in_side_chat(
@@ -799,8 +814,19 @@ impl SideChat {
         cx.notify();
     }
 
+    /// Like `stop`, which needs Claude to run.
+    pub(super) fn stop_for_test(&mut self) {
+        self.is_stopping = true;
+    }
+
     pub(super) fn receive_for_test(&mut self, event: SideChatEvent, cx: &mut Context<Self>) {
         self.handle_event(event, cx);
+    }
+
+    pub(super) fn was_stopped_for_test(&self) -> bool {
+        self.exchanges
+            .last()
+            .is_some_and(|exchange| exchange.state == AnswerState::Stopped)
     }
 
     pub(super) fn last_answer_for_test(&self, cx: &App) -> Option<(String, bool)> {

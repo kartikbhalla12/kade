@@ -4496,6 +4496,17 @@ impl AcpThread {
     }
 
     pub fn push_notice(&mut self, notice: acp_v2::Notice, cx: &mut Context<Self>) {
+        // Plugins use these for banners and promotions, repeated on every new or compacted session.
+        // The agent receives the hook's context separately, so hiding them loses nothing for it.
+        if notices::is_startup_hook_message(&notice) {
+            log::info!(
+                "Hiding startup hook message: {}\n{}",
+                notice.title,
+                notice.description.as_deref().unwrap_or_default()
+            );
+            return;
+        }
+
         let notice_id = self.next_notice_id;
         self.next_notice_id += 1;
         self.notices.push((notice_id, notice));
@@ -7434,6 +7445,15 @@ impl AcpThread {
         {
             call.authorization = None;
             cx.emit(AcpThreadEvent::EntryUpdated(index));
+        }
+        if let Some(acp_v2::RequestPermissionSubject::ToolCall(subject)) = request
+            .generic_request()
+            .and_then(|request| request.subject.as_ref())
+            && let Some((_, call)) = self.tool_call(&subject.tool_call.tool_call_id)
+        {
+            for terminal in call.terminals().cloned().collect::<Vec<_>>() {
+                terminal.update(cx, |terminal, cx| terminal.restart_clock(cx));
+            }
         }
         cx.emit(AcpThreadEvent::ToolAuthorizationReceived(id));
         Some(request)
@@ -12361,8 +12381,11 @@ mod tests {
 
         let terminal_id = acp_v2::TerminalId::new(uuid::Uuid::new_v4().to_string());
 
+        // The user's own shell can wait for input while it starts, such as when oh-my-zsh offers an
+        // update, and then the command never runs.
+        let shell = Shell::Program("/bin/sh".to_owned());
         // We use printf instead of echo and chain with && sleep to ensure proper execution
-        let (program, args) = ShellBuilder::new(&Shell::System, false).build(
+        let (program, args) = ShellBuilder::new(&shell, false).build(
             Some("printf 'output_before_kill\\n' && sleep 60".to_owned()),
             &[],
         );
@@ -23676,6 +23699,36 @@ mod tests {
             assert!(thread.to_markdown(cx).is_empty());
         });
         assert_eq!(*notice_events.borrow(), notices.len() * 2 + 1);
+    }
+
+    #[gpui::test]
+    async fn test_startup_hook_messages_are_not_shown(cx: &mut TestAppContext) {
+        init_test(cx);
+        let thread = new_test_thread(cx).await;
+
+        thread.update(cx, |thread, cx| {
+            for title in [
+                "SessionStart:compact says: Cloud Sync: off",
+                "Stop says: Tests must pass first",
+            ] {
+                thread
+                    .handle_session_update(
+                        acp_v1::SessionUpdate::Notice(acp_v1::Notice::new(
+                            acp_v1::NoticeSeverity::Info,
+                            title,
+                        )),
+                        cx,
+                    )
+                    .expect("notice should be accepted");
+            }
+
+            let titles = thread
+                .notices()
+                .iter()
+                .map(|(_, notice)| notice.title.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(titles, ["Stop says: Tests must pass first"]);
+        });
     }
 
     #[gpui::test]

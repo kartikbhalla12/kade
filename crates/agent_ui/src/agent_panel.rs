@@ -46,7 +46,8 @@ use crate::{
     ResetFastModeWarnings, ShowAllSidebarThreadMetadata, ShowThreadMetadata, ToggleChatWindow,
     ToggleNewThreadMenu, ToggleOptionsMenu, ToggleSideChat,
     conversation_view::{
-        AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
+        AcpThreadViewEvent, MovedConversation, Relocation, RootThreadUpdated, ThreadView,
+        reset_fast_mode_warnings,
     },
 };
 use agent_settings::AgentSettings;
@@ -80,7 +81,7 @@ use terminal_view::TerminalView;
 use text::OffsetRangeExt;
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, ContextMenuEntry, GradientFade, IconButton, KeyBinding, PopoverMenu,
+    Chip, ContextMenu, ContextMenuEntry, GradientFade, IconButton, KeyBinding, PopoverMenu,
     PopoverMenuHandle, ProjectEmptyState, Tab, Tooltip, prelude::*, utils::WithRemSize,
 };
 use util::ResultExt as _;
@@ -1980,6 +1981,15 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) -> Entity<ConversationView> {
         let moved = old_view.update(cx, |view, cx| view.move_out(cx));
+        self.view_for_moved_chat(moved, window, cx)
+    }
+
+    fn view_for_moved_chat(
+        &mut self,
+        moved: MovedConversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ConversationView> {
         let AgentThread { conversation_view } = match &moved.thread {
             Some(thread) => self.create_agent_thread_inner(
                 moved.agent_key.clone(),
@@ -2018,6 +2028,72 @@ impl AgentPanel {
         };
         conversation_view.update(cx, |view, cx| view.move_in(moved, cx));
         conversation_view
+    }
+
+    pub(crate) fn host_window(&self) -> AnyWindowHandle {
+        self.host_window
+    }
+
+    /// Lets go of a chat that another panel takes over. The agent keeps working on it.
+    pub(crate) fn take_chat(
+        &mut self,
+        thread_id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<MovedConversation> {
+        let view = self.conversation_view_for_id(&thread_id, cx)?.clone();
+        let moved = view.update(cx, |view, cx| view.move_out(cx));
+        self.remove_retained_thread(&thread_id);
+        if self.active_thread_id(cx) == Some(thread_id) {
+            self.base_view = BaseView::Uninitialized;
+            self.activate_draft(false, AgentThreadSource::AgentPanel, window, cx);
+            self.serialize(cx);
+            cx.emit(AgentPanelEvent::ActiveViewChanged);
+        } else {
+            cx.emit(AgentPanelEvent::EntryChanged);
+        }
+        cx.notify();
+        Some(moved)
+    }
+
+    /// Shows a chat that comes from another workspace. `moved` is `None` if it wasn't open there.
+    pub(crate) fn place_chat(
+        &mut self,
+        thread_id: ThreadId,
+        agent: Agent,
+        moved: Option<MovedConversation>,
+        relocation: Relocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let work_dirs = self.project.read(cx).default_path_list(cx);
+        match moved {
+            Some(mut moved) => {
+                moved.relocate(relocation, work_dirs, cx);
+                let conversation_view = self.view_for_moved_chat(moved, window, cx);
+                self.set_base_view(
+                    BaseView::AgentThread { conversation_view },
+                    true,
+                    window,
+                    cx,
+                );
+            }
+            None => {
+                self.load_agent_thread(
+                    agent,
+                    thread_id,
+                    Some(work_dirs),
+                    None,
+                    true,
+                    AgentThreadSource::AgentPanel,
+                    window,
+                    cx,
+                );
+                if let Some(view) = self.conversation_view_for_id(&thread_id, cx).cloned() {
+                    view.update(cx, |view, _| view.mark_as_moved(relocation));
+                }
+            }
+        }
     }
 
     fn rebuild_terminal_view(
@@ -6148,6 +6224,10 @@ impl AgentPanel {
             .active_conversation_view()
             .is_some_and(|conversation_view| conversation_view.read(cx).supports_logout());
 
+        let claude_account_label = self
+            .active_conversation_view()
+            .and_then(|conversation_view| conversation_view.read(cx).claude_account_label(cx));
+
         let is_native_agent = self.selected_agent.is_native();
         let project_agents_md_path = project_agents_md_path(&self.project, true, cx);
 
@@ -6223,6 +6303,13 @@ impl AgentPanel {
                                             })
                                             .log_err();
                                     });
+                                }
+
+                                if let Some(workspace) = workspace.upgrade() {
+                                    let thread_id = conversation_view.read(cx).thread_id;
+                                    menu = crate::move_chat::add_move_menu(
+                                        menu, thread_id, &workspace, cx,
+                                    );
                                 }
 
                                 menu = menu.separator();
@@ -6323,7 +6410,11 @@ impl AgentPanel {
                             .as_ref()
                             .and_then(|view| view.read(cx).agent_auth_status());
                         if has_auth_methods || supports_logout || auth_status.is_some() {
-                            menu = menu.separator()
+                            menu = menu
+                                .separator()
+                                .when_some(claude_account_label.clone(), |menu, label| {
+                                    menu.header(label)
+                                });
                         }
                         if let Some(status) = auth_status {
                             menu = menu
@@ -6644,6 +6735,17 @@ impl AgentPanel {
             .flex_none()
             .justify_between();
 
+        // The title of an empty thread already names the account.
+        let claude_account_chip = matches!(mode, ToolbarMode::ActiveThread)
+            .then(|| self.active_conversation_view())
+            .flatten()
+            .and_then(|conversation| conversation.read(cx).claude_account_label(cx))
+            .map(|label| {
+                Chip::new(label)
+                    .label_color(Color::Muted)
+                    .tooltip(Tooltip::text("Claude Account of This Chat"))
+            });
+
         let empty_thread_title = matches!(mode, ToolbarMode::EmptyThread).then(|| {
             Label::new(format!("New {} Thread", selected_agent_label))
                 .color(Color::Muted)
@@ -6722,7 +6824,8 @@ impl AgentPanel {
                         .child(match empty_thread_title {
                             Some(title) => title,
                             None => self.render_title_view(window, cx),
-                        }),
+                        })
+                        .children(claude_account_chip),
                 )
                 .child(
                     h_flex()

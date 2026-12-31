@@ -34,7 +34,6 @@ cli = [
     "dep:fork",
     "dep:parking_lot",
     "dep:paths",
-    "dep:plist",
     "dep:rayon",
     "dep:release_channel",
     "dep:sandbox",
@@ -75,7 +74,6 @@ fork = { workspace = true, optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = { workspace = true, optional = true }
 core-services = { workspace = true, optional = true }
-plist = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 sandbox = { workspace = true, optional = true }

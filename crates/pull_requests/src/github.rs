@@ -1231,9 +1231,7 @@ impl GitHubClient {
     ) -> bool {
         let summary = &pull_request.summary;
         match &summary.head_owner {
-            Some(owner) if owner == &self.repository.owner => {
-                branch == Some(summary.head_ref.as_ref())
-            }
+            Some(owner) if self.is_owner(owner) => branch == Some(summary.head_ref.as_ref()),
             owner => {
                 commit == Some(pull_request.head_sha.as_ref())
                     || owner.as_ref().is_some_and(|owner| {
@@ -1242,6 +1240,19 @@ impl GitHubClient {
                     })
             }
         }
+    }
+
+    /// The branch of a pull request, with its owner if it is from a fork.
+    pub fn head_label(&self, summary: &PullRequestSummary) -> SharedString {
+        match &summary.head_owner {
+            Some(owner) if !self.is_owner(owner) => format!("{owner}:{}", summary.head_ref).into(),
+            _ => summary.head_ref.clone(),
+        }
+    }
+
+    /// The owner can be written differently in the address of the remote.
+    fn is_owner(&self, owner: &str) -> bool {
+        owner.eq_ignore_ascii_case(&self.repository.owner)
     }
 
     async fn send(&self, method: Method, url: &str, body: Option<&Value>) -> Result<RestResponse> {
@@ -2469,7 +2480,16 @@ mod tests {
         assert!(client.is_checked_out(&pull_request, branch, Some("other")));
         assert!(!client.is_checked_out(&pull_request, Some("main"), Some("other")));
 
+        let uppercase_owner = client.repository().owner.to_uppercase();
+        pull_request.summary.head_owner = Some(uppercase_owner.into());
+        assert!(client.is_checked_out(&pull_request, branch, Some("other")));
+        assert_eq!(client.head_label(&pull_request.summary), "free-shipping");
+
         pull_request.summary.head_owner = Some("someone-else".into());
+        assert_eq!(
+            client.head_label(&pull_request.summary),
+            "someone-else:free-shipping"
+        );
         assert!(!client.is_checked_out(&pull_request, branch, Some("other")));
         assert!(client.is_checked_out(&pull_request, branch, Some(&head_sha)));
         assert!(client.is_checked_out(&pull_request, Some("someone-else/free-shipping"), None));

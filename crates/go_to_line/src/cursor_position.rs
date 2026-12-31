@@ -209,7 +209,7 @@ impl CursorPosition {
 
 impl Render for CursorPosition {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !StatusBarSettings::get_global(cx).cursor_position_button {
+        if !StatusBarSettings::get_global(cx).cursor_position_button || self.position.is_none() {
             return div().hidden();
         }
 

@@ -497,12 +497,10 @@ impl EditPredictionButton {
                 );
             }
 
-            let mut signed_out_account = None;
+            let mut account_login = None;
             if let Some((store, account)) = current {
-                let summary = store.read(cx).usage_summary(&account);
-                if summary.is_signed_out {
-                    signed_out_account = Some(account.clone());
-                }
+                let is_signed_out = store.read(cx).usage_summary(&account).is_signed_out;
+                account_login = Some((account.clone(), is_signed_out));
                 if has_choice {
                     menu = menu.separator().header("Usage");
                 }
@@ -515,18 +513,40 @@ impl EditPredictionButton {
             menu = menu.separator();
             if claude_completion::is_claude_installed() {
                 menu = menu
-                    .when_some(signed_out_account, |menu, account| {
-                        menu.entry("Sign In to Claude…", None, move |window, cx| {
-                            if let Some(workspace) = Workspace::for_window(window, cx) {
-                                workspace.update(cx, |workspace, cx| {
-                                    claude_completion::sign_in(
-                                        account.clone(),
-                                        workspace,
-                                        window,
-                                        cx,
-                                    );
-                                });
+                    .when_some(account_login, |menu, (account, is_signed_out)| {
+                        let label = account.label();
+                        let sign_in_label = if is_signed_out {
+                            format!("Sign In to {label}…")
+                        } else {
+                            format!("Sign In Again to {label}…")
+                        };
+                        menu.entry(sign_in_label, None, {
+                            let account = account.clone();
+                            move |window, cx| {
+                                if let Some(workspace) = Workspace::for_window(window, cx) {
+                                    workspace.update(cx, |workspace, cx| {
+                                        claude_completion::sign_in(
+                                            account.clone(),
+                                            workspace,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }
                             }
+                        })
+                        .when(!is_signed_out, |menu| {
+                            menu.entry(format!("Log Out of {label}…"), None, move |window, cx| {
+                                if let Some(workspace) = Workspace::for_window(window, cx) {
+                                    workspace.update(cx, |_, cx| {
+                                        claude_completion::confirm_sign_out(
+                                            account.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
                         })
                     })
                     .entry("Add Another Claude Account…", None, |window, cx| {

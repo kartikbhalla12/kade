@@ -252,6 +252,7 @@ pub enum IconName {
     Sparkle,
     Split,
     SplitAlt,
+    Spotify,
     SquareDot,
     SquareMinus,
     SquarePlus,

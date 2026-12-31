@@ -13,7 +13,7 @@ use util::{
 };
 
 use crate::{
-    ClaudeAccount,
+    ClaudeAccount, EnvironmentTask,
     session::{claude_command, claude_program},
 };
 
@@ -35,6 +35,8 @@ pub struct SideChatOptions {
     /// Claude Code finds the chat by the folder it was started in.
     pub working_directory: PathBuf,
     pub model: Option<String>,
+    /// The variables that the main chat was started with.
+    pub environment: EnvironmentTask,
 }
 
 #[derive(Debug, PartialEq)]
@@ -184,10 +186,13 @@ fn from_folder(rule: &str, folder: &Path) -> String {
 }
 
 async fn run(
-    options: SideChatOptions,
+    mut options: SideChatOptions,
     mut inputs: mpsc::UnboundedReceiver<Input>,
     events: &mpsc::UnboundedSender<SideChatEvent>,
 ) -> Result<()> {
+    if let Some(environment) = options.environment.clone().await {
+        options.account = options.account.in_environment(&environment);
+    }
     let mut child = spawn(&options)?;
     let mut stdin = child.stdin.take().context("claude has no input")?;
     let stdout = child.stdout.take().context("claude has no output")?;
@@ -271,6 +276,9 @@ fn parse_event(line: &str) -> Option<SideChatEvent> {
 
 #[cfg(test)]
 mod tests {
+    use collections::HashMap;
+    use project::agent_server_store::CLAUDE_CONFIG_DIR_VARIABLE;
+
     use super::*;
 
     #[test]
@@ -299,6 +307,37 @@ mod tests {
 
         std::fs::write(config.path().join("settings.json"), "broken")?;
         assert!(forbidden(config.path(), project.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_takes_over_what_a_folder_from_the_environment_forbids() -> Result<()> {
+        let inherited = tempfile::tempdir()?;
+        let of_project = tempfile::tempdir()?;
+        let project = tempfile::tempdir()?;
+        for (folder, rule) in [
+            (&inherited, "Bash(inherited)"),
+            (&of_project, "Bash(project)"),
+        ] {
+            let settings = json!({ "permissions": { "deny": [rule], "ask": ["WebFetch"] } });
+            std::fs::write(folder.path().join("settings.json"), settings.to_string())?;
+        }
+        let account = ClaudeAccount {
+            name: "Claude".into(),
+            config_dir: None,
+        };
+        let forbidden_for = |account: &ClaudeAccount| {
+            let folder = account.config_folder_with(Some(inherited.path().into()));
+            forbidden(&folder, project.path())
+        };
+        assert_eq!(forbidden_for(&account)?, ["Bash(inherited)", "WebFetch"]);
+
+        let environment = HashMap::from_iter([(
+            CLAUDE_CONFIG_DIR_VARIABLE.to_string(),
+            of_project.path().to_string_lossy().into_owned(),
+        )]);
+        let account = account.in_environment(&environment);
+        assert_eq!(forbidden_for(&account)?, ["Bash(project)", "WebFetch"]);
         Ok(())
     }
 

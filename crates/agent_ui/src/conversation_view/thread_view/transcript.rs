@@ -123,6 +123,16 @@ impl Transcript {
             }
         }
         if entry.description != description {
+            // The time that a command waited for approval isn't time that it ran.
+            if entry.description == EntryDescription::Visible
+                && entry.started_at.is_some()
+                && matches!(
+                    &description,
+                    EntryDescription::Step(step) if step.status == StepStatus::Running
+                )
+            {
+                entry.started_at = Some(now);
+            }
             entry.description = description;
             changed = true;
         }
@@ -238,7 +248,6 @@ impl Transcript {
 }
 
 impl ThreadView {
-    #[cfg(test)]
     pub(crate) fn has_background_steps(&self) -> bool {
         self.transcript.entries.iter().any(|entry| {
             matches!(
@@ -391,6 +400,10 @@ impl ThreadView {
             source.push('\n');
         }
         message_preview(&source)
+    }
+
+    pub(super) fn is_search_result(&self, entry_ix: usize) -> bool {
+        self.transcript.search_result == Some(entry_ix)
     }
 
     pub(super) fn is_message_open(&self, entry_ix: usize) -> bool {

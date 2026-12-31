@@ -2035,6 +2035,7 @@ mod tests {
                 },
                 kind: "Task".into(),
                 is_subtask: false,
+                parent: None,
                 priority: None,
                 assignee: None,
                 updated_at: OffsetDateTime::UNIX_EPOCH,

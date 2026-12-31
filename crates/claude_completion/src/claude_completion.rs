@@ -14,7 +14,10 @@ use edit_prediction_types::{
     EditPrediction, EditPredictionDelegate, EditPredictionDiscardReason, EditPredictionIconSet,
     EditPredictionRequestTrigger, interpolate_edits,
 };
-use futures::channel::{mpsc, oneshot};
+use futures::{
+    channel::{mpsc, oneshot},
+    future::Shared,
+};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task, TaskExt as _,
     WeakEntity,
@@ -24,10 +27,10 @@ use language::{
     Anchor, Buffer, BufferSnapshot, EditPreview, ToOffset as _,
     language_settings::{ClaudeCompletionTrigger, EditPredictionProvider, all_language_settings},
 };
-pub use login::{AddClaudeAccountModal, is_claude_installed, sign_in};
+pub use login::{AddClaudeAccountModal, confirm_sign_out, is_claude_installed, sign_in};
 use project::{
     DisableAiSettings, Project,
-    agent_server_store::{AllAgentServersSettings, CLAUDE_AGENT_ID},
+    agent_server_store::{AllAgentServersSettings, CLAUDE_AGENT_ID, CLAUDE_CONFIG_DIR_VARIABLE},
 };
 use serde::{Deserialize, Serialize};
 pub use session::{ActivityPeriod, PlanLimit, PlanUsage, WeeklyShare};
@@ -165,6 +168,9 @@ pub fn choose_account(project: &Entity<Project>, account_name: SharedString, cx:
     }
 }
 
+/// The variables of a project, or `None` if they could not be loaded.
+pub type EnvironmentTask = Shared<Task<Option<HashMap<String, String>>>>;
+
 /// A Claude login that one of the `agent_servers` uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaudeAccount {
@@ -185,6 +191,21 @@ impl ClaudeAccount {
             .collect::<Vec<_>>();
         accounts.sort_by(|left, right| left.name.cmp(&right.name));
         accounts
+    }
+
+    /// The main chat also gets the variables of the project, such as from its `.envrc`, which can
+    /// name another folder than the one that Kade inherits.
+    fn in_environment(&self, environment: &HashMap<String, String>) -> Self {
+        let config_dir = self.config_dir.clone().or_else(|| {
+            environment
+                .get(CLAUDE_CONFIG_DIR_VARIABLE)
+                .filter(|config_dir| !config_dir.is_empty())
+                .cloned()
+        });
+        Self {
+            name: self.name.clone(),
+            config_dir,
+        }
     }
 
     pub fn label(&self) -> SharedString {
@@ -480,6 +501,12 @@ impl ClaudeCompletionStore {
             .retain(|(config_dir, _), _| *config_dir != account.config_dir);
         self.refresh_usage(account, TimeDelta::zero(), cx);
         cx.notify();
+    }
+
+    fn signed_out(&mut self, account: &ClaudeAccount, cx: &mut Context<Self>) {
+        self.sessions
+            .retain(|(config_dir, _), _| *config_dir != account.config_dir);
+        self.record_plan(account.name.clone(), Err(session::SignedOut.into()), cx);
     }
 
     fn active_pause(&self, account_name: &SharedString) -> Option<&Pause> {
@@ -998,9 +1025,7 @@ mod tests {
             assert!(summary.plan_error.is_some());
             assert!(!summary.is_signed_out);
         }
-        store.update(cx, |store, cx| {
-            store.record_plan(account.name.clone(), Err(session::SignedOut.into()), cx)
-        });
+        store.update(cx, |store, cx| store.signed_out(&account, cx));
         assert!(store.read_with(cx, |store, _| store.usage_summary(&account).is_signed_out));
 
         let reloaded = cx.new(ClaudeCompletionStore::new);

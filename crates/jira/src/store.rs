@@ -1,6 +1,9 @@
 //! The connection to Jira and the issues that the panel lists.
 
-use crate::client::{Filter, IssueList, IssueQuery, JiraClient, Project, parse_site};
+use crate::{
+    client::{Filter, IssueList, IssueQuery, JiraClient, Project, parse_site},
+    criteria::Criteria,
+};
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 use fs::Fs;
@@ -14,6 +17,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use util::ResultExt as _;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2 * 60);
 const MAX_AGE_ON_ACTIVATION: Duration = Duration::from_secs(60);
@@ -133,6 +137,11 @@ pub struct JiraStore {
     connection: Connection,
     query: IssueQuery,
     issues: Option<IssueList>,
+    criteria: Criteria,
+    /// What Jira found for the criteria. Only loaded when `issues` is not the whole
+    /// list, because otherwise the matching ones are all in there.
+    narrowed_issues: Option<IssueList>,
+    priorities: Vec<SharedString>,
     projects: Vec<Project>,
     filters: Vec<Filter>,
     projects_error: Option<SharedString>,
@@ -155,6 +164,7 @@ pub struct JiraStore {
     /// Dropping these cancels them, so a new connection or query never gets old results.
     connect_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
+    narrow_task: Option<Task<()>>,
     choices_task: Option<Task<()>>,
     _refresh_periodically: Task<()>,
     _subscriptions: [Subscription; 3],
@@ -190,6 +200,9 @@ impl JiraStore {
             connection: Connection::Disconnected { error: None },
             query: IssueQuery::Mine { project: None },
             issues: None,
+            criteria: Criteria::default(),
+            narrowed_issues: None,
+            priorities: Vec::new(),
             projects: Vec::new(),
             filters: Vec::new(),
             projects_error: None,
@@ -206,6 +219,7 @@ impl JiraStore {
             is_panel_visible: false,
             connect_task: None,
             refresh_task: None,
+            narrow_task: None,
             choices_task: None,
             _refresh_periodically: refresh_periodically,
             _subscriptions: subscriptions,
@@ -306,9 +320,12 @@ impl JiraStore {
     fn leave_connection(&mut self, next: Connection, cx: &mut Context<Self>) {
         self.connect_task = None;
         self.refresh_task = None;
+        self.narrow_task = None;
         self.choices_task = None;
         self.is_unreachable = false;
         self.issues = None;
+        self.narrowed_issues = None;
+        self.priorities.clear();
         self.projects.clear();
         self.filters.clear();
         self.projects_error = None;
@@ -463,21 +480,38 @@ impl JiraStore {
         &self.query
     }
 
-    pub fn set_query(&mut self, query: IssueQuery, cx: &mut Context<Self>) {
-        if self.query == query {
+    pub fn set_query(&mut self, query: IssueQuery, criteria: Criteria, cx: &mut Context<Self>) {
+        let is_same_query = self.query == query;
+        if is_same_query && self.criteria == criteria {
             return;
         }
-        self.query = query;
-        self.issues = None;
+        self.criteria = criteria;
+        self.narrowed_issues = None;
+        self.narrow_task = None;
         self.refresh_error = None;
-        self.refresh_task = None;
-        self.load_issues(cx);
+        if is_same_query {
+            self.load_narrowed_issues(cx);
+        } else {
+            self.query = query;
+            self.issues = None;
+            self.refresh_task = None;
+            self.load_issues(cx);
+        }
         cx.notify();
     }
 
     /// `None` until the current query was loaded once.
     pub fn issues(&self) -> Option<&IssueList> {
         self.issues.as_ref()
+    }
+
+    pub fn narrowed_issues(&self) -> Option<&IssueList> {
+        self.narrowed_issues.as_ref()
+    }
+
+    /// The most important first. Empty until they are loaded, or when that failed.
+    pub fn priorities(&self) -> &[SharedString] {
+        &self.priorities
     }
 
     pub fn projects(&self) -> &[Project] {
@@ -515,7 +549,7 @@ impl JiraStore {
     }
 
     pub fn is_refreshing(&self) -> bool {
-        self.refresh_task.is_some()
+        self.refresh_task.is_some() || self.narrow_task.is_some()
     }
 
     /// The last refresh failed. An older list may still be shown.
@@ -556,7 +590,7 @@ impl JiraStore {
         self.last_refresh = Some(Instant::now());
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let issues = cx
-                .background_spawn(async move { client.list(&query).await })
+                .background_spawn(async move { client.list(&query, &Criteria::default()).await })
                 .await;
             this.update(cx, |this, cx| this.finish_refresh(issues, cx))
                 .ok();
@@ -568,7 +602,10 @@ impl JiraStore {
         self.refresh_task = None;
         self.refresh_error = None;
         match issues {
-            Ok(issues) => self.issues = Some(issues),
+            Ok(issues) => {
+                self.issues = Some(issues);
+                self.load_narrowed_issues(cx);
+            }
             Err(error) => {
                 log::error!("Could not load the Jira issues: {error:#}");
                 self.refresh_error = Some(format!("{error:#}").into());
@@ -577,20 +614,59 @@ impl JiraStore {
         cx.notify();
     }
 
+    fn load_narrowed_issues(&mut self, cx: &mut Context<Self>) {
+        let has_more = self.issues.as_ref().is_some_and(|issues| issues.has_more);
+        let client = self
+            .client()
+            .filter(|_| has_more && !self.criteria.is_empty() && self.query.can_be_narrowed())
+            .cloned();
+        let Some(client) = client else {
+            self.narrowed_issues = None;
+            self.narrow_task = None;
+            return;
+        };
+        let query = self.query.clone();
+        let criteria = self.criteria.clone();
+        self.narrow_task = Some(cx.spawn(async move |this, cx| {
+            let issues = cx
+                .background_spawn(async move { client.list(&query, &criteria).await })
+                .await;
+            this.update(cx, |this, cx| {
+                this.narrow_task = None;
+                match issues {
+                    Ok(issues) => this.narrowed_issues = Some(issues),
+                    Err(error) => {
+                        log::error!("Could not filter the Jira issues: {error:#}");
+                        this.refresh_error = Some(format!("{error:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn load_choices(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client().cloned() else {
             return;
         };
         self.choices_task = Some(cx.spawn(async move |this, cx| {
-            let (projects, filters) = cx
+            let (projects, filters, priorities) = cx
                 .background_spawn(async move {
-                    futures::join!(client.projects(), client.favorite_filters())
+                    futures::join!(
+                        client.projects(),
+                        client.favorite_filters(),
+                        client.priorities()
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.choices_task = None;
                 this.projects_error = None;
                 this.filters_error = None;
+                if let Some(priorities) = priorities.log_err() {
+                    this.priorities = priorities;
+                }
                 match projects {
                     Ok(projects) => this.projects = projects,
                     Err(error) => {

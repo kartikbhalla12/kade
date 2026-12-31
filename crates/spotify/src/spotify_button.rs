@@ -55,7 +55,7 @@ pub(crate) fn render_cover(cover_url: Option<SharedString>, size: Pixels) -> Any
             .size(size)
             .justify_center()
             .child(
-                Icon::new(IconName::Music)
+                Icon::new(IconName::Spotify)
                     .size(IconSize::Small)
                     .color(Color::Muted),
             )
@@ -126,7 +126,7 @@ impl Render for SpotifyButton {
             PlayerState::Hidden if crate::PLAYS_WITHOUT_APP && player.read(cx).is_enabled() => {
                 div().child(
                     popover.trigger_with_tooltip(
-                        IconButton::new("spotify-open", IconName::Music)
+                        IconButton::new("spotify-open", IconName::Spotify)
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Muted)
                             .aria_label("Spotify"),

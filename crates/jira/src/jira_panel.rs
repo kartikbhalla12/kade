@@ -1,6 +1,8 @@
 use crate::{
-    client::{Filter, IssueList, IssueQuery, IssueSummary, StatusCategory},
+    client::{Filter, IssueList, IssueQuery, IssueSummary},
+    criteria::{Criteria, Criterion},
     issue_view::{IssueView, person_avatar},
+    status_groups::{StatusGroup, StatusGroups, StatusMenu, category_color},
     store::{Connection, JiraStore, StoreEvent},
 };
 use anyhow::{Context as _, Result};
@@ -18,11 +20,11 @@ use project::project_settings::ProjectSettings;
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 use ui::{
-    ButtonLink, CommonAnimationExt as _, ContextMenu, PopoverMenu, TintColor, Tooltip,
-    WithScrollbar as _, prelude::*,
+    ButtonLink, Checkbox, CommonAnimationExt as _, ContextMenu, Indicator, PopoverMenu, TintColor,
+    Tooltip, WithScrollbar as _, prelude::*,
 };
 use ui_input::InputField;
-use util::ResultExt as _;
+use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::{
     Panel, Workspace,
     dock::{DockPosition, PanelEvent},
@@ -31,28 +33,6 @@ use zed_actions::jira::{OpenIssue, ToggleFocus};
 
 const PANEL_KEY: &str = "JiraPanel";
 const TOKENS_URL: &str = "https://id.atlassian.com/manage-profile/security/api-tokens";
-
-const CATEGORIES: [StatusCategory; 3] = [
-    StatusCategory::InProgress,
-    StatusCategory::ToDo,
-    StatusCategory::Done,
-];
-
-fn category_title(category: StatusCategory) -> &'static str {
-    match category {
-        StatusCategory::InProgress => "In Progress",
-        StatusCategory::ToDo => "To Do",
-        StatusCategory::Done => "Done",
-    }
-}
-
-fn category_color(category: StatusCategory) -> Color {
-    match category {
-        StatusCategory::InProgress => Color::Accent,
-        StatusCategory::ToDo => Color::Muted,
-        StatusCategory::Done => Color::Success,
-    }
-}
 
 /// Sites name their own kinds, so this goes by what the names contain.
 fn kind_icon(kind: &str, is_subtask: bool) -> (IconName, Color) {
@@ -81,13 +61,14 @@ fn priority_icon(priority: &str) -> Option<(IconName, Color)> {
     }
 }
 
-/// Whether every word of the text is in the summary, key, status or assignee.
+/// Whether every word of the text is in the summary, key, status, assignee or parent.
 fn matches_text(issue: &IssueSummary, text: &str) -> bool {
     let fields = [
         Some(&issue.summary),
         Some(&issue.key),
         Some(&issue.status.name),
         issue.assignee.as_ref().map(|assignee| &assignee.name),
+        issue.parent.as_ref().map(|parent| &parent.summary),
     ]
     .map(|field| field.map(|field| field.to_lowercase()));
     text.to_lowercase()
@@ -98,7 +79,7 @@ fn matches_text(issue: &IssueSummary, text: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 enum Entry {
     Header {
-        category: StatusCategory,
+        group: StatusGroup,
         count: usize,
     },
     Issue(IssueSummary),
@@ -106,52 +87,86 @@ enum Entry {
     HasMore {
         loaded: usize,
     },
+    /// Some issues are left out by the criteria or by hidden statuses.
+    Shown {
+        shown: usize,
+        total: usize,
+    },
 }
 
 impl Entry {
     fn selection(&self) -> Option<Selection> {
         match self {
-            Self::Header { category, .. } => Some(Selection::Category(*category)),
+            Self::Header { group, .. } => Some(Selection::Status(group.name.clone())),
             Self::Issue(issue) => Some(Selection::Issue(issue.key.clone())),
             Self::Filter(filter) => Some(Selection::Filter(filter.id.clone())),
-            Self::HasMore { .. } => None,
+            Self::HasMore { .. } | Self::Shown { .. } => None,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Selection {
-    Category(StatusCategory),
+    Status(SharedString),
     Issue(SharedString),
     Filter(SharedString),
 }
 
-fn issue_entries(list: &IssueList, text: &str, collapsed: &HashSet<StatusCategory>) -> Vec<Entry> {
-    let is_filtering = !text.trim().is_empty();
-    let mut entries = Vec::new();
-    for category in CATEGORIES {
-        let members = list
-            .issues
-            .iter()
-            .filter(|issue| issue.status.category == category && matches_text(issue, text))
-            .collect::<Vec<_>>();
-        if members.is_empty() {
-            continue;
+/// What the entries for issues are made from.
+struct Listing<'a> {
+    list: &'a IssueList,
+    /// How many issues there are without the criteria, when that is known.
+    total: Option<usize>,
+    criteria: &'a Criteria,
+    text: &'a str,
+    groups: &'a [StatusGroup],
+    /// A search also shows what it finds in hidden statuses.
+    shows_hidden: bool,
+    collapsed: &'a HashSet<SharedString>,
+}
+
+impl Listing<'_> {
+    fn entries(&self) -> Vec<Entry> {
+        let is_filtering = !self.text.trim().is_empty();
+        let issues = &self.list.issues;
+        let mut entries = Vec::new();
+        let mut shown = 0;
+        for group in self.groups {
+            if group.is_hidden && !self.shows_hidden && !is_filtering {
+                continue;
+            }
+            let members = issues
+                .iter()
+                .filter(|issue| {
+                    group.contains(&issue.status)
+                        && self.criteria.matches(issue, issues)
+                        && matches_text(issue, self.text)
+                })
+                .collect::<Vec<_>>();
+            if members.is_empty() {
+                continue;
+            }
+            shown += members.len();
+            entries.push(Entry::Header {
+                group: group.clone(),
+                count: members.len(),
+            });
+            if is_filtering || !self.collapsed.contains(&group.name) {
+                entries.extend(members.into_iter().cloned().map(Entry::Issue));
+            }
         }
-        entries.push(Entry::Header {
-            category,
-            count: members.len(),
-        });
-        if is_filtering || !collapsed.contains(&category) {
-            entries.extend(members.into_iter().cloned().map(Entry::Issue));
+        if self.list.has_more {
+            entries.push(Entry::HasMore {
+                loaded: issues.len(),
+            });
+        } else if let Some(total) = self.total
+            && !is_filtering
+            && shown < total
+        {
+            entries.push(Entry::Shown { shown, total });
         }
+        entries
     }
-    if list.has_more {
-        entries.push(Entry::HasMore {
-            loaded: list.issues.len(),
-        });
-    }
-    entries
 }
 
 fn filter_entries(filters: &[Filter], text: &str) -> Vec<Entry> {
@@ -214,13 +229,16 @@ pub struct JiraPanel {
     project_site: Option<SharedString>,
     entries: Vec<Entry>,
     list_state: ListState,
-    collapsed: HashSet<StatusCategory>,
+    /// The names of statuses.
+    collapsed: HashSet<SharedString>,
+    criteria: Criteria,
+    status_groups: Entity<StatusGroups>,
     selection: Option<Selection>,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     /// Opened as soon as the connection is there.
     pending_issue: Option<SharedString>,
     pending_serialization: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 pub fn register(workspace: &mut Workspace) {
@@ -290,8 +308,10 @@ impl JiraPanel {
                 .label("API token")
                 .masked(true)
         });
+        let status_groups = StatusGroups::global(cx);
         let subscriptions =
             [
+                cx.observe(&status_groups, |this, _, cx| this.update_entries(cx)),
                 cx.observe_in(&store, window, |this, _, window, cx| {
                     this.store_changed(window, cx)
                 }),
@@ -300,6 +320,7 @@ impl JiraPanel {
                         StoreEvent::Connected => this.connected(window, cx),
                         StoreEvent::Disconnected => {
                             this.filter = None;
+                            this.criteria = Criteria::default();
                             this.pending_issue = None;
                             this.set_search_text("", window, cx);
                         }
@@ -332,6 +353,8 @@ impl JiraPanel {
             entries: Vec::new(),
             list_state: ListState::new(0, ListAlignment::Top, px(1000.)),
             collapsed: HashSet::default(),
+            criteria: Criteria::default(),
+            status_groups,
             selection: None,
             context_menu: None,
             pending_issue: None,
@@ -490,6 +513,7 @@ impl JiraPanel {
 
     fn update_query(&mut self, cx: &mut Context<Self>) {
         let project = self.project.clone();
+        let criteria = self.active_criteria();
         let query = match (&self.search, self.tab, &self.filter) {
             (Some(text), _, _) => IssueQuery::Search {
                 text: text.clone(),
@@ -500,7 +524,35 @@ impl JiraPanel {
             (None, Tab::Mine | Tab::Filters, _) => IssueQuery::Mine { project },
         };
         self.store
-            .update(cx, |store, cx| store.set_query(query, cx));
+            .update(cx, |store, cx| store.set_query(query, criteria, cx));
+    }
+
+    /// The assignee is only offered for sprints, which hold the issues of everyone.
+    fn criterions(&self) -> &'static [Criterion] {
+        if self.tab == Tab::Sprint && self.search.is_none() {
+            &[
+                Criterion::Kind,
+                Criterion::Priority,
+                Criterion::Epic,
+                Criterion::Assignee,
+            ]
+        } else {
+            &[Criterion::Kind, Criterion::Priority, Criterion::Epic]
+        }
+    }
+
+    fn active_criteria(&self) -> Criteria {
+        let mut criteria = self.criteria.clone();
+        if !self.criterions().contains(&Criterion::Assignee) {
+            criteria.clear(Criterion::Assignee);
+        }
+        criteria
+    }
+
+    fn change_criteria(&mut self, change: impl FnOnce(&mut Criteria), cx: &mut Context<Self>) {
+        change(&mut self.criteria);
+        self.update_query(cx);
+        self.update_entries(cx);
     }
 
     fn is_choosing_filter(&self) -> bool {
@@ -522,11 +574,31 @@ impl JiraPanel {
         let store = self.store.read(cx);
         let entries = if self.is_choosing_filter() {
             filter_entries(store.filters(), &text)
+        } else if let (Some(client), Some(all_issues)) = (store.client(), store.issues()) {
+            let site = client.site().clone();
+            let list = store.narrowed_issues().unwrap_or(all_issues);
+            let total = (!all_issues.has_more).then_some(all_issues.issues.len());
+            let statuses = all_issues
+                .issues
+                .iter()
+                .chain(&list.issues)
+                .map(|issue| issue.status.clone())
+                .collect::<Vec<_>>();
+            let list = list.clone();
+            self.status_groups
+                .update(cx, |groups, cx| groups.add_missing(&site, &statuses, cx));
+            Listing {
+                list: &list,
+                total,
+                criteria: &self.active_criteria(),
+                text: &text,
+                groups: self.status_groups.read(cx).get(&site),
+                shows_hidden: self.search.is_some(),
+                collapsed: &self.collapsed,
+            }
+            .entries()
         } else {
-            store
-                .issues()
-                .map(|issues| issue_entries(issues, &text, &self.collapsed))
-                .unwrap_or_default()
+            Vec::new()
         };
         if entries != self.entries {
             let scroll_top = self.list_state.logical_scroll_top();
@@ -599,10 +671,10 @@ impl JiraPanel {
             .and_then(|index| self.entries.get(index))
             .cloned();
         match entry {
-            Some(Entry::Header { category, .. }) => self.toggle_category(category, cx),
+            Some(Entry::Header { group, .. }) => self.toggle_group(group.name, cx),
             Some(Entry::Issue(issue)) => self.open_issue(issue.key, window, cx),
             Some(Entry::Filter(filter)) => self.open_filter(Some(filter), window, cx),
-            Some(Entry::HasMore { .. }) | None => self.search_jira(cx),
+            Some(Entry::HasMore { .. } | Entry::Shown { .. }) | None => self.search_jira(cx),
         }
     }
 
@@ -638,6 +710,8 @@ impl JiraPanel {
 
     fn select_project(&mut self, project: Option<SharedString>, cx: &mut Context<Self>) {
         self.project = project;
+        // Epics belong to a project.
+        self.criteria.clear(Criterion::Epic);
         self.update_query(cx);
         self.update_entries(cx);
         self.serialize(cx);
@@ -665,9 +739,9 @@ impl JiraPanel {
         });
     }
 
-    fn toggle_category(&mut self, category: StatusCategory, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(&category) {
-            self.collapsed.insert(category);
+    fn toggle_group(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&name) {
+            self.collapsed.insert(name);
         }
         self.update_entries(cx);
     }
@@ -742,41 +816,34 @@ impl JiraPanel {
         };
         let is_selected = self.selection.is_some() && entry.selection() == self.selection;
         match entry {
-            Entry::Header { category, count } => {
-                self.render_header(*category, *count, is_selected, cx)
-            }
+            Entry::Header { group, count } => self.render_header(group, *count, is_selected, cx),
             Entry::Issue(issue) => self.render_issue(issue, is_selected, cx),
             Entry::Filter(filter) => self.render_filter(filter, is_selected, cx),
-            Entry::HasMore { loaded } => div()
-                .px_3()
-                .py_2()
-                .child(
-                    Label::new(format!(
-                        "Only the first {loaded} issues are listed. Search to find others."
-                    ))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-                )
-                .into_any_element(),
+            Entry::HasMore { loaded } => render_note(format!(
+                "Only the first {loaded} issues are listed. Search to find others."
+            )),
+            Entry::Shown { shown, total } => {
+                render_note(format!("{shown} of {total} issues shown"))
+            }
         }
     }
 
     fn render_header(
         &self,
-        category: StatusCategory,
+        group: &StatusGroup,
         count: usize,
         is_selected: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let is_filtering = !self.local_filter(cx).is_empty();
-        let icon = if self.collapsed.contains(&category) && !is_filtering {
+        let icon = if self.collapsed.contains(&group.name) && !is_filtering {
             IconName::ChevronRight
         } else {
             IconName::ChevronDown
         };
         let colors = cx.theme().colors();
         h_flex()
-            .id(category_title(category))
+            .id(SharedString::from(format!("jira-status-{}", group.name)))
             .w_full()
             .px_2()
             .py_1()
@@ -785,8 +852,18 @@ impl JiraPanel {
             .hover(|style| style.bg(colors.ghost_element_hover))
             .when(is_selected, |this| this.bg(colors.ghost_element_selected))
             .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
-            .child(Label::new(category_title(category)).size(LabelSize::Small))
-            .child(div().flex_1())
+            .child(
+                div()
+                    .px_0p5()
+                    .child(Indicator::dot().color(category_color(group.category))),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Label::new(group.name.clone())
+                        .size(LabelSize::Small)
+                        .truncate(),
+                ),
+            )
             .child(
                 div()
                     .px_1p5()
@@ -794,7 +871,10 @@ impl JiraPanel {
                     .bg(colors.element_selected)
                     .child(Label::new(count.to_string()).size(LabelSize::XSmall)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_category(category, cx)))
+            .on_click(cx.listener({
+                let name = group.name.clone();
+                move |this, _, _, cx| this.toggle_group(name.clone(), cx)
+            }))
             .into_any_element()
     }
 
@@ -845,20 +925,20 @@ impl JiraPanel {
                                         .color(Color::Muted),
                                 ),
                             )
-                            .child(
-                                div().min_w_0().child(
-                                    Label::new(issue.status.name.clone())
-                                        .size(LabelSize::Small)
-                                        .color(category_color(issue.status.category))
-                                        .truncate(),
-                                ),
-                            )
                             .children(
                                 issue
                                     .priority
                                     .as_ref()
                                     .map(|priority| render_priority(&key, priority)),
-                            ),
+                            )
+                            .children(issue.parent.as_ref().map(|parent| {
+                                div().min_w_0().child(
+                                    Label::new(parent.summary.clone())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Placeholder)
+                                        .truncate(),
+                                )
+                            })),
                     ),
             )
             .children(issue.assignee.as_ref().map(|assignee| {
@@ -1073,6 +1153,18 @@ impl JiraPanel {
                         Some("Press Enter to search Jira".into()),
                         false,
                     )
+                } else if !self.active_criteria().is_empty() && !list.issues.is_empty() {
+                    if store.is_refreshing() {
+                        ("Loading issues…".into(), None, false)
+                    } else {
+                        ("No issue matches the filters".into(), None, false)
+                    }
+                } else if !list.issues.is_empty() {
+                    (
+                        "All issues are in hidden statuses".into(),
+                        Some("Show them with the button above.".into()),
+                        false,
+                    )
                 } else {
                     let title = match store.query() {
                         IssueQuery::Mine { .. } => "No issues are assigned to you",
@@ -1096,10 +1188,7 @@ impl JiraPanel {
     }
 
     fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let has_rows = self
-            .entries
-            .iter()
-            .any(|entry| !matches!(entry, Entry::HasMore { .. }));
+        let has_rows = self.entries.iter().any(|entry| entry.selection().is_some());
         if !has_rows {
             return self.render_empty(cx);
         }
@@ -1164,6 +1253,134 @@ impl JiraPanel {
                             .color(Color::Muted),
                     ),
             )
+    }
+
+    fn render_criterion(
+        &self,
+        criterion: Criterion,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        let label = criterion_label(criterion, &self.criteria);
+        PopoverMenu::new(criterion.title())
+            .anchor(Anchor::TopLeft)
+            .menu(move |window, cx| {
+                let this = this.clone();
+                Some(ContextMenu::build_persistent(
+                    window,
+                    cx,
+                    move |menu, _, cx| {
+                        let Some(panel) = this.upgrade() else {
+                            return menu;
+                        };
+                        let panel = panel.read(cx);
+                        let store = panel.store.read(cx);
+                        let list = store.issues();
+                        let has_counts = list.is_some_and(|list| !list.has_more);
+                        let choices = panel.criteria.choices(criterion, list, store.priorities());
+                        if choices.is_empty() {
+                            return menu.label("Nothing to choose from");
+                        }
+                        let menu = choices.into_iter().fold(menu, |menu, (choice, count)| {
+                            let is_chosen = panel.criteria.is_chosen(criterion, &choice.id);
+                            let name = choice.name.clone();
+                            let count = has_counts.then_some(count);
+                            let this = this.clone();
+                            menu.custom_entry(
+                                move |_, _| {
+                                    render_choice(criterion, name.clone(), is_chosen, count)
+                                },
+                                move |_, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.change_criteria(
+                                            |criteria| criteria.toggle(criterion, choice.clone()),
+                                            cx,
+                                        )
+                                    })
+                                    .log_err();
+                                },
+                            )
+                        });
+                        if panel.criteria.chosen(criterion).is_empty() {
+                            return menu;
+                        }
+                        let this = this.clone();
+                        menu.separator().entry("Clear", None, move |_, cx| {
+                            this.update(cx, |this, cx| {
+                                this.change_criteria(|criteria| criteria.clear(criterion), cx)
+                            })
+                            .log_err();
+                        })
+                    },
+                ))
+            })
+            .trigger(
+                Button::new(criterion.title(), label)
+                    .label_size(LabelSize::Small)
+                    .style(ButtonStyle::Filled)
+                    .when(!self.criteria.chosen(criterion).is_empty(), |button| {
+                        button.color(Color::Accent)
+                    })
+                    .end_icon(
+                        Icon::new(IconName::ChevronDown)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    ),
+            )
+    }
+
+    fn render_criteria(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let site = self
+            .store
+            .read(cx)
+            .client()
+            .map(|client| client.site().clone());
+        let has_criteria = !self.active_criteria().is_empty();
+        h_flex()
+            .flex_none()
+            .items_start()
+            .px_2()
+            .pb_1()
+            .gap_1()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(
+                        self.criterions()
+                            .iter()
+                            .map(|criterion| self.render_criterion(*criterion, cx)),
+                    )
+                    .when(has_criteria, |this| {
+                        this.child(
+                            Button::new("clear-jira-criteria", "Clear")
+                                .label_size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.change_criteria(
+                                        |criteria| *criteria = Criteria::default(),
+                                        cx,
+                                    )
+                                })),
+                        )
+                    }),
+            )
+            .children(site.map(|site| {
+                PopoverMenu::new("jira-statuses-menu")
+                    .anchor(Anchor::TopRight)
+                    .menu(move |_, cx| {
+                        let site = site.clone();
+                        Some(cx.new(|cx| StatusMenu::new(site, cx)))
+                    })
+                    .trigger_with_tooltip(
+                        IconButton::new("jira-statuses", IconName::Settings)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted),
+                        Tooltip::text("Order of Statuses"),
+                    )
+            }))
     }
 
     fn render_toolbar(
@@ -1253,7 +1470,7 @@ impl JiraPanel {
         let tabs = [
             (Tab::Mine, "My Issues"),
             (Tab::Sprint, "Sprint"),
-            (Tab::Filters, "Filters"),
+            (Tab::Filters, "Saved"),
         ];
         let open_filter = self
             .filter
@@ -1298,6 +1515,9 @@ impl JiraPanel {
                     )
                     .child(div().flex_1().min_w_0().child(self.search_editor.clone())),
             )
+            .when(!self.is_choosing_filter(), |this| {
+                this.child(self.render_criteria(cx))
+            })
             .children(refresh_error.map(|error| {
                 render_problem(format!("Could not refresh: {error}"), Color::Warning)
                     .flex_none()
@@ -1313,7 +1533,7 @@ impl JiraPanel {
                         IconButton::new("all-jira-filters", IconName::ArrowLeft)
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text("All Filters"))
+                            .tooltip(Tooltip::text("All Saved Filters"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_filter(None, window, cx)
                             })),
@@ -1349,6 +1569,64 @@ fn fill_field(
         field.update(cx, |field, cx| field.set_text(&text, window, cx));
         *filled = text;
     }
+}
+
+fn render_note(text: String) -> AnyElement {
+    div()
+        .px_3()
+        .py_2()
+        .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+        .into_any_element()
+}
+
+/// The first two choices, or the first one and how many others there are.
+fn criterion_label(criterion: Criterion, criteria: &Criteria) -> SharedString {
+    let name = |name: &str| truncate_and_trailoff(name, 18);
+    match criteria.chosen(criterion) {
+        [] => criterion.title().into(),
+        [only] => name(&only.name).into(),
+        [first, second] if criterion != Criterion::Epic => {
+            format!("{}, {}", name(&first.name), name(&second.name)).into()
+        }
+        [first, others @ ..] => format!("{} +{}", name(&first.name), others.len()).into(),
+    }
+}
+
+fn render_choice(
+    criterion: Criterion,
+    name: SharedString,
+    is_chosen: bool,
+    count: Option<usize>,
+) -> AnyElement {
+    let icon = match criterion {
+        Criterion::Kind => Some(kind_icon(&name, name.to_lowercase().starts_with("sub"))),
+        Criterion::Priority => priority_icon(&name),
+        Criterion::Epic | Criterion::Assignee => None,
+    };
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(
+            Checkbox::new(
+                SharedString::from(format!("jira-choice-{name}")),
+                is_chosen.into(),
+            )
+            .visualization_only(true),
+        )
+        .children(icon.map(|(icon, color)| Icon::new(icon).size(IconSize::Small).color(color)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(260.))
+                .child(Label::new(name).truncate()),
+        )
+        .children(count.map(|count| {
+            Label::new(count.to_string())
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+        }))
+        .into_any_element()
 }
 
 fn render_problem(message: impl Into<SharedString>, color: Color) -> gpui::Div {
@@ -1504,19 +1782,23 @@ impl Panel for JiraPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{Status, User};
+    use crate::{
+        client::{Choice, Status, StatusCategory, User},
+        status_groups::add_missing,
+    };
     use time::OffsetDateTime;
 
-    fn issue(key: &str, summary: &str, category: StatusCategory) -> IssueSummary {
+    fn issue(key: &str, summary: &str, status: &str, category: StatusCategory) -> IssueSummary {
         IssueSummary {
             key: key.to_string().into(),
             summary: summary.to_string().into(),
             status: Status {
-                name: category_title(category).into(),
+                name: status.to_string().into(),
                 category,
             },
             kind: "Task".into(),
             is_subtask: false,
+            parent: None,
             priority: None,
             assignee: Some(User {
                 account_id: "1".into(),
@@ -1531,63 +1813,151 @@ mod tests {
         entries
             .iter()
             .map(|entry| match entry {
-                Entry::Header { category, count } => {
-                    format!("{} ({count})", category_title(*category))
-                }
+                Entry::Header { group, count } => format!("{} ({count})", group.name),
                 Entry::Issue(issue) => issue.key.to_string(),
                 Entry::Filter(filter) => filter.name.to_string(),
                 Entry::HasMore { loaded } => format!("more than {loaded}"),
+                Entry::Shown { shown, total } => format!("{shown} of {total}"),
             })
             .collect()
     }
 
     #[test]
-    fn test_issues_are_grouped_by_category() {
-        let list = IssueList {
+    fn test_issues_are_grouped_by_status() {
+        let mut bug = issue(
+            "SHOP-3",
+            "Free shipping",
+            "In Review",
+            StatusCategory::InProgress,
+        );
+        bug.kind = "Bug".into();
+        let mut list = IssueList {
             issues: vec![
-                issue("SHOP-1", "Show the total", StatusCategory::Done),
-                issue("SHOP-2", "Gift cards", StatusCategory::ToDo),
-                issue("SHOP-3", "Free shipping", StatusCategory::InProgress),
-                issue("SHOP-4", "Delivery dates", StatusCategory::ToDo),
+                issue("SHOP-1", "Show the total", "Done", StatusCategory::Done),
+                issue("SHOP-2", "Gift cards", "To Do", StatusCategory::ToDo),
+                bug,
+                issue(
+                    "SHOP-4",
+                    "Delivery dates",
+                    "Ready for QA",
+                    StatusCategory::InProgress,
+                ),
+                issue(
+                    "SHOP-5",
+                    "Wish list",
+                    "ready for QA",
+                    StatusCategory::InProgress,
+                ),
             ],
-            has_more: true,
+            has_more: false,
+        };
+        let mut groups = Vec::new();
+        add_missing(&mut groups, list.issues.iter().map(|issue| &issue.status));
+        let mut criteria = Criteria::default();
+        let mut collapsed = HashSet::default();
+        let entries = |list: &IssueList,
+                       groups: &[StatusGroup],
+                       criteria: &Criteria,
+                       collapsed: &HashSet<SharedString>,
+                       text: &str| {
+            describe(
+                &Listing {
+                    list,
+                    total: (!list.has_more).then_some(list.issues.len()),
+                    criteria,
+                    text,
+                    groups,
+                    shows_hidden: false,
+                    collapsed,
+                }
+                .entries(),
+            )
         };
         assert_eq!(
-            describe(&issue_entries(&list, "", &HashSet::default())),
+            entries(&list, &groups, &criteria, &collapsed, ""),
             [
-                "In Progress (1)",
+                "In Review (1)",
                 "SHOP-3",
-                "To Do (2)",
-                "SHOP-2",
+                "Ready for QA (2)",
                 "SHOP-4",
+                "SHOP-5",
+                "To Do (1)",
+                "SHOP-2",
                 "Done (1)",
                 "SHOP-1",
-                "more than 4"
             ]
         );
 
-        let collapsed = HashSet::from_iter([StatusCategory::ToDo]);
+        collapsed.insert("Ready for QA".into());
+        for group in &mut groups {
+            group.is_hidden = group.category == StatusCategory::ToDo;
+        }
         assert_eq!(
-            describe(&issue_entries(&list, "", &collapsed)),
+            entries(&list, &groups, &criteria, &collapsed, ""),
             [
-                "In Progress (1)",
+                "In Review (1)",
                 "SHOP-3",
-                "To Do (2)",
+                "Ready for QA (2)",
                 "Done (1)",
                 "SHOP-1",
-                "more than 4"
+                "4 of 5"
             ]
         );
         assert_eq!(
-            describe(&issue_entries(&list, "gift", &collapsed)),
-            ["To Do (1)", "SHOP-2", "more than 4"],
+            entries(&list, &groups, &criteria, &collapsed, "gift"),
+            ["To Do (1)", "SHOP-2"],
+            "matches in hidden statuses are shown"
+        );
+        assert_eq!(
+            entries(&list, &groups, &criteria, &collapsed, "wish"),
+            ["Ready for QA (1)", "SHOP-5"],
             "matches in a collapsed group are shown"
+        );
+
+        criteria.toggle(
+            Criterion::Kind,
+            Choice {
+                id: "Bug".into(),
+                name: "Bug".into(),
+            },
+        );
+        assert_eq!(
+            entries(&list, &groups, &criteria, &collapsed, ""),
+            ["In Review (1)", "SHOP-3", "1 of 5"]
+        );
+        list.has_more = true;
+        assert_eq!(
+            entries(&list, &groups, &criteria, &collapsed, ""),
+            ["In Review (1)", "SHOP-3", "more than 5"]
         );
     }
 
     #[test]
+    fn test_labels_of_criteria() {
+        let mut criteria = Criteria::default();
+        let mut labels = Vec::new();
+        for name in ["Bug", "Story", "Task"] {
+            labels.push(criterion_label(Criterion::Kind, &criteria));
+            criteria.toggle(
+                Criterion::Kind,
+                Choice {
+                    id: name.into(),
+                    name: name.into(),
+                },
+            );
+        }
+        labels.push(criterion_label(Criterion::Kind, &criteria));
+        assert_eq!(labels, ["Type", "Bug", "Bug, Story", "Bug +2"]);
+    }
+
+    #[test]
     fn test_filter_matches_every_word() {
-        let issue = issue("SHOP-142", "Free shipping from 30", StatusCategory::ToDo);
+        let issue = issue(
+            "SHOP-142",
+            "Free shipping from 30",
+            "To Do",
+            StatusCategory::ToDo,
+        );
         for text in ["", "FREE", "shop-142", "sam ship", "to do 30"] {
             assert!(matches_text(&issue, text), "{text:?}");
         }

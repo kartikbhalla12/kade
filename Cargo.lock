@@ -2846,7 +2846,6 @@ dependencies = [
  "ipc-channel",
  "parking_lot",
  "paths",
- "plist",
  "rayon",
  "release_channel",
  "sandbox",
@@ -13426,19 +13425,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plist"
-version = "1.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7da1d65da6dd5d1e44199ac0f58712d241c0f439f80adea8924d832384087f85"
-dependencies = [
- "base64 0.22.1",
- "indexmap 2.14.2",
- "quick-xml 0.41.0",
- "serde",
- "time",
-]
-
-[[package]]
 name = "plotters"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16658,13 +16644,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "block2 0.6.2",
  "db",
  "futures",
  "gpui",
  "log",
  "menu",
  "oauth_callback_server",
+ "objc2 0.6.3",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "paths",
  "rand 0.9.4",
  "serde",

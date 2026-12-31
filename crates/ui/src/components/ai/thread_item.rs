@@ -456,6 +456,8 @@ impl RenderOnce for ThreadItem {
         let status_badge = ChatStatus::new(self.status, self.notified)
             .filter(|_| !has_icon)
             .map(ChatStatusBadge::new);
+        let has_status_badge = status_badge.is_some();
+        let timestamp_id = self.id.clone();
         let has_detail = self.detail.is_some();
 
         let show_tooltip = !has_title_slot;
@@ -518,11 +520,18 @@ impl RenderOnce for ThreadItem {
                         this.children(status_badge)
                             .when_some(title_timestamp, |this, timestamp| {
                                 this.child(
-                                    div().flex_none().child(
-                                        Label::new(timestamp)
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted),
-                                    ),
+                                    h_flex()
+                                        .debug_selector(|| format!("TIMESTAMP-{timestamp_id}"))
+                                        .flex_none()
+                                        .justify_end()
+                                        // Keeps the badges of all rows below each other, whether
+                                        // it says "5m" or "37m".
+                                        .when(has_status_badge, |this| this.min_w(rems(1.75)))
+                                        .child(
+                                            Label::new(timestamp)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        ),
                                 )
                             })
                     })
@@ -1110,6 +1119,47 @@ mod tests {
         assert_eq!(painted_backgrounds(cx).first(), Some(&active));
         cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
         assert_eq!(view.read_with(cx, |view, _| view.clicks), 1);
+    }
+
+    #[gpui::test]
+    fn test_status_badges_are_below_each_other(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| TimestampsTestView);
+        cx.run_until_parked();
+        let mut bounds = |id: &str| {
+            let selector: &'static str = format!("TIMESTAMP-{id}").leak();
+            cx.debug_bounds(selector).expect("timestamp bounds")
+        };
+        let (short, long, idle) = (bounds("short"), bounds("long"), bounds("idle"));
+        assert_eq!(short.left(), long.left());
+        assert_eq!(short.right(), long.right());
+        assert_eq!(idle.right(), long.right());
+        assert!(
+            idle.size.width < short.size.width,
+            "the title gets the rest"
+        );
+    }
+
+    struct TimestampsTestView;
+
+    impl Render for TimestampsTestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let item = |id: &'static str, timestamp: &'static str| {
+                ThreadItem::new(id, "Thread")
+                    .without_icon()
+                    .timestamp(timestamp)
+                    .timestamp_beside_title()
+            };
+            v_flex()
+                .w(px(400.))
+                .child(item("short", "5m").status(AgentThreadStatus::Running))
+                .child(item("long", "37m").status(AgentThreadStatus::Running))
+                .child(item("idle", "5m"))
+        }
     }
 
     struct ThreadItemTestView {

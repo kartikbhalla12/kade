@@ -301,6 +301,7 @@ fn render_hideable_item(
 
     let menu_id: SharedString = format!("{side}-item-menu-{index}").into();
     right_click_menu(menu_id)
+        .hides_with_trigger()
         .trigger(move |_is_active, _window, _cx| view)
         .menu(move |window, cx| {
             let hide = hide.clone();
@@ -450,5 +451,84 @@ impl<T: StatusItemView> StatusItemViewHandle for Entity<T> {
 impl From<&dyn StatusItemViewHandle> for AnyView {
     fn from(val: &dyn StatusItemViewHandle) -> Self {
         val.to_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AppState, Workspace};
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::{FakeFs, Project};
+
+    struct TestItem {
+        name: &'static str,
+        is_shown: bool,
+    }
+
+    impl Render for TestItem {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            if !self.is_shown {
+                return div().hidden();
+            }
+            let name = self.name;
+            div().debug_selector(move || name.into()).size(px(10.))
+        }
+    }
+
+    impl StatusItemView for TestItem {
+        fn set_active_pane_item(
+            &mut self,
+            _: Option<&dyn ItemHandle>,
+            _: &mut Window,
+            _: &mut Context<Self>,
+        ) {
+        }
+
+        fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
+            Some(HideStatusItem::new(|_| {}))
+        }
+    }
+
+    #[gpui::test]
+    async fn test_hidden_items_leave_no_gaps(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            crate::init(app_state, cx);
+        });
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let status_bar = workspace.read_with(cx, |workspace, _| workspace.status_bar().clone());
+
+        let [left, middle, right] = ["left", "middle", "right"].map(|name| {
+            cx.new(|_| TestItem {
+                name,
+                is_shown: name != "middle",
+            })
+        });
+        status_bar.update_in(cx, |status_bar, window, cx| {
+            // The items on the right are added from right to left.
+            status_bar.add_right_item(right, window, cx);
+            status_bar.add_right_item(middle.clone(), window, cx);
+            status_bar.add_right_item(left, window, cx);
+        });
+        cx.run_until_parked();
+
+        let gap = |from, to, cx: &mut VisualTestContext| {
+            let from = cx.debug_bounds(from).expect("the item should be shown");
+            let to = cx.debug_bounds(to).expect("the item should be shown");
+            to.left() - from.right()
+        };
+        let gap_beside_hidden = gap("left", "right", cx);
+
+        middle.update(cx, |item, cx| {
+            item.is_shown = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(gap_beside_hidden > px(0.));
+        assert_eq!(gap("left", "middle", cx), gap_beside_hidden);
+        assert_eq!(gap("middle", "right", cx), gap_beside_hidden);
     }
 }

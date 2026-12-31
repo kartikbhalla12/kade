@@ -2,7 +2,9 @@
 <meta charset="utf-8" />
 <title>Kade</title>
 <script>
-    const report = (type, value) => window.ipc.postMessage(JSON.stringify({ type, value }));
+    // `ipc` is there on Windows, and the other one on the Mac.
+    const kade = window.ipc ?? window.webkit.messageHandlers.kade;
+    const report = (type, value) => kade.postMessage(JSON.stringify({ type, value }));
     let player;
     let waitingForToken = [];
 
@@ -14,6 +16,11 @@
             player?.[command](value).catch((error) => report("playback_error", String(error?.message)));
         },
     };
+
+    const mediaKeyCommands = ["resume", "pause", "nextTrack", "previousTrack"];
+    window.addEventListener("message", ({ data }) => {
+        if (mediaKeyCommands.includes(data?.kadeMediaKey)) window.kade.run(data.kadeMediaKey);
+    });
 
     function toTrack(state) {
         const track = state?.track_window?.current_track;

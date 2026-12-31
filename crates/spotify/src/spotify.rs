@@ -29,12 +29,14 @@ actions!(
 );
 
 /// Whether Kade can play music itself after a login. Then the button is there without a song too.
-/// The Mac still has to be tested, so it only controls the app.
-pub(crate) const PLAYS_WITHOUT_APP: bool = cfg!(target_os = "windows");
+pub(crate) const PLAYS_WITHOUT_APP: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlaybackChange {
+    /// The app is open now. It can already have been open before.
+    Opened,
+    Closed,
     /// Spotify also reports this when it quits.
     Stopped,
     Changed,

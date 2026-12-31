@@ -130,6 +130,10 @@ mv Cargo.toml.backup Cargo.toml
 popd
 echo "Bundled ${app_path}"
 
+# Cargo's version is the one of Zed. macOS accepts no `+` here.
+kade_version=$(<crates/zed/KADE_VERSION)
+plutil -replace CFBundleShortVersionString -string "${kade_version%+}" "${app_path}/Contents/Info.plist"
+
 # DocumentTypes.plist references CFBundleTypeIconFile "Document", so the bundle must contain Document.icns.
 # We use the app icon as a placeholder document icon for now.
 document_icon_source="crates/zed/resources/Document.icns"

@@ -35,7 +35,16 @@ util.workspace = true
 workspace.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["std", "NSGraphics", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
 objc2-core-foundation = { workspace = true, features = ["std", "CFDictionary", "CFNotificationCenter", "CFString"] }
+objc2-foundation = { workspace = true, features = ["block2", "NSNotification", "NSOperation"] }
+objc2-web-kit = { workspace = true, features = [
+    "std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKNavigation", "WKPreferences",
+    "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKUserScript", "WKWebView",
+    "WKWebViewConfiguration", "WKWebsiteDataStore",
+] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tao = { version = "0.34.8", default-features = false, features = ["rwh_06"] }
@@ -43,4 +52,6 @@ windows = { workspace = true, features = ["Foundation", "Foundation_Collections"
 wry = { version = "0.53.5", default-features = false, features = ["os-webview", "protocol"] }
 
 [dev-dependencies]
+db = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }

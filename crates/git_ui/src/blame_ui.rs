@@ -90,8 +90,11 @@ impl GitBlameStatus {
 impl Render for GitBlameStatus {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let inline_blame = ProjectSettings::get_global(cx).git.inline_blame;
-        if !inline_blame.enabled || inline_blame.location != InlineBlameLocation::StatusBar {
-            return div();
+        if !inline_blame.enabled
+            || inline_blame.location != InlineBlameLocation::StatusBar
+            || self.text.is_none()
+        {
+            return div().hidden();
         }
 
         div().when_some(self.text.clone(), |el, (text, tooltip)| {

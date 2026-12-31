@@ -11,8 +11,11 @@ use serde::Deserialize;
 #[path = "web_player_windows.rs"]
 mod system;
 
-/// Not tested on the Mac yet, where nothing starts this.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+#[path = "web_player_mac.rs"]
+mod system;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod system {
     use super::*;
 
@@ -22,7 +25,7 @@ mod system {
         pub(super) fn open(
             _: futures::channel::mpsc::UnboundedSender<WebPlayerEvent>,
         ) -> Result<Self> {
-            anyhow::bail!("it only works on Windows so far")
+            anyhow::bail!("it only works on macOS and Windows")
         }
 
         pub(super) fn run_script(&self, _: String) {}
