@@ -892,6 +892,14 @@ impl Terminal {
         self.started_at
     }
 
+    /// Agents report a terminal before they ask whether its command may run.
+    pub(crate) fn restart_clock(&mut self, cx: &mut Context<Self>) {
+        if self.output.is_none() {
+            self.started_at = Instant::now();
+            cx.notify();
+        }
+    }
+
     pub fn output(&self) -> Option<&TerminalOutput> {
         self.output.as_ref()
     }
